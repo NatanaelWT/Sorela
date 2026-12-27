@@ -43,6 +43,16 @@ pub fn is_true_fullscreen(
 }
 
 #[cfg(feature = "ui-test")]
+pub fn initial_island_pos(
+    _monitor_index: i32,
+    _logical_w: f32,
+    _logical_h: f32,
+    _top_offset: i32,
+) -> Option<(i32, i32)> {
+    None
+}
+
+#[cfg(feature = "ui-test")]
 pub fn sync_island_window(
     _monitor_index: i32,
     _logical_w: f32,
@@ -51,11 +61,21 @@ pub fn sync_island_window(
     _visible: bool,
     _allow_focus: bool,
     _alert_active: bool,
-) {
+) -> bool {
+    true
 }
 
 #[cfg(feature = "ui-test")]
-pub fn reassert_topmost() {}
+pub fn verify_island_window(
+    _monitor_index: i32,
+    _logical_w: f32,
+    _logical_h: f32,
+    _top_offset: i32,
+    _allow_focus: bool,
+    _alert_active: bool,
+) -> bool {
+    false
+}
 
 #[cfg(feature = "ui-test")]
 pub fn is_monitor_fullscreen(_monitor_index: i32) -> bool {
@@ -75,12 +95,13 @@ mod win {
     use super::{compute_island_rect, is_true_fullscreen};
     use crate::layout::Area;
     use std::{
-        mem::size_of,
+        mem::{size_of, transmute},
         ptr::{null, null_mut},
+        sync::atomic::{AtomicUsize, Ordering},
     };
     use windows_sys::{
         Win32::{
-            Foundation::{HWND, LPARAM, POINT, RECT},
+            Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
             Graphics::{
                 Dwm::{
                     DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -88,26 +109,70 @@ mod win {
                 },
                 Gdi::{
                     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST,
-                    MONITORINFO, MonitorFromWindow,
+                    MONITORINFO, MonitorFromWindow, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME,
+                    RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow,
                 },
             },
             UI::{
-                HiDpi::GetDpiForWindow,
+                HiDpi::{GetDpiForSystem, GetDpiForWindow},
                 WindowsAndMessaging::{
-                    FindWindowW, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorPos,
-                    GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
-                    HWND_TOPMOST, MONITORINFOF_PRIMARY, SW_HIDE, SW_SHOWNOACTIVATE,
-                    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-                    SetForegroundWindow, SetWindowLongW, SetWindowPos, ShowWindow, WS_BORDER,
-                    WS_CAPTION, WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE,
-                    WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-                    WS_EX_WINDOWEDGE, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
-                    WS_SYSMENU, WS_THICKFRAME,
+                    CallWindowProcW, EnumWindows, FindWindowW, GWL_EXSTYLE, GWL_STYLE,
+                    GWLP_WNDPROC, GetClassNameW, GetCursorPos, GetForegroundWindow,
+                    GetWindowLongPtrW, GetWindowLongW, GetWindowRect, GetWindowTextW,
+                    GetWindowThreadProcessId, HWND_TOPMOST, MONITORINFOF_PRIMARY, SW_HIDE,
+                    SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+                    SetForegroundWindow, SetWindowLongPtrW, SetWindowLongW, SetWindowPos,
+                    ShowWindow, WM_NCACTIVATE, WM_NCPAINT, WNDPROC, WS_BORDER, WS_CAPTION,
+                    WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME,
+                    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_WINDOWEDGE,
+                    WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
+                    WS_THICKFRAME,
                 },
             },
         },
         core::w,
     };
+
+    static SUBCLASSED_HWND: AtomicUsize = AtomicUsize::new(0);
+    static ORIG_WNDPROC: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "system" fn island_wndproc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        // Never allow Windows to paint a classic non-client caption bar over the frameless notch.
+        if msg == WM_NCPAINT {
+            return 0;
+        }
+        if msg == WM_NCACTIVATE {
+            return 1;
+        }
+        let orig = ORIG_WNDPROC.load(Ordering::Acquire);
+        if orig != 0 {
+            let proc: WNDPROC = Some(unsafe { transmute::<usize, unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT>(orig) });
+            unsafe { CallWindowProcW(proc, hwnd, msg, wparam, lparam) }
+        } else {
+            0
+        }
+    }
+
+    fn ensure_subclass(hwnd: HWND) {
+        let raw = hwnd as usize;
+        if raw == 0 || SUBCLASSED_HWND.load(Ordering::Acquire) == raw {
+            return;
+        }
+        unsafe {
+            let prev = GetWindowLongPtrW(hwnd, GWLP_WNDPROC) as usize;
+            let ours = island_wndproc as *const () as usize;
+            if prev != 0 && prev != ours {
+                ORIG_WNDPROC.store(prev, Ordering::Release);
+                SetWindowLongPtrW(hwnd, GWLP_WNDPROC, ours as isize);
+                SUBCLASSED_HWND.store(raw, Ordering::Release);
+            }
+        }
+    }
 
     fn rect_to_area(r: RECT) -> Area {
         Area::new(r.left, r.top, r.right - r.left, r.bottom - r.top)
@@ -121,10 +186,29 @@ mod win {
                 && GetWindowThreadProcessId(hwnd, &mut pid) != 0
                 && pid == std::process::id()
             {
-                hwnd
-            } else {
-                null_mut()
+                return hwnd;
             }
+            // Fallback scan in case FindWindowW missed the window right after winit::show().
+            unsafe extern "system" fn cb(h: HWND, data: LPARAM) -> i32 {
+                unsafe {
+                    let mut pid = 0u32;
+                    GetWindowThreadProcessId(h, &mut pid);
+                    if pid != std::process::id() {
+                        return 1;
+                    }
+                    let mut buf = [0u16; 64];
+                    let len = GetWindowTextW(h, buf.as_mut_ptr(), 64).max(0) as usize;
+                    let title = String::from_utf16_lossy(&buf[..len]);
+                    if title == "Sorela Island" {
+                        *(data as *mut HWND) = h;
+                        return 0;
+                    }
+                }
+                1
+            }
+            let mut found: HWND = null_mut();
+            EnumWindows(Some(cb), (&mut found as *mut HWND) as LPARAM);
+            found
         }
     }
 
@@ -307,21 +391,82 @@ mod win {
         }
     }
 
-    pub fn reassert_topmost() {
+    pub fn initial_island_pos(
+        monitor_index: i32,
+        logical_w: f32,
+        logical_h: f32,
+        top_offset: i32,
+    ) -> Option<(i32, i32)> {
+        let (_, work, _) = monitor_info(monitor_index)?;
+        let scale = unsafe { GetDpiForSystem().max(96) as f32 / 96.0 };
+        let (x, y, _, _) = compute_island_rect(work, logical_w, logical_h, scale, top_offset);
+        Some((x, y))
+    }
+
+    fn force_full_redraw(hwnd: HWND) {
+        unsafe {
+            RedrawWindow(
+                hwnd,
+                null(),
+                null_mut(),
+                RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW,
+            );
+        }
+    }
+
+    pub fn verify_island_window(
+        monitor_index: i32,
+        logical_w: f32,
+        logical_h: f32,
+        top_offset: i32,
+        allow_focus: bool,
+        alert_active: bool,
+    ) -> bool {
         let hwnd = island_hwnd();
         if hwnd.is_null() {
-            return;
+            return false;
         }
         unsafe {
-            SetWindowPos(
-                hwnd,
-                HWND_TOPMOST,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            );
+            ensure_subclass(hwnd);
+            let style_changed = ensure_island_styles(hwnd, allow_focus);
+            let Some((_, work, _)) = monitor_info(monitor_index) else {
+                return false;
+            };
+            let dpi = GetDpiForWindow(hwnd).max(96) as f32;
+            let scale = dpi / 96.0;
+            let (x, y, w, h) = compute_island_rect(work, logical_w, logical_h, scale, top_offset);
+            let mut r = RECT::default();
+            let rect_drifted = GetWindowRect(hwnd, &mut r) == 0
+                || (r.left - x).abs() > 1
+                || (r.top - y).abs() > 1
+                || ((r.right - r.left) - w).abs() > 2
+                || ((r.bottom - r.top) - h).abs() > 2;
+            if style_changed || rect_drifted {
+                apply_dwm_frame(hwnd, alert_active);
+                SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    x,
+                    y,
+                    w,
+                    h,
+                    SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                force_full_redraw(hwnd);
+                true
+            } else {
+                SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+                false
+            }
         }
     }
 
@@ -333,20 +478,21 @@ mod win {
         visible: bool,
         allow_focus: bool,
         alert_active: bool,
-    ) {
+    ) -> bool {
         let hwnd = island_hwnd();
         if hwnd.is_null() {
-            return;
+            return false;
         }
         unsafe {
             if !visible {
                 ShowWindow(hwnd, SW_HIDE);
-                return;
+                return true;
             }
+            ensure_subclass(hwnd);
             let style_changed = ensure_island_styles(hwnd, allow_focus);
             apply_dwm_frame(hwnd, alert_active);
             let Some((_, work, _)) = monitor_info(monitor_index) else {
-                return;
+                return false;
             };
             let dpi = GetDpiForWindow(hwnd).max(96) as f32;
             let scale = dpi / 96.0;
@@ -357,14 +503,18 @@ mod win {
             }
             SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, flags);
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            if style_changed {
+                force_full_redraw(hwnd);
+            }
+            true
         }
     }
 }
 
 #[cfg(not(feature = "ui-test"))]
 pub use win::{
-    focus_island_window, is_cursor_inside_island, is_monitor_fullscreen, reassert_topmost,
-    sync_island_window,
+    focus_island_window, initial_island_pos, is_cursor_inside_island, is_monitor_fullscreen,
+    sync_island_window, verify_island_window,
 };
 
 #[cfg(test)]

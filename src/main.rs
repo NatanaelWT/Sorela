@@ -560,9 +560,7 @@ impl App {
             alert_active,
         );
         if force_geom || self.island_last_geom != key {
-            self.island_last_geom = key;
-            self.island_topmost_step = 0;
-            island::sync_island_window(
+            if island::sync_island_window(
                 island_mon,
                 lw,
                 lh,
@@ -570,11 +568,24 @@ impl App {
                 visible,
                 self.island_input_focus,
                 alert_active,
-            );
+            ) {
+                self.island_last_geom = key;
+                self.island_topmost_step = 0;
+                isl.window().request_redraw();
+            }
         } else if visible {
             self.island_topmost_step = self.island_topmost_step.wrapping_add(1);
-            if self.island_topmost_step.is_multiple_of(6) {
-                island::reassert_topmost();
+            if (self.island_topmost_step <= 8 || self.island_topmost_step.is_multiple_of(4))
+                && island::verify_island_window(
+                    island_mon,
+                    lw,
+                    lh,
+                    0,
+                    self.island_input_focus,
+                    alert_active,
+                )
+            {
+                isl.window().request_redraw();
             }
         }
     }
@@ -3324,6 +3335,13 @@ fn start() -> Result<()> {
     ui.show()?;
     state.borrow().sync_suasana(&ui);
     if state.borrow().prefs.island_enabled || cfg!(feature = "ui-test") {
+        if let Some((ix, iy)) = island::initial_island_pos(0, 138.0, 26.0, 0) {
+            island_ui
+                .window()
+                .set_position(slint::WindowPosition::Physical(slint::PhysicalPosition::new(
+                    ix, iy,
+                )));
+        }
         let _ = island_ui.show();
     }
     state.borrow_mut().sync_island(&ui, true);
