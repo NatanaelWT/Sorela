@@ -225,24 +225,7 @@ fn download_and_launch_swap(info: &UpdateInfo, data_dir: &Path) -> Result<(), St
     let target_exe = std::env::current_exe().map_err(|_| "Lokasi Sorela.exe tidak terbaca.".to_string())?;
     let pid = std::process::id();
     let script_path = stage_dir.join("apply-update.ps1");
-    let escape_ps = |p: &Path| p.to_string_lossy().replace('\'', "''");
-    let script = format!(
-        "$ErrorActionPreference='SilentlyContinue'\r\n\
-         for ($i = 0; $i -lt 40; $i++) {{\r\n\
-           if (-not (Get-Process -Id {pid} -ErrorAction SilentlyContinue)) {{ break }}\r\n\
-           Start-Sleep -Milliseconds 250\r\n\
-         }}\r\n\
-         Start-Sleep -Milliseconds 300\r\n\
-         Copy-Item -LiteralPath '{}' -Destination '{}' -Force\r\n\
-         Remove-Item -LiteralPath '{}' -Force\r\n\
-         Remove-Item -LiteralPath '{}' -Force\r\n\
-         Start-Process -FilePath '{}'\r\n",
-        escape_ps(&new_exe),
-        escape_ps(&target_exe),
-        escape_ps(&new_exe),
-        escape_ps(&sha_file),
-        escape_ps(&target_exe)
-    );
+    let script = build_swap_script(pid, &new_exe, &sha_file, &target_exe);
     std::fs::write(&script_path, script)
         .map_err(|_| "Gagal membuat skrip pembaruan.".to_string())?;
 
@@ -261,6 +244,42 @@ fn download_and_launch_swap(info: &UpdateInfo, data_dir: &Path) -> Result<(), St
         .spawn()
         .map_err(|_| "Gagal menjalankan pembaruan otomatis.".to_string())?;
     Ok(())
+}
+
+fn build_swap_script(pid: u32, new_exe: &Path, sha_file: &Path, target_exe: &Path) -> String {
+    let escape_ps = |p: &Path| p.to_string_lossy().replace('\'', "''");
+    let target_dir = target_exe.parent().unwrap_or_else(|| Path::new("."));
+    format!(
+        "$ErrorActionPreference='SilentlyContinue'\r\n\
+         $copied = $false\r\n\
+         try {{\r\n\
+           for ($i = 0; $i -lt 40; $i++) {{\r\n\
+             if (-not (Get-Process -Id {pid} -ErrorAction SilentlyContinue)) {{ break }}\r\n\
+             Start-Sleep -Milliseconds 250\r\n\
+           }}\r\n\
+           Start-Sleep -Milliseconds 300\r\n\
+           for ($r = 0; $r -lt 15; $r++) {{\r\n\
+             try {{\r\n\
+               Copy-Item -LiteralPath '{new}' -Destination '{dst}' -Force -ErrorAction Stop\r\n\
+               $copied = $true\r\n\
+               break\r\n\
+             }} catch {{\r\n\
+               Start-Sleep -Milliseconds 300\r\n\
+             }}\r\n\
+           }}\r\n\
+           if ($copied) {{\r\n\
+             Remove-Item -LiteralPath '{new}' -Force\r\n\
+             Remove-Item -LiteralPath '{sha}' -Force\r\n\
+           }}\r\n\
+         }} finally {{\r\n\
+           Start-Process -FilePath '{dst}' -WorkingDirectory '{dir}'\r\n\
+         }}\r\n",
+        pid = pid,
+        new = escape_ps(new_exe),
+        dst = escape_ps(target_exe),
+        sha = escape_ps(sha_file),
+        dir = escape_ps(target_dir),
+    )
 }
 
 #[cfg(test)]
@@ -288,5 +307,17 @@ mod tests {
         let h = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         assert_eq!(parse_sha256_text(&format!("{h}  Sorela.exe\n")), Some(h.to_string()));
         assert!(parse_sha256_text("not-a-hash").is_none());
+
+        let s = build_swap_script(
+            42,
+            Path::new(r"C:\Data\Sorela.new.exe"),
+            Path::new(r"C:\Data\Sorela.exe.sha256"),
+            Path::new(r"C:\App's\Sorela.exe"),
+        );
+        assert!(s.contains("Get-Process -Id 42"));
+        assert!(s.contains("for ($r = 0; $r -lt 15; $r++)"));
+        assert!(s.contains("if ($copied)"));
+        assert!(s.contains("finally {"));
+        assert!(s.contains(r"Start-Process -FilePath 'C:\App''s\Sorela.exe' -WorkingDirectory 'C:\App''s'"));
     }
 }

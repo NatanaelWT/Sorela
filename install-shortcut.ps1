@@ -1,4 +1,5 @@
 # Memasang Sorela ke %LOCALAPPDATA%\Programs\Sorela dan membuat shortcut Start Menu.
+param([switch]$Launch)
 $ErrorActionPreference = 'Stop'
 $src = Join-Path $PSScriptRoot 'Sorela.exe'
 if (-not (Test-Path -LiteralPath $src)) {
@@ -37,3 +38,6 @@ if ($existing) {
 }
 Write-Output "Terpasang di $dst"
 Write-Output "Shortcut Start Menu dibuat di $lnkPath"
+if ($Launch) {
+    Start-Process -FilePath $dst -WorkingDirectory $installDir
+}
