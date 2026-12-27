@@ -141,6 +141,9 @@ pub struct Entry {
     pub repeat: i32,
     pub sessions: i32,
     pub remind: bool,
+    pub launch_monitor: i32,
+    pub launch_zone: i32,
+    pub launch_profile: String,
 }
 pub struct Store(Connection);
 impl Store {
@@ -155,7 +158,8 @@ impl Store {
                 star INTEGER NOT NULL DEFAULT 0,due INTEGER NOT NULL DEFAULT 0,changed INTEGER NOT NULL,
                 finished TEXT NOT NULL DEFAULT '',tag TEXT NOT NULL DEFAULT '',
                 repeat INTEGER NOT NULL DEFAULT 0,sessions INTEGER NOT NULL DEFAULT 0,
-                remind INTEGER NOT NULL DEFAULT 0);
+                remind INTEGER NOT NULL DEFAULT 0,launch_monitor INTEGER NOT NULL DEFAULT 0,
+                launch_zone INTEGER NOT NULL DEFAULT 0,launch_profile TEXT NOT NULL DEFAULT '');
             CREATE INDEX IF NOT EXISTS alarm_index ON entries(kind,done,due);
             CREATE TABLE IF NOT EXISTS focus(day TEXT PRIMARY KEY, minutes INTEGER NOT NULL, sessions INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS usage(day TEXT NOT NULL,app TEXT NOT NULL,seconds INTEGER NOT NULL,
@@ -183,6 +187,18 @@ impl Store {
             (
                 "remind",
                 "ALTER TABLE entries ADD COLUMN remind INTEGER NOT NULL DEFAULT 0",
+            ),
+            (
+                "launch_monitor",
+                "ALTER TABLE entries ADD COLUMN launch_monitor INTEGER NOT NULL DEFAULT 0",
+            ),
+            (
+                "launch_zone",
+                "ALTER TABLE entries ADD COLUMN launch_zone INTEGER NOT NULL DEFAULT 0",
+            ),
+            (
+                "launch_profile",
+                "ALTER TABLE entries ADD COLUMN launch_profile TEXT NOT NULL DEFAULT ''",
             ),
         ] {
             if !cols.iter().any(|c| c == name) {
@@ -281,6 +297,51 @@ impl Store {
         }
         Ok(())
     }
+    /// Save a Peluncur shortcut with optional monitor/zone placement and validated Chrome profile.
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_link(
+        &self,
+        id: i32,
+        title: &str,
+        body: &str,
+        star: bool,
+        tag: &str,
+        monitor: i32,
+        zone: i32,
+        profile: &str,
+    ) -> Result<()> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err("Judul belum diisi.".into());
+        }
+        let body = body.trim();
+        validate_link(body)?;
+        let profile = profile.trim();
+        if !valid_chrome_profile(profile) {
+            return Err("Nama profil Chrome tidak valid.".into());
+        }
+        let monitor = monitor.clamp(0, 8);
+        let zone = zone.clamp(0, 10);
+        let tag = tag.trim();
+        let now = Local::now().timestamp_millis();
+        if id == 0 {
+            self.0.execute(
+                "INSERT INTO entries(kind,title,body,star,due,changed,tag,repeat,remind,launch_monitor,launch_zone,launch_profile)
+                VALUES(?,?,?,?,0,?,?,0,0,?,?,?)",
+                params![LINK, title, body, star, now, tag, monitor, zone, profile],
+            )?;
+        } else {
+            let n = self.0.execute(
+                "UPDATE entries SET title=?,body=?,star=?,changed=?,tag=?,launch_monitor=?,launch_zone=?,launch_profile=?
+                WHERE id=? AND kind=?",
+                params![title, body, star, now, tag, monitor, zone, profile, id, LINK],
+            )?;
+            if n == 0 {
+                return Err("Pintasan sudah dihapus.".into());
+            }
+        }
+        Ok(())
+    }
     #[cfg(test)]
     pub fn save(
         &self,
@@ -295,7 +356,7 @@ impl Store {
     }
     pub fn entry(&self, id: i32) -> Result<Option<Entry>> {
         let mut stmt = self.0.prepare(
-            "SELECT id,kind,title,body,done,star,due,changed,finished,tag,repeat,sessions,remind
+            "SELECT id,kind,title,body,done,star,due,changed,finished,tag,repeat,sessions,remind,launch_monitor,launch_zone,launch_profile
             FROM entries WHERE id=?",
         )?;
         let mut rows = stmt.query_map([id], Self::map_entry)?;
@@ -308,7 +369,7 @@ impl Store {
             "ORDER BY done,star DESC,due ASC,changed DESC,id DESC"
         };
         let sql = format!(
-            "SELECT id,kind,title,body,done,star,due,changed,finished,tag,repeat,sessions,remind
+            "SELECT id,kind,title,body,done,star,due,changed,finished,tag,repeat,sessions,remind,launch_monitor,launch_zone,launch_profile
             FROM entries WHERE kind=? {order}"
         );
         let mut stmt = self.0.prepare(&sql)?;
@@ -317,7 +378,7 @@ impl Store {
     }
     pub fn agenda_entries(&self) -> Result<Vec<Entry>> {
         let mut stmt = self.0.prepare(
-            "SELECT id,kind,title,body,done,star,due,changed,finished,tag,repeat,sessions,remind
+            "SELECT id,kind,title,body,done,star,due,changed,finished,tag,repeat,sessions,remind,launch_monitor,launch_zone,launch_profile
             FROM entries WHERE kind IN (1,3,4)
             ORDER BY CASE WHEN kind=3 THEN 0 ELSE done END,
                      star DESC,
@@ -346,15 +407,31 @@ impl Store {
             repeat: r.get(10)?,
             sessions: r.get(11)?,
             remind: remind_col || kind == ALARM,
+            launch_monitor: r.get(13)?,
+            launch_zone: r.get(14)?,
+            launch_profile: r.get(15)?,
         })
     }
     pub fn restore_entry(&self, e: &Entry) -> Result<()> {
         self.0.execute(
-            "INSERT INTO entries(kind,title,body,done,star,due,changed,finished,tag,repeat,sessions,remind)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO entries(kind,title,body,done,star,due,changed,finished,tag,repeat,sessions,remind,launch_monitor,launch_zone,launch_profile)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             params![
-                e.kind, e.title, e.body, e.done, e.star, e.due, e.changed, e.finished, e.tag,
-                e.repeat, e.sessions, e.remind
+                e.kind,
+                e.title,
+                e.body,
+                e.done,
+                e.star,
+                e.due,
+                e.changed,
+                e.finished,
+                e.tag,
+                e.repeat,
+                e.sessions,
+                e.remind,
+                e.launch_monitor,
+                e.launch_zone,
+                e.launch_profile
             ],
         )?;
         Ok(())
@@ -709,6 +786,52 @@ pub fn validate_link(target: &str) -> Result<()> {
     }
     Err("Masukkan URL http(s), folder lokal, atau file .exe/.lnk yang ada.".into())
 }
+pub fn valid_chrome_profile(profile: &str) -> bool {
+    let p = profile.trim();
+    if p.is_empty() {
+        return true;
+    }
+    p.len() <= 64
+        && p != "."
+        && p != ".."
+        && p.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'_' | b'-' | b'.'))
+}
+pub fn launch_zone_label(zone: i32) -> &'static str {
+    match zone {
+        1 => "Penuh",
+        2 => "Kiri",
+        3 => "Kanan",
+        4 => "Atas",
+        5 => "Bawah",
+        6 => "Kiri atas",
+        7 => "Kanan atas",
+        8 => "Kiri bawah",
+        9 => "Kanan bawah",
+        10 => "Tengah",
+        _ => "Default",
+    }
+}
+pub fn launch_zone_rect(work: crate::layout::Area, zone: i32) -> crate::layout::Area {
+    let hw = work.w / 2;
+    let hh = work.h / 2;
+    match zone {
+        2 => crate::layout::Area::new(work.x, work.y, hw, work.h),
+        3 => crate::layout::Area::new(work.x + hw, work.y, work.w - hw, work.h),
+        4 => crate::layout::Area::new(work.x, work.y, work.w, hh),
+        5 => crate::layout::Area::new(work.x, work.y + hh, work.w, work.h - hh),
+        6 => crate::layout::Area::new(work.x, work.y, hw, hh),
+        7 => crate::layout::Area::new(work.x + hw, work.y, work.w - hw, hh),
+        8 => crate::layout::Area::new(work.x, work.y + hh, hw, work.h - hh),
+        9 => crate::layout::Area::new(work.x + hw, work.y + hh, work.w - hw, work.h - hh),
+        10 => {
+            let w = (work.w * 4) / 5;
+            let h = (work.h * 4) / 5;
+            crate::layout::Area::new(work.x + (work.w - w) / 2, work.y + (work.h - h) / 2, w, h)
+        }
+        _ => work,
+    }
+}
 pub fn parse_due(value: &str) -> Result<i64> {
     let dt = NaiveDateTime::parse_from_str(value.trim(), "%Y-%m-%d %H:%M")
         .map_err(|_| "Gunakan format tanggal YYYY-MM-DD HH:MM, misalnya 2027-01-30 09:15.")?;
@@ -960,6 +1083,30 @@ mod tests {
         assert_eq!(conv.tag, "Kerja");
 
         let _ = fs::remove_file(&path);
+        Ok(())
+    }
+    #[test]
+    fn launcher_placement_and_profile_migration() -> Result<()> {
+        assert!(valid_chrome_profile(""));
+        assert!(valid_chrome_profile("Default"));
+        assert!(valid_chrome_profile("Profile 2"));
+        assert!(!valid_chrome_profile("Profile 1\" --bad"));
+        assert!(!valid_chrome_profile("../etc"));
+
+        let mon = crate::layout::Area::new(-1920, 0, 1920, 1040);
+        for z in 2..=10 {
+            let r = launch_zone_rect(mon, z);
+            assert!(r.w > 0 && r.h > 0);
+            assert!(mon.contains(r.x, r.y) && mon.contains(r.x + r.w - 1, r.y + r.h - 1));
+        }
+
+        let db = mem();
+        db.save_link(0, "Chrome Kerja", "https://example.com", true, "Kerja", 2, 3, "Profile 1")?;
+        let e = &db.entries(LINK)?[0];
+        assert_eq!(e.launch_monitor, 2);
+        assert_eq!(e.launch_zone, 3);
+        assert_eq!(e.launch_profile, "Profile 1");
+        assert!(db.save_link(0, "Bad", "https://example.com", false, "", 1, 1, "bad\"arg").is_err());
         Ok(())
     }
 }

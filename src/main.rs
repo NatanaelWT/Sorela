@@ -230,6 +230,25 @@ fn item(e: Entry, today_iso: &str) -> Item {
             parts.push(store::local_time(e.changed / 1000, "%d/%m/%Y • %H:%M"));
         }
         parts.join("  ·  ").into()
+    } else if e.kind == LINK {
+        let mut parts = Vec::new();
+        if e.launch_monitor > 0 || e.launch_zone > 0 {
+            let mon = if e.launch_monitor > 0 {
+                format!("Monitor {}", e.launch_monitor)
+            } else {
+                "Utama".to_string()
+            };
+            if e.launch_zone > 0 {
+                parts.push(format!("{mon} · {}", store::launch_zone_label(e.launch_zone)));
+            } else {
+                parts.push(mon);
+            }
+        }
+        if !e.launch_profile.trim().is_empty() {
+            parts.push(format!("Chrome: {}", e.launch_profile.trim()));
+        }
+        parts.push(line(&e.body).to_string());
+        parts.join("  ·  ").into()
     } else {
         line(&e.body)
     };
@@ -248,6 +267,10 @@ fn item(e: Entry, today_iso: &str) -> Item {
         sessions: e.sessions,
         remind,
         checkable,
+        launch_monitor: e.launch_monitor,
+        launch_zone: e.launch_zone,
+        launch_profile: e.launch_profile.into(),
+        selected: false,
         icon: slint::Image::default(),
     }
 }
@@ -307,6 +330,8 @@ struct App {
     installed_apps: Vec<native::InstalledApp>,
     icon_cache: HashMap<String, Option<slint::Image>>,
     snippet_mode: bool,
+    launcher_select_mode: bool,
+    selected_link_ids: std::collections::HashSet<i32>,
     focus_task_ids: Vec<i32>,
     clips: Vec<String>,
     focus: Focus,
@@ -812,18 +837,46 @@ impl App {
         }
 
         ui.set_snippet_mode(self.snippet_mode);
+        if page != LINK {
+            self.launcher_select_mode = false;
+            self.selected_link_ids.clear();
+        }
+        ui.set_launcher_select_mode(self.launcher_select_mode);
         let mut rows = match page {
             TASK | NOTE | ALARM => agenda,
             LINK => {
-                let mut list: Vec<Item> = self
-                    .db
-                    .entries(LINK)?
+                let raw_links = self.db.entries(LINK)?;
+                let mut counts: std::collections::BTreeMap<String, i32> =
+                    std::collections::BTreeMap::new();
+                for e in &raw_links {
+                    let g = e.tag.trim();
+                    if !g.is_empty() {
+                        *counts.entry(g.to_string()).or_insert(0) += 1;
+                    }
+                }
+                let groups: Vec<GroupLaunch> = counts
                     .into_iter()
-                    .map(|e| item(e, &self.day))
+                    .map(|(name, count)| GroupLaunch {
+                        name: name.into(),
+                        count,
+                    })
+                    .collect();
+                ui.set_group_launches(model(groups));
+                let valid_ids: std::collections::HashSet<i32> =
+                    raw_links.iter().map(|e| e.id).collect();
+                self.selected_link_ids.retain(|id| valid_ids.contains(id));
+                let mut list: Vec<Item> = raw_links
+                    .into_iter()
+                    .map(|e| {
+                        let mut it = item(e, &self.day);
+                        it.selected = self.selected_link_ids.contains(&it.id);
+                        it
+                    })
                     .collect();
                 for row in &mut list {
                     row.icon = self.app_icon(row.body.as_str());
                 }
+                ui.set_launcher_selected_count(self.selected_link_ids.len() as i32);
                 list
             }
             6 if self.snippet_mode => self
@@ -896,6 +949,62 @@ impl App {
         ui.set_items(model(rows));
         Ok(())
     }
+    fn sync_launcher_choices(&self, ui: &MainWindow) {
+        let mons: Vec<MonitorChoice> = windows::list_monitors()
+            .into_iter()
+            .map(|m| MonitorChoice {
+                index: m.index,
+                label: m.label.into(),
+            })
+            .collect();
+        ui.set_monitor_choices(model(mons));
+        let profs: Vec<ChromeProfileChoice> = native::chrome_profiles()
+            .into_iter()
+            .map(|p| ChromeProfileChoice {
+                dir: p.dir.into(),
+                label: p.label.into(),
+            })
+            .collect();
+        ui.set_chrome_profiles(model(profs));
+        ui.set_draft_is_chrome(native::is_chrome_target(ui.get_draft_body().as_str()));
+    }
+    fn launch_entries(&mut self, ui: &MainWindow, entries: Vec<Entry>, label: &str) {
+        if entries.is_empty() {
+            return;
+        }
+        let mut specs = Vec::new();
+        let mut failed = 0;
+        for e in entries {
+            if store::validate_link(&e.body).is_ok()
+                && store::valid_chrome_profile(&e.launch_profile)
+            {
+                specs.push(windows::LaunchSpec {
+                    exe_hint: native::exe_name_hint(&e.body),
+                    target: e.body,
+                    chrome_profile: e.launch_profile,
+                    monitor: e.launch_monitor,
+                    zone: e.launch_zone,
+                });
+            } else {
+                failed += 1;
+            }
+        }
+        let opened = specs.len();
+        if opened > 0 {
+            windows::spawn_launch_sequence(specs);
+        }
+        if failed > 0 {
+            self.info(
+                ui,
+                &format!("{label}: {opened} dibuka, {failed} tidak valid."),
+                true,
+            );
+        } else if opened == 1 {
+            self.info(ui, &format!("Membuka {label}."), false);
+        } else {
+            self.info(ui, &format!("Membuka {opened} aplikasi ({label})."), false);
+        }
+    }
     fn create(&mut self, ui: &MainWindow, kind: i32) {
         ui.set_edit_id(0);
         ui.set_edit_kind(kind);
@@ -907,11 +1016,17 @@ impl App {
         ui.set_draft_star(false);
         ui.set_draft_checkable(kind != NOTE);
         ui.set_draft_remind(kind == ALARM);
+        ui.set_draft_launch_monitor(0);
+        ui.set_draft_launch_zone(0);
+        ui.set_draft_launch_profile("".into());
         ui.set_draft_dirty(false);
         ui.set_confirm_discard(false);
         ui.set_note_preview(false);
         if kind == ALARM {
             ui.set_draft_due_text(store::preset_alarm_str("15").into());
+        }
+        if kind == LINK {
+            self.sync_launcher_choices(ui);
         }
         self.sync_note_meta(ui);
         ui.set_toast("".into());
@@ -962,13 +1077,25 @@ impl App {
                 ui.set_draft_star(row.star);
                 ui.set_draft_checkable(row.checkable);
                 ui.set_draft_remind(row.remind);
+                ui.set_draft_launch_monitor(row.launch_monitor);
+                ui.set_draft_launch_zone(row.launch_zone);
+                ui.set_draft_launch_profile(row.launch_profile);
                 ui.set_draft_dirty(false);
                 ui.set_confirm_discard(false);
                 ui.set_note_preview(false);
+                if row.kind == LINK {
+                    self.sync_launcher_choices(ui);
+                }
                 self.sync_note_meta(ui);
                 ui.set_toast("".into());
                 ui.set_toast_action_label("".into());
                 ui.set_popup(1);
+            }
+            "select" => {
+                if !self.selected_link_ids.insert(row.id) {
+                    self.selected_link_ids.remove(&row.id);
+                }
+                self.refresh(ui)?;
             }
             "remove" => {
                 ui.set_warning(
@@ -981,7 +1108,21 @@ impl App {
                 self.confirm = Some(ConfirmAction::RemoveItem(row));
                 ui.set_popup(2);
             }
-            "open" => native::open(&row.body)?,
+            "open" => {
+                let entry = Entry {
+                    title: row.title.to_string(),
+                    body: row.body.to_string(),
+                    launch_monitor: row.launch_monitor,
+                    launch_zone: row.launch_zone,
+                    launch_profile: row.launch_profile.to_string(),
+                    ..Default::default()
+                };
+                if entry.launch_monitor == 0 && entry.launch_zone == 0 && entry.launch_profile.is_empty() {
+                    native::open(&entry.body)?;
+                } else {
+                    self.launch_entries(ui, vec![entry.clone()], &entry.title);
+                }
+            }
             "copy" => {
                 self.native.copy(&row.body)?;
                 self.info(ui, "Teks disalin.", false);
@@ -1072,6 +1213,22 @@ impl App {
                         &ui.get_draft_tag(),
                         ui.get_draft_repeat(),
                     )?;
+                } else if kind == LINK {
+                    let profile = if native::is_chrome_target(&body) {
+                        ui.get_draft_launch_profile().to_string()
+                    } else {
+                        String::new()
+                    };
+                    self.db.save_link(
+                        ui.get_edit_id(),
+                        &ui.get_draft_title(),
+                        &body,
+                        ui.get_draft_star(),
+                        &ui.get_draft_tag(),
+                        ui.get_draft_launch_monitor(),
+                        ui.get_draft_launch_zone(),
+                        &profile,
+                    )?;
                 } else {
                     self.db.save_entry(
                         ui.get_edit_id(),
@@ -1115,6 +1272,7 @@ impl App {
                         ui.set_draft_title(name.into());
                     }
                     ui.set_draft_body(path.into());
+                    self.sync_launcher_choices(ui);
                 }
             }
             "play" => {
@@ -1503,6 +1661,8 @@ fn start() -> Result<()> {
         installed_apps: Vec::new(),
         icon_cache: HashMap::new(),
         snippet_mode: false,
+        launcher_select_mode: false,
+        selected_link_ids: std::collections::HashSet::new(),
         focus_task_ids: Vec::new(),
         focus: Focus::new(prefs.focus_minutes),
         prefs,
@@ -1665,9 +1825,53 @@ fn start() -> Result<()> {
         }
         ui.set_draft_title(pick.name);
         ui.set_draft_body(pick.target);
+        app.sync_launcher_choices(ui);
         ui.set_popup(1);
         Ok(())
     });
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        ui.on_draft_target_changed(move || {
+            with_app(&state, &weak, |app, ui| {
+                if ui.get_edit_kind() == LINK {
+                    app.sync_launcher_choices(ui);
+                }
+                Ok(())
+            })
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        ui.on_toggle_launcher_select(move || {
+            with_app(&state, &weak, |app, ui| {
+                app.launcher_select_mode = !app.launcher_select_mode;
+                if !app.launcher_select_mode {
+                    app.selected_link_ids.clear();
+                }
+                app.refresh(ui)
+            })
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        ui.on_launch_selected(move || {
+            with_app(&state, &weak, |app, ui| {
+                let selected: Vec<Entry> = app
+                    .db
+                    .entries(LINK)?
+                    .into_iter()
+                    .filter(|e| app.selected_link_ids.contains(&e.id))
+                    .collect();
+                app.launch_entries(ui, selected, "pilihan");
+                app.launcher_select_mode = false;
+                app.selected_link_ids.clear();
+                app.refresh(ui)
+            })
+        });
+    }
     bind!(on_launch_group, |group| |app, ui| {
         let links: Vec<Entry> = app
             .db
@@ -1675,28 +1879,7 @@ fn start() -> Result<()> {
             .into_iter()
             .filter(|e| e.tag.trim() == group.as_str())
             .collect();
-        let mut opened = 0;
-        let mut failed = 0;
-        for entry in &links {
-            if native::open(&entry.body).is_ok() {
-                opened += 1;
-            } else {
-                failed += 1;
-            }
-        }
-        if failed > 0 {
-            app.info(
-                ui,
-                &format!("Grup “{group}”: {opened} dibuka, {failed} gagal."),
-                true,
-            );
-        } else {
-            app.info(
-                ui,
-                &format!("Membuka {opened} pintasan di grup “{group}”."),
-                false,
-            );
-        }
+        app.launch_entries(ui, links, &format!("grup “{group}”"));
         Ok(())
     });
     bind!(on_set_snippet_mode, |enabled| |app, ui| {

@@ -130,7 +130,25 @@ pub fn exercise(ui: &MainWindow, state: &Rc<RefCell<App>>) -> Timer {
                 ui.set_draft_title("VS Code".into());
                 ui.set_draft_body("https://example.com".into());
                 ui.set_draft_tag("Kerja".into());
+                ui.set_draft_launch_monitor(1);
+                ui.set_draft_launch_zone(3);
                 ui.set_draft_star(true);
+                ui.invoke_command("save".into());
+                ui.invoke_create(5);
+                ui.set_draft_title("Chrome Kerja".into());
+                let chrome_target = native::find_chrome_exe().unwrap_or_else(|| "https://example.com".into());
+                ui.set_draft_body(chrome_target.into());
+                ui.set_draft_tag("Kerja".into());
+                ui.set_draft_launch_monitor(2);
+                ui.set_draft_launch_zone(2);
+                ui.set_draft_launch_profile("Profile 1".into());
+                ui.invoke_command("save".into());
+                ui.invoke_create(5);
+                ui.set_draft_title("Spotify".into());
+                ui.set_draft_body("https://example.com".into());
+                ui.set_draft_tag("Santai".into());
+                ui.set_draft_launch_monitor(1);
+                ui.set_draft_launch_zone(5);
                 ui.invoke_command("save".into());
                 ui.invoke_open_app_picker(0);
             }
@@ -248,10 +266,27 @@ pub fn exercise(ui: &MainWindow, state: &Rc<RefCell<App>>) -> Timer {
             21 => {
                 snapshot(&ui, "composer-dark");
                 ui.set_popup(0);
+                ui.invoke_navigate(5);
+                ui.set_toast("".into());
+            }
+            22 => {
+                snapshot(&ui, "launcher-page");
+                ui.invoke_create(5);
+                ui.set_draft_title("Chrome Kerja".into());
+                ui.set_draft_body("C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe".into());
+                ui.set_draft_is_chrome(true);
+                ui.set_draft_launch_profile("Profile 1".into());
+                ui.set_draft_launch_monitor(2);
+                ui.set_draft_launch_zone(2);
+                ui.set_draft_tag("Kerja".into());
+            }
+            23 => {
+                snapshot(&ui, "launcher-edit");
+                ui.set_popup(0);
                 ui.invoke_navigate(8);
                 ui.set_popup(4);
             }
-            22 => {
+            24 => {
                 snapshot(&ui, "autostart-dark");
                 ui.invoke_autostart_answer(false);
                 ui.invoke_set_theme_mode(0);

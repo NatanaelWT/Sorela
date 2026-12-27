@@ -348,6 +348,328 @@ pub fn open(target: &str) -> Result<()> {
     }
     Ok(())
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChromeProfile {
+    pub dir: String,
+    pub label: String,
+}
+
+pub fn is_chrome_target(target: &str) -> bool {
+    let lower = target.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['\\', '/']).next().unwrap_or(&lower);
+    name == "chrome.exe"
+        || name == "google chrome.lnk"
+        || name == "chrome.lnk"
+        || lower.contains("\\google\\chrome\\application\\chrome.exe")
+}
+
+pub fn exe_name_hint(target: &str) -> String {
+    let lower = target.trim().to_ascii_lowercase();
+    if is_chrome_target(&lower) {
+        return "chrome.exe".into();
+    }
+    let name = lower.rsplit(['\\', '/']).next().unwrap_or("");
+    if name.ends_with(".exe") {
+        name.to_string()
+    } else {
+        String::new()
+    }
+}
+
+pub fn find_chrome_exe() -> Option<String> {
+    for (var, sub) in [
+        ("PROGRAMFILES", r"Google\Chrome\Application\chrome.exe"),
+        ("PROGRAMFILES(X86)", r"Google\Chrome\Application\chrome.exe"),
+        ("LOCALAPPDATA", r"Google\Chrome\Application\chrome.exe"),
+    ] {
+        if let Some(root) = std::env::var_os(var) {
+            let p = std::path::PathBuf::from(root).join(sub);
+            if p.is_file() {
+                return Some(p.to_string_lossy().to_string());
+            }
+        }
+    }
+    None
+}
+
+pub fn open_link(target: &str, chrome_profile: &str) -> Result<()> {
+    crate::store::validate_link(target)?;
+    let profile = chrome_profile.trim();
+    if !crate::store::valid_chrome_profile(profile) {
+        return Err("Nama profil Chrome tidak valid.".into());
+    }
+    #[cfg(feature = "ui-test")]
+    {
+        let _ = profile;
+        return Ok(());
+    }
+    #[cfg(not(feature = "ui-test"))]
+    {
+        if !profile.is_empty() && is_chrome_target(target) {
+            let exe = if target.to_ascii_lowercase().ends_with(".exe") {
+                target.to_string()
+            } else {
+                find_chrome_exe().ok_or("File chrome.exe tidak ditemukan.")?
+            };
+            std::process::Command::new(exe)
+                .arg(format!("--profile-directory={profile}"))
+                .spawn()
+                .map_err(|_| "Gagal membuka Google Chrome dengan profil ini.")?;
+            return Ok(());
+        }
+        open(target)
+    }
+}
+
+// Minimal recursive-descent JSON reader for Chrome `Local State` (`profile.info_cache`).
+fn json_ws(b: &[u8], i: &mut usize) {
+    while *i < b.len() && matches!(b[*i], b' ' | b'\t' | b'\r' | b'\n') {
+        *i += 1;
+    }
+}
+fn json_str(b: &[u8], i: &mut usize) -> Option<String> {
+    json_ws(b, i);
+    if *b.get(*i)? != b'"' {
+        return None;
+    }
+    *i += 1;
+    let mut out = String::new();
+    while *i < b.len() {
+        let ch = b[*i];
+        *i += 1;
+        if ch == b'"' {
+            return Some(out);
+        }
+        if ch == b'\\' {
+            let esc = *b.get(*i)?;
+            *i += 1;
+            match esc {
+                b'"' => out.push('"'),
+                b'\\' => out.push('\\'),
+                b'/' => out.push('/'),
+                b'b' => out.push('\u{0008}'),
+                b'f' => out.push('\u{000C}'),
+                b'n' => out.push('\n'),
+                b'r' => out.push('\r'),
+                b't' => out.push('\t'),
+                b'u' if *i + 4 <= b.len() => {
+                    let hex = std::str::from_utf8(&b[*i..*i + 4]).ok()?;
+                    *i += 4;
+                    let code = u32::from_str_radix(hex, 16).ok()?;
+                    if let Some(c) = char::from_u32(code) {
+                        out.push(c);
+                    }
+                }
+                _ => out.push(esc as char),
+            }
+        } else {
+            let start = *i - 1;
+            if ch < 0x80 {
+                out.push(ch as char);
+            } else {
+                let s = std::str::from_utf8(&b[start..]).ok()?;
+                let c = s.chars().next()?;
+                *i = start + c.len_utf8();
+                out.push(c);
+            }
+        }
+    }
+    None
+}
+fn json_skip(b: &[u8], i: &mut usize) -> Option<()> {
+    json_ws(b, i);
+    match *b.get(*i)? {
+        b'"' => {
+            json_str(b, i)?;
+        }
+        b'{' => {
+            *i += 1;
+            json_ws(b, i);
+            if *b.get(*i)? == b'}' {
+                *i += 1;
+                return Some(());
+            }
+            loop {
+                json_str(b, i)?;
+                json_ws(b, i);
+                if *b.get(*i)? != b':' {
+                    return None;
+                }
+                *i += 1;
+                json_skip(b, i)?;
+                json_ws(b, i);
+                match *b.get(*i)? {
+                    b',' => *i += 1,
+                    b'}' => {
+                        *i += 1;
+                        return Some(());
+                    }
+                    _ => return None,
+                }
+            }
+        }
+        b'[' => {
+            *i += 1;
+            json_ws(b, i);
+            if *b.get(*i)? == b']' {
+                *i += 1;
+                return Some(());
+            }
+            loop {
+                json_skip(b, i)?;
+                json_ws(b, i);
+                match *b.get(*i)? {
+                    b',' => *i += 1,
+                    b']' => {
+                        *i += 1;
+                        return Some(());
+                    }
+                    _ => return None,
+                }
+            }
+        }
+        _ => {
+            while *i < b.len() && !matches!(b[*i], b',' | b'}' | b']' | b' ' | b'\t' | b'\r' | b'\n')
+            {
+                *i += 1;
+            }
+        }
+    }
+    Some(())
+}
+fn json_obj_range<'a>(b: &'a [u8], key: &str) -> Option<&'a [u8]> {
+    let mut i = 0;
+    json_ws(b, &mut i);
+    if *b.get(i)? != b'{' {
+        return None;
+    }
+    i += 1;
+    loop {
+        json_ws(b, &mut i);
+        if *b.get(i)? == b'}' {
+            return None;
+        }
+        let k = json_str(b, &mut i)?;
+        json_ws(b, &mut i);
+        if *b.get(i)? != b':' {
+            return None;
+        }
+        i += 1;
+        json_ws(b, &mut i);
+        let val_start = i;
+        json_skip(b, &mut i)?;
+        if k == key {
+            return Some(&b[val_start..i]);
+        }
+        json_ws(b, &mut i);
+        match *b.get(i)? {
+            b',' => i += 1,
+            _ => return None,
+        }
+    }
+}
+fn json_obj_string(b: &[u8], key: &str) -> Option<String> {
+    let raw = json_obj_range(b, key)?;
+    let mut i = 0;
+    json_str(raw, &mut i)
+}
+
+pub fn parse_chrome_profiles_json(raw: &str) -> Vec<ChromeProfile> {
+    let Some(profile_obj) = json_obj_range(raw.as_bytes(), "profile") else {
+        return Vec::new();
+    };
+    let Some(cache) = json_obj_range(profile_obj, "info_cache") else {
+        return Vec::new();
+    };
+    let mut i = 0;
+    json_ws(cache, &mut i);
+    if cache.get(i) != Some(&b'{') {
+        return Vec::new();
+    }
+    i += 1;
+    let mut out = Vec::new();
+    loop {
+        json_ws(cache, &mut i);
+        if cache.get(i) == Some(&b'}') || i >= cache.len() {
+            break;
+        }
+        let Some(dir) = json_str(cache, &mut i) else {
+            break;
+        };
+        json_ws(cache, &mut i);
+        if cache.get(i) != Some(&b':') {
+            break;
+        }
+        i += 1;
+        json_ws(cache, &mut i);
+        let val_start = i;
+        if json_skip(cache, &mut i).is_none() {
+            break;
+        }
+        let val = &cache[val_start..i];
+        if crate::store::valid_chrome_profile(&dir) && !dir.is_empty() {
+            let name = json_obj_string(val, "shortcut_name")
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| json_obj_string(val, "name").filter(|s| !s.trim().is_empty()))
+                .or_else(|| json_obj_string(val, "gaia_given_name").filter(|s| !s.trim().is_empty()))
+                .unwrap_or_else(|| dir.clone());
+            let label = if name.eq_ignore_ascii_case(&dir) {
+                dir.clone()
+            } else {
+                format!("{name} ({dir})")
+            };
+            out.push(ChromeProfile { dir, label });
+        }
+        json_ws(cache, &mut i);
+        if cache.get(i) == Some(&b',') {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    out.sort_by(|a, b| {
+        let ad = a.dir.eq_ignore_ascii_case("Default");
+        let bd = b.dir.eq_ignore_ascii_case("Default");
+        bd.cmp(&ad)
+            .then_with(|| a.dir.to_lowercase().cmp(&b.dir.to_lowercase()))
+    });
+    out
+}
+
+#[cfg(feature = "ui-test")]
+pub fn chrome_profiles() -> Vec<ChromeProfile> {
+    vec![
+        ChromeProfile {
+            dir: "Default".into(),
+            label: "Personal (Default)".into(),
+        },
+        ChromeProfile {
+            dir: "Profile 1".into(),
+            label: "Kerja (Profile 1)".into(),
+        },
+        ChromeProfile {
+            dir: "Profile 2".into(),
+            label: "Kampus (Profile 2)".into(),
+        },
+    ]
+}
+
+#[cfg(not(feature = "ui-test"))]
+pub fn chrome_profiles() -> Vec<ChromeProfile> {
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+        return Vec::new();
+    };
+    let path = std::path::PathBuf::from(local)
+        .join("Google")
+        .join("Chrome")
+        .join("User Data")
+        .join("Local State");
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    parse_chrome_profiles_json(&raw)
+}
 pub fn browse() -> Option<String> {
     let mut path = [0u16; 4096];
     let mut ofn = OPENFILENAMEW {
@@ -965,5 +1287,32 @@ mod tests {
             assert_eq!(rgba.len(), (w * h * 4) as usize);
             assert!(rgba.chunks_exact(4).any(|p| p[3] > 0));
         }
+    }
+
+    #[test]
+    fn chrome_profile_json_and_detection() {
+        assert!(is_chrome_target(r"C:\Program Files\Google\Chrome\Application\chrome.exe"));
+        assert!(is_chrome_target(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Google Chrome.lnk"));
+        assert!(!is_chrome_target(r"C:\Windows\System32\notepad.exe"));
+        assert_eq!(exe_name_hint(r"C:\ProgramData\Google Chrome.lnk"), "chrome.exe");
+
+        let sample = r#"{
+            "other": {"nested": [1, 2, {"a": "b"}]},
+            "profile": {
+                "info_cache": {
+                    "Profile 2": {"name": "Kampus"},
+                    "Default": {"name": "Utama", "shortcut_name": "Personal"},
+                    "bad\"dir": {"name": "Evil"},
+                    "Profile 1": {"name": "Kerja \"Tim\""}
+                }
+            }
+        }"#;
+        let list = parse_chrome_profiles_json(sample);
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0].dir, "Default");
+        assert_eq!(list[0].label, "Personal (Default)");
+        assert_eq!(list[1].dir, "Profile 1");
+        assert_eq!(list[1].label, "Kerja \"Tim\" (Profile 1)");
+        assert_eq!(list[2].dir, "Profile 2");
     }
 }

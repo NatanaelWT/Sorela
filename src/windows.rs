@@ -52,6 +52,244 @@ pub struct PinnedWindow {
     pub hwnd: String,
     pub title: String,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MonitorInfo {
+    pub index: i32,
+    pub label: String,
+    pub work: Area,
+    pub primary: bool,
+}
+#[derive(Clone, Debug)]
+pub struct LaunchSpec {
+    pub target: String,
+    pub chrome_profile: String,
+    pub exe_hint: String,
+    pub monitor: i32,
+    pub zone: i32,
+}
+
+#[cfg(feature = "ui-test")]
+pub fn list_monitors() -> Vec<MonitorInfo> {
+    vec![
+        MonitorInfo {
+            index: 1,
+            label: "Monitor 1 (Utama)".into(),
+            work: Area::new(0, 0, 1920, 1040),
+            primary: true,
+        },
+        MonitorInfo {
+            index: 2,
+            label: "Monitor 2".into(),
+            work: Area::new(1920, 0, 1920, 1040),
+            primary: false,
+        },
+    ]
+}
+
+#[cfg(not(feature = "ui-test"))]
+pub fn list_monitors() -> Vec<MonitorInfo> {
+    unsafe extern "system" fn cb(
+        m: HMONITOR,
+        _: HDC,
+        _: *mut RECT,
+        data: LPARAM,
+    ) -> i32 {
+        unsafe {
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(m, &mut info) != 0 {
+                let list = &mut *(data as *mut Vec<(Area, bool)>);
+                list.push((rect(info.rcWork), info.dwFlags & MONITORINFOF_PRIMARY != 0));
+            }
+        }
+        1
+    }
+    let mut raw: Vec<(Area, bool)> = Vec::new();
+    unsafe {
+        EnumDisplayMonitors(
+            null_mut(),
+            null(),
+            Some(cb),
+            (&mut raw as *mut Vec<(Area, bool)>) as LPARAM,
+        );
+    }
+    raw.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| (a.0.x, a.0.y).cmp(&(b.0.x, b.0.y))));
+    raw.into_iter()
+        .enumerate()
+        .map(|(i, (work, primary))| {
+            let index = i as i32 + 1;
+            let label = if primary {
+                format!("Monitor {index} (Utama)")
+            } else {
+                format!("Monitor {index}")
+            };
+            MonitorInfo {
+                index,
+                label,
+                work,
+                primary,
+            }
+        })
+        .collect()
+}
+
+fn process_exe_lower(h: HWND) -> String {
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    };
+    unsafe {
+        let mut pid = 0u32;
+        if GetWindowThreadProcessId(h, &mut pid) == 0 || pid == 0 {
+            return String::new();
+        }
+        let ph = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if ph.is_null() {
+            return String::new();
+        }
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(ph, 0, buf.as_mut_ptr(), &mut len);
+        CloseHandle(ph);
+        if ok == 0 {
+            return String::new();
+        }
+        let path = String::from_utf16_lossy(&buf[..len as usize]);
+        path.rsplit('\\')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+    }
+}
+
+fn visible_windows_snapshot() -> Vec<(isize, String)> {
+    unsafe extern "system" fn cb(h: HWND, data: LPARAM) -> i32 {
+        unsafe {
+            if eligible(h) {
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(h, &mut pid);
+                if pid != std::process::id() {
+                    let list = &mut *(data as *mut Vec<(isize, String)>);
+                    list.push((h as isize, process_exe_lower(h)));
+                }
+            }
+        }
+        1
+    }
+    let mut out: Vec<(isize, String)> = Vec::new();
+    unsafe {
+        EnumWindows(
+            Some(cb),
+            (&mut out as *mut Vec<(isize, String)>) as LPARAM,
+        );
+    }
+    out
+}
+
+pub fn place_window_by_zone(hwnd_raw: isize, monitor_index: i32, zone: i32) -> bool {
+    let monitors = list_monitors();
+    if monitors.is_empty() {
+        return false;
+    }
+    let mon = monitors
+        .iter()
+        .find(|m| m.index == monitor_index)
+        .or_else(|| monitors.iter().find(|m| m.primary))
+        .unwrap_or(&monitors[0]);
+    let h = hwnd_raw as HWND;
+    if unsafe { IsWindow(h) } == 0 {
+        return false;
+    }
+    if zone == 1 {
+        let mid = Area::new(
+            mon.work.x + mon.work.w / 8,
+            mon.work.y + mon.work.h / 8,
+            (mon.work.w * 3) / 4,
+            (mon.work.h * 3) / 4,
+        );
+        let ok = position(h, mid);
+        unsafe {
+            ShowWindow(h, SW_MAXIMIZE);
+        }
+        return ok;
+    }
+    let target = if zone == 0 {
+        Area::new(
+            mon.work.x + mon.work.w / 10,
+            mon.work.y + mon.work.h / 10,
+            (mon.work.w * 4) / 5,
+            (mon.work.h * 4) / 5,
+        )
+    } else {
+        crate::store::launch_zone_rect(mon.work, zone)
+    };
+    position(h, target)
+}
+
+/// Launch one or more apps sequentially on a background thread and place each newly created window.
+pub fn spawn_launch_sequence(specs: Vec<LaunchSpec>) {
+    if specs.is_empty() || cfg!(feature = "ui-test") {
+        return;
+    }
+    std::thread::spawn(move || {
+        let mut seen: std::collections::HashSet<isize> = visible_windows_snapshot()
+            .into_iter()
+            .map(|(h, _)| h)
+            .collect();
+        for (idx, spec) in specs.iter().enumerate() {
+            let needs_place = spec.monitor > 0 || spec.zone > 0;
+            if crate::native::open_link(&spec.target, &spec.chrome_profile).is_err() {
+                continue;
+            }
+            if !needs_place {
+                if idx + 1 < specs.len() {
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                }
+                continue;
+            }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(5500);
+            let mut found = None;
+            while std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                let cur = visible_windows_snapshot();
+                if !spec.exe_hint.is_empty() {
+                    if let Some((h, _)) = cur
+                        .iter()
+                        .find(|(h, exe)| !seen.contains(h) && exe == &spec.exe_hint)
+                    {
+                        found = Some(*h);
+                        break;
+                    }
+                }
+                if let Some((h, _)) = cur.iter().find(|(h, _)| !seen.contains(h)) {
+                    // Wait briefly only if we expected a specific exe hint; otherwise take the new window.
+                    if spec.exe_hint.is_empty() {
+                        found = Some(*h);
+                        break;
+                    }
+                }
+            }
+            if found.is_none() {
+                // Fallback: any newly appeared eligible window if exe name differed (e.g. launcher stub like Update.exe).
+                if let Some((h, _)) = visible_windows_snapshot()
+                    .into_iter()
+                    .find(|(h, _)| !seen.contains(h))
+                {
+                    found = Some(h);
+                }
+            }
+            if let Some(h) = found {
+                seen.insert(h);
+                std::thread::sleep(std::time::Duration::from_millis(220));
+                place_window_by_zone(h, spec.monitor, spec.zone);
+            }
+            for (h, _) in visible_windows_snapshot() {
+                seen.insert(h);
+            }
+        }
+    });
+}
 struct Engine {
     host: HWND,
     options: Options,
@@ -788,5 +1026,12 @@ mod tests {
             assert!(!is_pinned(h));
             DestroyWindow(h);
         }
+    }
+    #[test]
+    fn list_monitors_safe() {
+        let mons = list_monitors();
+        assert!(!mons.is_empty());
+        assert_eq!(mons[0].index, 1);
+        assert!(mons[0].work.w > 0 && mons[0].work.h > 0);
     }
 }

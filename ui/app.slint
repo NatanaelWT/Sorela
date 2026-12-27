@@ -3,6 +3,9 @@ import { AudioPanel, AudioOutput, AudioPresetItem, AppSessionItem } from "audio.
 import { ComboBox, TextEdit, ListView, ScrollView, Palette } from "std-widgets.slint";
 import { C, Item, DayBar, NoteLine, Chip, T, Mono, Panel, Btn, Nav, Field, SwitchRow, Toggle, SegTrack, SegBtn, Stepper, Keycap, WeekChart, Row, Empty } from "parts.slint";
 export struct AppPick { name: string, target: string, icon: image }
+export struct MonitorChoice { index: int, label: string }
+export struct ChromeProfileChoice { dir: string, label: string }
+export struct GroupLaunch { name: string, count: int }
 export { Item, DayBar, NoteLine, AudioOutput, AudioPresetItem, AppSessionItem, PinnedItem, PresetItem }
 
 component MiniPill inherits Rectangle {
@@ -239,6 +242,15 @@ export component MainWindow inherits Window {
     in-out property <[PinnedItem]> pinned-items;
     in-out property <[PresetItem]> layout-presets;
     in-out property <bool> snippet-mode: false;
+    in-out property <int> draft-launch-monitor;
+    in-out property <int> draft-launch-zone;
+    in-out property <string> draft-launch-profile;
+    in-out property <bool> draft-is-chrome;
+    in-out property <[MonitorChoice]> monitor-choices;
+    in-out property <[ChromeProfileChoice]> chrome-profiles;
+    in-out property <[GroupLaunch]> group-launches;
+    in-out property <bool> launcher-select-mode;
+    in-out property <int> launcher-selected-count;
     in-out property <[AppPick]> app-picks;
     in-out property <string> app-query;
     in-out property <int> app-return-popup: 0;
@@ -285,6 +297,9 @@ export component MainWindow inherits Window {
     callback refresh-app-picker();
     callback pick-installed-app(AppPick);
     callback launch-group(string);
+    callback draft-target-changed();
+    callback toggle-launcher-select();
+    callback launch-selected();
     callback set-snippet-mode(bool);
     callback action(string, Item);
     callback command(string);
@@ -764,10 +779,31 @@ export component MainWindow inherits Window {
                     active: root.tag-filter == tg; quiet: root.tag-filter != tg;
                     clicked => { root.tag-filter = tg; root.refresh(); }
                 }
-                if root.page == 5 && root.tag-filter != "" && root.items.length > 0 : Btn {
+                if root.page == 5 && root.tag-filter != "" && root.items.length > 0 && !root.launcher-select-mode : Btn {
                     height: 26px; primary: true; glyph: @image-url("icons/launch.svg");
                     label: "Buka grup (" + root.items.length + ")";
                     clicked => { root.launch-group(root.tag-filter); }
+                }
+                if root.page == 5 && root.items.length > 0 : Rectangle { horizontal-stretch: 1; }
+                if root.page == 5 && root.launcher-select-mode && root.launcher-selected-count > 0 : Btn {
+                    height: 26px; primary: true; glyph: @image-url("icons/launch.svg");
+                    label: "Buka terpilih (" + root.launcher-selected-count + ")";
+                    clicked => { root.launch-selected(); }
+                }
+                if root.page == 5 && root.items.length > 0 : Btn {
+                    height: 26px;
+                    active: root.launcher-select-mode;
+                    label: root.launcher-select-mode ? "Selesai pilih" : "Pilih beberapa";
+                    clicked => { root.toggle-launcher-select(); }
+                }
+            }
+            if root.page == 5 && !root.launcher-select-mode && root.tag-filter == "" && root.group-launches.length > 0 : HorizontalLayout {
+                height: 28px; spacing: 6px; alignment: start; cross-axis-alignment: center;
+                T { text: "Buka grup:"; font-size: 11.5px; font-weight: 600; color: C.muted; }
+                for gl in root.group-launches : MiniPill {
+                    glyph: @image-url("icons/launch.svg");
+                    label: gl.name + " (" + gl.count + ")";
+                    clicked => { root.launch-group(gl.name); }
                 }
             }
 
@@ -783,7 +819,11 @@ export component MainWindow inherits Window {
                 }
                 if root.items.length > 0 : ListView {
                     vertical-stretch: 1;
-                    for item in root.items : Row { item: item; act(a, b) => { root.action(a, b); } }
+                    for item in root.items : Row {
+                        item: item;
+                        select-mode: root.page == 5 && root.launcher-select-mode;
+                        act(a, b) => { root.action(a, b); }
+                    }
                 }
             }
 
@@ -1080,8 +1120,8 @@ export component MainWindow inherits Window {
         background: #0d121177;
         TouchArea { }
         Panel {
-            width: root.agenda-edit && root.popup == 1 ? 630px : root.edit-kind == 5 && root.popup == 1 ? 560px : 500px;
-            height: root.popup == 2 ? 212px : root.agenda-edit ? (root.draft-remind ? 626px : 578px) : root.edit-kind == 2 ? 420px : 384px;
+            width: root.agenda-edit && root.popup == 1 ? 630px : root.edit-kind == 5 && root.popup == 1 ? 610px : 500px;
+            height: root.popup == 2 ? 212px : root.agenda-edit ? (root.draft-remind ? 626px : 578px) : root.edit-kind == 5 ? (root.draft-is-chrome ? 556px : 480px) : root.edit-kind == 2 ? 420px : 384px;
             VerticalLayout {
                 padding: 20px; spacing: 10px;
                 HorizontalLayout {
@@ -1311,16 +1351,97 @@ export component MainWindow inherits Window {
                         Field {
                             height: 36px; value <=> root.draft-body;
                             hint: "https://… atau pilih aplikasi";
+                            edited => { root.draft-target-changed(); }
                             accepted => { root.command("save"); }
                         }
                         Btn { height: 34px; active: true; label: "Pilih aplikasi"; clicked => { root.open-app-picker(1); } }
                         Btn { height: 34px; label: "Pilih .exe"; clicked => { root.command("browse"); } }
                     }
+                    if root.edit-kind == 5 && root.draft-is-chrome : Rectangle {
+                        border-radius: 10px; background: C.subtle;
+                        border-width: 1px; border-color: C.line;
+                        VerticalLayout {
+                            padding-left: 12px; padding-right: 12px; padding-top: 9px; padding-bottom: 9px; spacing: 6px;
+                            HorizontalLayout {
+                                height: 18px; cross-axis-alignment: center;
+                                T { text: "Profil Google Chrome"; font-size: 12px; font-weight: 600; horizontal-stretch: 1; }
+                                Mono {
+                                    text: root.draft-launch-profile == "" ? "Otomatis (profil terakhir)" : root.draft-launch-profile;
+                                    font-size: 10.5px; color: root.draft-launch-profile == "" ? C.muted : C.teal;
+                                }
+                            }
+                            HorizontalLayout {
+                                height: 26px; spacing: 6px; alignment: start; cross-axis-alignment: center;
+                                MiniPill {
+                                    label: "Otomatis";
+                                    active: root.draft-launch-profile == "";
+                                    clicked => { root.draft-launch-profile = ""; }
+                                }
+                                for cp in root.chrome-profiles : MiniPill {
+                                    label: cp.label;
+                                    active: root.draft-launch-profile == cp.dir;
+                                    clicked => { root.draft-launch-profile = cp.dir; }
+                                }
+                            }
+                        }
+                    }
+                    if root.edit-kind == 5 : Rectangle {
+                        border-radius: 10px; background: C.subtle;
+                        border-width: 1px; border-color: C.line;
+                        VerticalLayout {
+                            padding-left: 12px; padding-right: 12px; padding-top: 9px; padding-bottom: 9px; spacing: 6px;
+                            HorizontalLayout {
+                                height: 18px; cross-axis-alignment: center;
+                                T { text: "Posisi jendela saat dibuka"; font-size: 12px; font-weight: 600; horizontal-stretch: 1; }
+                                T { text: "Otomatis dipindah saat jendela baru muncul"; font-size: 11px; color: C.muted; }
+                            }
+                            HorizontalLayout {
+                                height: 26px; spacing: 6px; alignment: start; cross-axis-alignment: center;
+                                T { text: "Monitor"; width: 52px; font-size: 11.5px; font-weight: 600; color: C.muted; }
+                                MiniPill {
+                                    label: "Default";
+                                    active: root.draft-launch-monitor == 0;
+                                    clicked => { root.draft-launch-monitor = 0; }
+                                }
+                                for mc in root.monitor-choices : MiniPill {
+                                    label: mc.label;
+                                    active: root.draft-launch-monitor == mc.index;
+                                    clicked => { root.draft-launch-monitor = mc.index; }
+                                }
+                            }
+                            HorizontalLayout {
+                                height: 26px; spacing: 6px; alignment: start; cross-axis-alignment: center;
+                                T { text: "Bagian"; width: 52px; font-size: 11.5px; font-weight: 600; color: C.muted; }
+                                for zn in [
+                                    {l: "Default", id: 0}, {l: "Penuh", id: 1},
+                                    {l: "Kiri", id: 2}, {l: "Kanan", id: 3},
+                                    {l: "Atas", id: 4}, {l: "Bawah", id: 5},
+                                ] : MiniPill {
+                                    label: zn.l;
+                                    active: root.draft-launch-zone == zn.id;
+                                    clicked => { root.draft-launch-zone = zn.id; }
+                                }
+                            }
+                            HorizontalLayout {
+                                height: 26px; spacing: 6px; alignment: start; cross-axis-alignment: center;
+                                Rectangle { width: 52px; }
+                                for zn in [
+                                    {l: "Kiri atas", id: 6}, {l: "Kanan atas", id: 7},
+                                    {l: "Kiri bawah", id: 8}, {l: "Kanan bawah", id: 9},
+                                    {l: "Tengah", id: 10},
+                                ] : MiniPill {
+                                    label: zn.l;
+                                    active: root.draft-launch-zone == zn.id;
+                                    clicked => { root.draft-launch-zone = zn.id; }
+                                }
+                            }
+                        }
+                    }
                     HorizontalLayout {
                         spacing: 6px; cross-axis-alignment: center; height: 30px;
                         T { text: root.edit-kind == 5 ? "Grup" : "Label"; width: 40px; font-size: 12px; font-weight: 600; color: C.muted; }
                         Field { height: 28px; width: 112px; value <=> root.draft-tag; hint: root.edit-kind == 5 ? "Mis. Kerja…" : "Bebas…"; edited => { root.draft-edited(); } }
-                        for tg in (root.edit-kind == 2 ? ["Email", "Kerja", "Perintah", "Pribadi"] : ["Kerja", "Rapat", "Santai"]) : MiniPill {
+                        for tg in (root.edit-kind == 2 ? ["Email", "Kerja", "Perintah", "Pribadi"] : ["Kerja", "Rapat", "Santai", "Coding"]) : MiniPill {
                             label: tg; active: root.draft-tag == tg;
                             clicked => { root.draft-tag = root.draft-tag == tg ? "" : tg; root.draft-edited(); }
                         }
