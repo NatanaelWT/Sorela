@@ -260,9 +260,25 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                 snapshot(&ui, "launcher-page");
                 ui.invoke_create(5);
                 ui.set_draft_title("Chrome Kerja".into());
-                ui.set_draft_body("C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe".into());
+                ui.set_draft_body("C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Google Chrome.lnk".into());
                 ui.set_draft_is_chrome(true);
-                ui.set_draft_launch_profile("Profile 1".into());
+                ui.set_monitor_choices(model(vec![
+                    MonitorChoice { index: 1, label: "Monitor 1 (Utama)".into() },
+                    MonitorChoice { index: 2, label: "Monitor 2".into() },
+                    MonitorChoice { index: 3, label: "Monitor 3".into() },
+                    MonitorChoice { index: 4, label: "Monitor 4".into() },
+                ]));
+                ui.set_chrome_profile_names(model(vec![
+                    "Otomatis (profil terakhir)".into(),
+                    "Personal Long Name (Default)".into(),
+                    "Student Account (student.example.ac.id) (Profile 1)".into(),
+                    "にき (Profile 11)".into(),
+                    "Work Profile 23 (Profile 23)".into(),
+                    "Secondary (Profile 3)".into(),
+                    "Extra (Profile 35)".into(),
+                ]));
+                ui.set_chrome_profile_index(3);
+                ui.set_draft_launch_profile("Profile 11".into());
                 ui.set_draft_launch_monitor(2);
                 ui.set_draft_launch_zone(2);
                 ui.set_draft_tag("Kerja".into());

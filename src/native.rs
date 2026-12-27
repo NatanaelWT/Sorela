@@ -10,8 +10,7 @@ use windows_sys::{
     Win32::{
         Foundation::*,
         System::{
-            DataExchange::*, LibraryLoader::GetModuleHandleW, Memory::*,
-            SystemInformation::GetTickCount, Threading::*,
+            DataExchange::*, LibraryLoader::GetModuleHandleW, Memory::*, Threading::*,
         },
         UI::{Controls::Dialogs::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
     },

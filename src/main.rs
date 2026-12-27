@@ -1062,7 +1062,18 @@ impl App {
             })
             .collect();
         ui.set_monitor_choices(model(mons));
-        let profs: Vec<ChromeProfileChoice> = native::chrome_profiles()
+        let profs_raw = native::chrome_profiles();
+        let current_prof = ui.get_draft_launch_profile();
+        let mut names: Vec<SharedString> = Vec::with_capacity(profs_raw.len() + 1);
+        names.push("Otomatis (profil terakhir)".into());
+        let mut selected_idx = 0i32;
+        for (i, p) in profs_raw.iter().enumerate() {
+            names.push(p.label.as_str().into());
+            if !current_prof.is_empty() && p.dir == current_prof.as_str() {
+                selected_idx = i as i32 + 1;
+            }
+        }
+        let profs: Vec<ChromeProfileChoice> = profs_raw
             .into_iter()
             .map(|p| ChromeProfileChoice {
                 dir: p.dir.into(),
@@ -1070,6 +1081,8 @@ impl App {
             })
             .collect();
         ui.set_chrome_profiles(model(profs));
+        ui.set_chrome_profile_names(model(names));
+        ui.set_chrome_profile_index(selected_idx);
         ui.set_draft_is_chrome(native::is_chrome_target(ui.get_draft_body().as_str()));
     }
     fn launch_entries(&mut self, ui: &MainWindow, entries: Vec<Entry>, label: &str) {
@@ -1894,6 +1907,16 @@ fn start() -> Result<()> {
         ui.set_draft_body(pick.target);
         app.sync_launcher_choices(ui);
         ui.set_popup(1);
+        Ok(())
+    });
+    bind!(on_select_chrome_profile, |idx| |_app, ui| {
+        if idx <= 0 {
+            ui.set_draft_launch_profile("".into());
+            ui.set_chrome_profile_index(0);
+        } else if let Some(cp) = ui.get_chrome_profiles().row_data((idx - 1) as usize) {
+            ui.set_draft_launch_profile(cp.dir);
+            ui.set_chrome_profile_index(idx);
+        }
         Ok(())
     });
     {

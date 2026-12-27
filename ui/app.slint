@@ -246,6 +246,8 @@ export component MainWindow inherits Window {
     in-out property <bool> draft-is-chrome;
     in-out property <[MonitorChoice]> monitor-choices;
     in-out property <[ChromeProfileChoice]> chrome-profiles;
+    in-out property <[string]> chrome-profile-names;
+    in-out property <int> chrome-profile-index;
     in-out property <[GroupLaunch]> group-launches;
     in-out property <bool> launcher-select-mode;
     in-out property <int> launcher-selected-count;
@@ -297,6 +299,7 @@ export component MainWindow inherits Window {
     callback pick-installed-app(AppPick);
     callback launch-group(string);
     callback draft-target-changed();
+    callback select-chrome-profile(int);
     callback toggle-launcher-select();
     callback launch-selected();
     callback action(string, Item);
@@ -1024,7 +1027,7 @@ export component MainWindow inherits Window {
         TouchArea { }
         Panel {
             width: root.agenda-edit && root.popup == 1 ? 630px : root.edit-kind == 5 && root.popup == 1 ? 610px : 500px;
-            height: root.popup == 2 ? 212px : root.agenda-edit ? (root.draft-remind ? 626px : 578px) : root.edit-kind == 5 ? (root.draft-is-chrome ? 556px : 480px) : 384px;
+            height: root.popup == 2 ? 212px : root.agenda-edit ? (root.draft-remind ? 626px : 578px) : root.edit-kind == 5 ? (root.draft-is-chrome ? 566px : 480px) : 384px;
             VerticalLayout {
                 padding: 20px; spacing: 10px;
                 HorizontalLayout {
@@ -1256,35 +1259,35 @@ export component MainWindow inherits Window {
                     }
                     if root.edit-kind == 5 && root.draft-is-chrome : Rectangle {
                         border-radius: 10px; background: C.subtle;
-                        border-width: 1px; border-color: C.line;
+                        border-width: 1px; border-color: C.line; clip: true;
                         VerticalLayout {
-                            padding-left: 12px; padding-right: 12px; padding-top: 9px; padding-bottom: 9px; spacing: 6px;
+                            padding-left: 12px; padding-right: 12px; padding-top: 9px; padding-bottom: 10px; spacing: 7px;
                             HorizontalLayout {
                                 height: 18px; cross-axis-alignment: center;
                                 T { text: "Profil Google Chrome"; font-size: 12px; font-weight: 600; horizontal-stretch: 1; }
                                 Mono {
-                                    text: root.draft-launch-profile == "" ? "Otomatis (profil terakhir)" : root.draft-launch-profile;
+                                    text: root.draft-launch-profile == "" ? "Otomatis" : root.draft-launch-profile;
                                     font-size: 10.5px; color: root.draft-launch-profile == "" ? C.muted : C.teal;
                                 }
                             }
                             HorizontalLayout {
-                                height: 26px; spacing: 6px; alignment: start; cross-axis-alignment: center;
-                                MiniPill {
-                                    label: "Otomatis";
-                                    active: root.draft-launch-profile == "";
-                                    clicked => { root.draft-launch-profile = ""; }
+                                height: 32px; spacing: 6px; cross-axis-alignment: center;
+                                ComboBox {
+                                    horizontal-stretch: 1; height: 32px;
+                                    model: root.chrome-profile-names;
+                                    current-index <=> root.chrome-profile-index;
+                                    selected => { root.select-chrome-profile(self.current-index); }
                                 }
-                                for cp in root.chrome-profiles : MiniPill {
-                                    label: cp.label;
-                                    active: root.draft-launch-profile == cp.dir;
-                                    clicked => { root.draft-launch-profile = cp.dir; }
+                                if root.draft-launch-profile != "" : MiniPill {
+                                    height: 30px; label: "Otomatis";
+                                    clicked => { root.select-chrome-profile(0); }
                                 }
                             }
                         }
                     }
                     if root.edit-kind == 5 : Rectangle {
                         border-radius: 10px; background: C.subtle;
-                        border-width: 1px; border-color: C.line;
+                        border-width: 1px; border-color: C.line; clip: true;
                         VerticalLayout {
                             padding-left: 12px; padding-right: 12px; padding-top: 9px; padding-bottom: 9px; spacing: 6px;
                             HorizontalLayout {
@@ -1301,7 +1304,7 @@ export component MainWindow inherits Window {
                                     clicked => { root.draft-launch-monitor = 0; }
                                 }
                                 for mc in root.monitor-choices : MiniPill {
-                                    label: mc.label;
+                                    label: mc.index == 1 ? "M1 (Utama)" : ("M" + mc.index);
                                     active: root.draft-launch-monitor == mc.index;
                                     clicked => { root.draft-launch-monitor = mc.index; }
                                 }
