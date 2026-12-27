@@ -27,6 +27,21 @@ pub fn is_rect_fullscreen(fg: Area, full_monitor: Area) -> bool {
         && fg.y + fg.h >= full_monitor.y + full_monitor.h
 }
 
+/// Distinguish true borderless/F11 fullscreen from normal maximized windows (e.g. Chrome/VS Code
+/// when Windows taskbar auto-hide is enabled).
+pub fn is_true_fullscreen(
+    fg: Area,
+    full_monitor: Area,
+    same_monitor: bool,
+    has_caption: bool,
+    is_maximized: bool,
+) -> bool {
+    if !same_monitor || (is_maximized && has_caption) {
+        return false;
+    }
+    is_rect_fullscreen(fg, full_monitor)
+}
+
 #[cfg(feature = "ui-test")]
 pub fn sync_island_window(
     _monitor_index: i32,
@@ -38,6 +53,9 @@ pub fn sync_island_window(
     _alert_active: bool,
 ) {
 }
+
+#[cfg(feature = "ui-test")]
+pub fn reassert_topmost() {}
 
 #[cfg(feature = "ui-test")]
 pub fn is_monitor_fullscreen(_monitor_index: i32) -> bool {
@@ -54,7 +72,7 @@ pub fn is_cursor_inside_island() -> bool {
 
 #[cfg(not(feature = "ui-test"))]
 mod win {
-    use super::{compute_island_rect, is_rect_fullscreen};
+    use super::{compute_island_rect, is_true_fullscreen};
     use crate::layout::Area;
     use std::{
         mem::size_of,
@@ -68,7 +86,10 @@ mod win {
                     DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
                     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
                 },
-                Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO},
+                Gdi::{
+                    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST,
+                    MONITORINFO, MonitorFromWindow,
+                },
             },
             UI::{
                 HiDpi::GetDpiForWindow,
@@ -80,8 +101,8 @@ mod win {
                     SetForegroundWindow, SetWindowLongW, SetWindowPos, ShowWindow, WS_BORDER,
                     WS_CAPTION, WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE,
                     WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-                    WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
-                    WS_THICKFRAME,
+                    WS_EX_WINDOWEDGE, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
+                    WS_SYSMENU, WS_THICKFRAME,
                 },
             },
         },
@@ -107,7 +128,7 @@ mod win {
         }
     }
 
-    fn monitor_areas(monitor_index: i32) -> Option<(Area, Area)> {
+    fn monitor_info(monitor_index: i32) -> Option<(HMONITOR, Area, Area)> {
         unsafe extern "system" fn cb(m: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> i32 {
             unsafe {
                 let mut info = MONITORINFO {
@@ -115,8 +136,9 @@ mod win {
                     ..Default::default()
                 };
                 if GetMonitorInfoW(m, &mut info) != 0 {
-                    let list = &mut *(data as *mut Vec<(Area, Area, bool)>);
+                    let list = &mut *(data as *mut Vec<(HMONITOR, Area, Area, bool)>);
                     list.push((
+                        m,
                         rect_to_area(info.rcWork),
                         rect_to_area(info.rcMonitor),
                         info.dwFlags & MONITORINFOF_PRIMARY != 0,
@@ -125,29 +147,29 @@ mod win {
             }
             1
         }
-        let mut raw: Vec<(Area, Area, bool)> = Vec::new();
+        let mut raw: Vec<(HMONITOR, Area, Area, bool)> = Vec::new();
         unsafe {
             EnumDisplayMonitors(
                 null_mut(),
                 null(),
                 Some(cb),
-                (&mut raw as *mut Vec<(Area, Area, bool)>) as LPARAM,
+                (&mut raw as *mut Vec<(HMONITOR, Area, Area, bool)>) as LPARAM,
             );
         }
         if raw.is_empty() {
             return None;
         }
-        raw.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| (a.0.x, a.0.y).cmp(&(b.0.x, b.0.y))));
+        raw.sort_by(|a, b| b.3.cmp(&a.3).then_with(|| (a.1.x, a.1.y).cmp(&(b.1.x, b.1.y))));
         let picked = if monitor_index > 0 {
             raw.get((monitor_index - 1) as usize).or_else(|| raw.first())
         } else {
             raw.first()
         }?;
-        Some((picked.0, picked.1))
+        Some((picked.0, picked.1, picked.2))
     }
 
     pub fn is_monitor_fullscreen(monitor_index: i32) -> bool {
-        let Some((_, full)) = monitor_areas(monitor_index) else {
+        let Some((island_mon, _, full)) = monitor_info(monitor_index) else {
             return false;
         };
         unsafe {
@@ -169,11 +191,16 @@ mod win {
             ) {
                 return false;
             }
+            let fg_mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+            let same_mon = fg_mon == island_mon;
+            let fg_style = GetWindowLongW(fg, GWL_STYLE) as u32;
+            let has_caption = fg_style & WS_CAPTION != 0;
+            let is_max = fg_style & WS_MAXIMIZE != 0;
             let mut r = RECT::default();
             if GetWindowRect(fg, &mut r) == 0 {
                 return false;
             }
-            is_rect_fullscreen(rect_to_area(r), full)
+            is_true_fullscreen(rect_to_area(r), full, same_mon, has_caption, is_max)
         }
     }
 
@@ -280,6 +307,24 @@ mod win {
         }
     }
 
+    pub fn reassert_topmost() {
+        let hwnd = island_hwnd();
+        if hwnd.is_null() {
+            return;
+        }
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+
     pub fn sync_island_window(
         monitor_index: i32,
         logical_w: f32,
@@ -300,7 +345,7 @@ mod win {
             }
             let style_changed = ensure_island_styles(hwnd, allow_focus);
             apply_dwm_frame(hwnd, alert_active);
-            let Some((work, _)) = monitor_areas(monitor_index) else {
+            let Some((_, work, _)) = monitor_info(monitor_index) else {
                 return;
             };
             let dpi = GetDpiForWindow(hwnd).max(96) as f32;
@@ -317,7 +362,10 @@ mod win {
 }
 
 #[cfg(not(feature = "ui-test"))]
-pub use win::{focus_island_window, is_cursor_inside_island, is_monitor_fullscreen, sync_island_window};
+pub use win::{
+    focus_island_window, is_cursor_inside_island, is_monitor_fullscreen, reassert_topmost,
+    sync_island_window,
+};
 
 #[cfg(test)]
 mod tests {
@@ -340,6 +388,12 @@ mod tests {
         assert!(is_rect_fullscreen(Area::new(-8, -8, 1936, 1096), mon));
         assert!(!is_rect_fullscreen(Area::new(0, 0, 1920, 1040), mon));
         assert!(!is_rect_fullscreen(Area::new(100, 100, 1280, 720), mon));
+        // Maximized normal window with caption must NOT hide notch (auto-hide taskbar safe).
+        assert!(!is_true_fullscreen(Area::new(-8, -8, 1936, 1096), mon, true, true, true));
+        // True F11/game fullscreen without caption on same monitor DOES hide notch.
+        assert!(is_true_fullscreen(Area::new(0, 0, 1920, 1080), mon, true, false, false));
+        // Fullscreen on another monitor must NOT hide Monitor 1 notch.
+        assert!(!is_true_fullscreen(Area::new(0, 0, 1920, 1080), mon, false, false, false));
     }
 
     #[cfg(not(feature = "ui-test"))]

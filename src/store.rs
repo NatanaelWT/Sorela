@@ -55,7 +55,7 @@ impl Default for Settings {
             island_hide_fullscreen: true,
             island_show_media: true,
             island_monitor: 0,
-            island_top_offset: 6,
+            island_top_offset: 0,
             windows: Default::default(),
             layout_presets: Vec::new(),
             audio: Default::default(),

@@ -324,6 +324,7 @@ struct App {
     island_alert_kind: i32,
     island_input_focus: bool,
     island_eq_step: u32,
+    island_topmost_step: u32,
     island_last_geom: (i32, i32, i32, bool, bool, bool),
     audio_sources: Vec<String>,
     audio_devices: Vec<audio::DeviceInfo>,
@@ -483,6 +484,7 @@ impl App {
         isl.set_audio_on(self.prefs.audio.enabled);
         isl.set_audio_count(active_outputs);
         isl.set_audio_all_muted(all_muted);
+        isl.set_pinned_count(windows::pinned_list().len() as i32);
         isl.set_show_media(self.prefs.island_show_media);
         isl.set_media_has_session(media_snap.has_session);
         isl.set_media_playing(media_snap.playing);
@@ -518,9 +520,9 @@ impl App {
             isl.set_audio_level(0.0);
         }
 
+        let island_mon = 0; // Locked to Monitor 1 (primary) Top-Edge Notch.
         let visible = self.prefs.island_enabled
-            && !(self.prefs.island_hide_fullscreen
-                && island::is_monitor_fullscreen(self.prefs.island_monitor));
+            && !(self.prefs.island_hide_fullscreen && island::is_monitor_fullscreen(island_mon));
         #[cfg(not(feature = "ui-test"))]
         if visible && isl.get_mode() != 2 && !alert_active {
             if island::is_cursor_inside_island() {
@@ -538,37 +540,42 @@ impl App {
         }
 
         let mode = isl.get_mode();
-        if mode != 2 || isl.get_tab() != 1 {
+        if mode != 2 || isl.get_tab() != 2 {
             self.island_input_focus = false;
         }
         let (lw, lh) = match mode {
-            2 => (380.0f32, 190.0f32),
-            1 => (360.0, 52.0),
-            _ if alert_active => (258.0, 28.0),
-            _ if focus_running => (196.0, 28.0),
-            _ if self.prefs.island_show_media && media_snap.playing => (248.0, 28.0),
-            _ if self.prefs.audio.enabled => (182.0, 28.0),
-            _ => (152.0, 28.0),
+            2 => (388.0f32, 206.0f32),
+            1 => (364.0, 52.0),
+            _ if alert_active => (264.0, 26.0),
+            _ if focus_running => (192.0, 26.0),
+            _ if self.prefs.island_show_media && media_snap.playing => (248.0, 26.0),
+            _ => (138.0, 26.0),
         };
         let key = (
             lw as i32,
             lh as i32,
-            self.prefs.island_monitor,
+            island_mon,
             visible,
             self.island_input_focus,
             alert_active,
         );
         if force_geom || self.island_last_geom != key {
             self.island_last_geom = key;
+            self.island_topmost_step = 0;
             island::sync_island_window(
-                self.prefs.island_monitor,
+                island_mon,
                 lw,
                 lh,
-                self.prefs.island_top_offset,
+                0,
                 visible,
                 self.island_input_focus,
                 alert_active,
             );
+        } else if visible {
+            self.island_topmost_step = self.island_topmost_step.wrapping_add(1);
+            if self.island_topmost_step.is_multiple_of(6) {
+                island::reassert_topmost();
+            }
         }
     }
     fn sync_island_lists(&self) {
@@ -591,7 +598,7 @@ impl App {
         if let Ok(wss) = self.db.workspaces() {
             let groups: Vec<IslandGroup> = wss
                 .into_iter()
-                .take(3)
+                .take(4)
                 .map(|w| IslandGroup {
                     count: self.db.workspace_slot_count(w.id).unwrap_or(0),
                     name: w.name.into(),
@@ -1804,6 +1811,9 @@ impl App {
             if !ui.window().is_visible() {
                 self.native.notify("Sorela", &text);
             }
+            if self.prefs.island_enabled && !matches!(self.island_alert_kind, 1 | 2) {
+                self.set_island_alert(3, &text, None, 3);
+            }
             self.info(ui, &text, false);
             self.sync_windows(ui);
         }
@@ -2027,6 +2037,7 @@ fn start() -> Result<()> {
         island_alert_kind: 0,
         island_input_focus: false,
         island_eq_step: 0,
+        island_topmost_step: 0,
         island_last_geom: (0, 0, -1, false, false, false),
         audio_sources: Vec::new(),
         audio_devices: Vec::new(),
@@ -3075,8 +3086,8 @@ fn start() -> Result<()> {
             if let (Some(ui), Some(isl), Ok(mut app)) =
                 (weak.upgrade(), isl_w.upgrade(), state.try_borrow_mut())
             {
-                isl.set_tab(tab.clamp(0, 3));
-                if tab != 1 {
+                isl.set_tab(tab.clamp(0, 2));
+                if tab != 2 {
                     app.island_input_focus = false;
                 }
                 app.sync_island(&ui, true);
@@ -3114,34 +3125,28 @@ fn start() -> Result<()> {
     {
         let state = state.clone();
         let weak = ui.as_weak();
-        island_ui.on_audio_cmd(move |cmd| {
+        let isl_w = island_ui.as_weak();
+        island_ui.on_capture_open(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.invoke_ws_capture();
+            }
             with_app(&state, &weak, |app, ui| {
-                let mut next = app.prefs.audio.clone();
-                match cmd.as_str() {
-                    "toggle" => next.enabled = !next.enabled,
-                    "mute-all" => {
-                        let active_ids: Vec<String> = next
-                            .outputs
-                            .iter()
-                            .filter(|o| o.enabled && o.id != app.prefs.audio.source_id)
-                            .map(|o| o.id.clone())
-                            .collect();
-                        let all_muted = !active_ids.is_empty()
-                            && active_ids.iter().all(|id| {
-                                next.outputs
-                                    .iter()
-                                    .find(|o| &o.id == id)
-                                    .is_some_and(|o| o.muted)
-                            });
-                        for o in &mut next.outputs {
-                            if active_ids.contains(&o.id) {
-                                o.muted = !all_muted;
-                            }
-                        }
-                    }
-                    _ => return Ok(()),
+                if let Some(isl) = isl_w.upgrade() {
+                    isl.set_mode(0);
+                    app.island_input_focus = false;
+                    app.sync_island(ui, true);
                 }
-                app.save_audio(ui, next)?;
+                Ok(())
+            })
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        island_ui.on_unpin_all(move || {
+            with_app(&state, &weak, |app, ui| {
+                windows::clear();
+                app.sync_windows(ui);
                 app.sync_island(ui, false);
                 Ok(())
             })
@@ -3193,8 +3198,9 @@ fn start() -> Result<()> {
                 if let Some(isl) = isl_w.upgrade() {
                     let title = isl.get_quick_draft();
                     if !title.trim().is_empty() {
+                        let kind = if isl.get_quick_kind() == 1 { NOTE } else { TASK };
                         app.db
-                            .save_entry(0, TASK, title.as_str(), "", false, 0, "", 0)?;
+                            .save_entry(0, kind, title.as_str(), "", false, 0, "", 0)?;
                         isl.set_quick_draft("".into());
                         app.island_input_focus = false;
                         app.refresh(ui)?;

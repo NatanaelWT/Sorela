@@ -319,15 +319,15 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                 island_ui.set_tab(0);
             }
             28 => {
-                snapshot_win(island_ui.window(), "island-expanded-focus");
+                snapshot_win(island_ui.window(), "island-now");
                 island_ui.set_tab(1);
             }
             29 => {
-                snapshot_win(island_ui.window(), "island-expanded-quick");
-                island_ui.set_tab(3);
+                snapshot_win(island_ui.window(), "island-ruang");
+                island_ui.set_tab(2);
             }
             30 => {
-                snapshot_win(island_ui.window(), "island-expanded-media");
+                snapshot_win(island_ui.window(), "island-tangkap");
                 ui.set_popup(4);
             }
             31 => {
