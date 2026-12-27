@@ -2813,7 +2813,7 @@ fn start() -> Result<()> {
                         3 => 3,
                         _ => 4,
                     };
-                    app.db.save_workspace_monitor(ws_id, m.index, lay, 8, 60)?;
+                    app.db.save_workspace_monitor(ws_id, m.index, lay, 0, 60)?;
                     for z in 0..4 {
                         let _ = app.db.clear_workspace_slot(ws_id, m.index, z);
                     }

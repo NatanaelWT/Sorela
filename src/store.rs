@@ -148,7 +148,7 @@ impl Default for WorkspaceMonitor {
     fn default() -> Self {
         Self {
             layout: 4,
-            gap: 8,
+            gap: 0,
             split: 60,
         }
     }
@@ -209,7 +209,7 @@ impl Store {
                 workspace_id INTEGER NOT NULL,
                 monitor_index INTEGER NOT NULL,
                 layout INTEGER NOT NULL DEFAULT 4,
-                gap INTEGER NOT NULL DEFAULT 8,
+                gap INTEGER NOT NULL DEFAULT 0,
                 split INTEGER NOT NULL DEFAULT 60,
                 PRIMARY KEY(workspace_id, monitor_index)
             );
@@ -322,7 +322,7 @@ impl Store {
                     3 => 3,
                     _ => 4,
                 };
-                self.save_workspace_monitor(ws_id, mon, layout, 8, 60)?;
+                self.save_workspace_monitor(ws_id, mon, layout, 0, 60)?;
                 for (idx, it) in list.into_iter().take(4).enumerate() {
                     let _ = self.set_workspace_slot(
                         ws_id,

@@ -15,7 +15,7 @@ impl Default for LayoutPreset {
         Self {
             name: String::new(),
             layout: 3,
-            gap: 8,
+            gap: 0,
             split: 60,
         }
     }
@@ -68,7 +68,7 @@ impl Default for Options {
             zones: true,
             shift: true,
             layout: 3,
-            gap: 8,
+            gap: 0,
             split: 60,
         }
     }
