@@ -1,12 +1,13 @@
 import { WindowsPanel, PinnedItem, PresetItem } from "zones.slint";
 import { AudioPanel, AudioOutput, AudioPresetItem, AppSessionItem } from "audio.slint";
+import { IslandWindow, IslandTask, IslandGroup } from "island.slint";
 import { ComboBox, TextEdit, ListView, ScrollView, Palette } from "std-widgets.slint";
 import { C, Item, DayBar, NoteLine, Chip, T, Mono, Panel, Btn, Nav, Field, SwitchRow, Toggle, SegTrack, SegBtn, Stepper, Keycap, WeekChart, Row, Empty } from "parts.slint";
 export struct AppPick { name: string, target: string, icon: image }
 export struct MonitorChoice { index: int, label: string }
 export struct ChromeProfileChoice { dir: string, label: string }
 export struct GroupLaunch { name: string, count: int }
-export { Item, DayBar, NoteLine, AudioOutput, AudioPresetItem, AppSessionItem, PinnedItem, PresetItem }
+export { Item, DayBar, NoteLine, AudioOutput, AudioPresetItem, AppSessionItem, PinnedItem, PresetItem, IslandWindow, IslandTask, IslandGroup }
 
 component MiniPill inherits Rectangle {
     in property <string> label;
@@ -242,6 +243,10 @@ export component MainWindow inherits Window {
     in-out property <[PinnedItem]> pinned-items;
     in-out property <[PresetItem]> layout-presets;
     in-out property <bool> snippet-mode: false;
+    in-out property <bool> island-enabled: true;
+    in-out property <bool> island-hide-fullscreen: true;
+    in-out property <bool> island-show-media: true;
+    in-out property <int> island-monitor: 0;
     in-out property <int> draft-launch-monitor;
     in-out property <int> draft-launch-zone;
     in-out property <string> draft-launch-profile;
@@ -285,6 +290,7 @@ export component MainWindow inherits Window {
     callback set-ambient-volume(int);
     callback set-theme-mode(int);
     callback set-quiet-hour(bool, int);
+    callback set-island-monitor(int);
     callback autostart-answer(bool);
     callback windows-change(string, int);
     callback windows-unpin-one(string);
@@ -1033,6 +1039,44 @@ export component MainWindow inherits Window {
                                                 value-width: 48px;
                                                 dec => { root.set-quiet-hour(false, -1); }
                                                 inc => { root.set-quiet-hour(false, 1); }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            VerticalLayout {
+                                spacing: 6px;
+                                SectionLabel { text: "SORELA ISLAND"; }
+                                Panel {
+                                    height: root.island-enabled ? 196px : 62px;
+                                    VerticalLayout {
+                                        padding-left: 16px; padding-right: 16px; padding-top: 4px; padding-bottom: 6px; spacing: 0px;
+                                        SwitchRow {
+                                            height: 52px; title: "Tampilkan Sorela Island";
+                                            detail: "Kapsul tipis selalu tampil di tengah atas untuk fokus, tugas, audio, dan media.";
+                                            on: root.island-enabled; clicked => { root.command("island-enabled"); }
+                                        }
+                                        if root.island-enabled : Rectangle { height: 1px; background: C.line; opacity: 0.7; }
+                                        if root.island-enabled : SwitchRow {
+                                            height: 48px; title: "Sembunyikan saat fullscreen";
+                                            detail: "Otomatis sembunyi saat game, video, atau presentasi layar penuh.";
+                                            on: root.island-hide-fullscreen; clicked => { root.command("island-hide-fullscreen"); }
+                                        }
+                                        if root.island-enabled : Rectangle { height: 1px; background: C.line; opacity: 0.7; }
+                                        if root.island-enabled : SwitchRow {
+                                            height: 48px; title: "Kontrol media Windows (SMTC)";
+                                            detail: "Tampilkan judul & tombol Putar/Jeda dari Spotify, Chrome, Edge, atau VLC.";
+                                            on: root.island-show-media; clicked => { root.command("island-show-media"); }
+                                        }
+                                        if root.island-enabled : Rectangle { height: 1px; background: C.line; opacity: 0.7; }
+                                        if root.island-enabled : HorizontalLayout {
+                                            height: 36px; cross-axis-alignment: center; spacing: 6px;
+                                            T { text: "Monitor"; font-size: 12.5px; font-weight: 600; horizontal-stretch: 1; }
+                                            MiniPill { label: "Utama"; active: root.island-monitor == 0; clicked => { root.set-island-monitor(0); } }
+                                            for mc in root.monitor-choices : MiniPill {
+                                                label: "M" + mc.index;
+                                                active: root.island-monitor == mc.index;
+                                                clicked => { root.set-island-monitor(mc.index); }
                                             }
                                         }
                                     }

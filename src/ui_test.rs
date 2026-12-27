@@ -15,8 +15,8 @@ fn click(ui: &MainWindow, x: f32, y: f32) {
         ui.window().dispatch_event(event);
     }
 }
-fn snapshot(ui: &MainWindow, name: &str) {
-    let frame = ui.window().take_snapshot().unwrap();
+fn snapshot_win(w: &slint::Window, name: &str) {
+    let frame = w.take_snapshot().unwrap();
     let path =
         std::path::PathBuf::from(std::env::var_os("RK_SHOTS").unwrap()).join(format!("{name}.png"));
     let file = std::fs::File::create(path).unwrap();
@@ -30,9 +30,13 @@ fn snapshot(ui: &MainWindow, name: &str) {
         .write_image_data(frame.as_bytes())
         .unwrap();
 }
-pub fn exercise(ui: &MainWindow, state: &Rc<RefCell<App>>) -> Timer {
+fn snapshot(ui: &MainWindow, name: &str) {
+    snapshot_win(ui.window(), name);
+}
+pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<App>>) -> Timer {
     let timer = Timer::default();
     let ui = ui.clone_strong();
+    let island_ui = island_ui.clone_strong();
     let state = state.clone();
     let step = std::cell::Cell::new(0);
     timer.start(TimerMode::Repeated, Duration::from_millis(410), move || {
@@ -284,9 +288,35 @@ pub fn exercise(ui: &MainWindow, state: &Rc<RefCell<App>>) -> Timer {
                 snapshot(&ui, "launcher-edit");
                 ui.set_popup(0);
                 ui.invoke_navigate(8);
-                ui.set_popup(4);
+                island_ui.set_mode(0);
+                island_ui.set_alert_active(false);
             }
             24 => {
+                snapshot_win(island_ui.window(), "island-mini");
+                island_ui.set_mode(1);
+                island_ui.set_alert_active(true);
+                island_ui.set_alert_kind(1);
+                island_ui.set_alert_text("Kirim ringkasan rapat".into());
+            }
+            25 => {
+                snapshot_win(island_ui.window(), "island-peek");
+                island_ui.set_alert_active(false);
+                island_ui.set_mode(2);
+                island_ui.set_tab(0);
+            }
+            26 => {
+                snapshot_win(island_ui.window(), "island-expanded-focus");
+                island_ui.set_tab(1);
+            }
+            27 => {
+                snapshot_win(island_ui.window(), "island-expanded-quick");
+                island_ui.set_tab(3);
+            }
+            28 => {
+                snapshot_win(island_ui.window(), "island-expanded-media");
+                ui.set_popup(4);
+            }
+            29 => {
                 snapshot(&ui, "autostart-dark");
                 ui.invoke_autostart_answer(false);
                 ui.invoke_set_theme_mode(0);

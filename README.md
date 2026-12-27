@@ -1,4 +1,4 @@
-# Sorela 0.7.3
+# Sorela 0.8.0
 
 *Sela tenang untuk fokus, jendela, dan suara.*
 
@@ -13,7 +13,7 @@ Pasang ke `%LOCALAPPDATA%\Programs\Sorela\Sorela.exe` dan buat shortcut Start Me
 - Di **Peluncur**, tekan **Daftar aplikasi** (atau **Pilih aplikasi** di form) untuk langsung memilih aplikasi terinstall dari Start Menu tanpa mengetik path `.exe`. Kamu juga tetap bisa menambahkan URL `https://…`, folder lokal, atau file `.exe` manual. Sematkan favorit, beri nama **Grup** (mis. `Kerja`), atur **Monitor & posisi jendela** saat dibuka (Penuh, Kiri, Kanan, Atas, Bawah, kuadran, atau Tengah), dan khusus **Google Chrome** pilih **Profil Chrome** yang ingin dibuka. Gunakan **Buka grup** atau mode **Pilih** untuk membuka beberapa aplikasi sekaligus. Tidak ada perintah shell atau argumen bebas.
 - Di **Clipboard**, tersedia dua tab terpisah: **Riwayat RAM** (opt-in, maks 20 teks sementara di memori, hilang saat dimatikan/keluar) dan **Snippet permanen** (tersimpan di SQLite dengan kategori, favorit, edit, dan salin 1 klik). Hindari menyimpan kata sandi atau rahasia di keduanya. Clipboard Windows memiliki pengaturan dan riwayatnya sendiri.
 - Di **Aktivitas**, aktifkan untuk melihat estimasi waktu per aplikasi dengan nama ramah. Gunakan tombol `‹`/`›` untuk menelusuri tanggal sebelumnya atau mode **7 hari** untuk grafik mingguan. Pencatatan memeriksa aplikasi aktif setiap 10 detik, lalu berhenti menghitung setelah 2 menit tanpa input. Hanya nama proses dan durasi per hari yang disimpan. **Bersihkan** menghapus seluruh riwayat aktivitas.
-- Di **Pengaturan**, tersedia sakelar **Mulai bersama Windows**, **Tema** (*Terang*, *Gelap*, atau *Otomatis sore 17:30–05:30*), **Jam tenang**, **Pembaruan (GitHub Releases)** dengan pengecekan otomatis dan verifikasi SHA-256 sebelum memasang, fitur latar belakang, serta **Keluar dari aplikasi**.
+- Di **Pengaturan**, tersedia sakelar **Mulai bersama Windows**, **Tema** (*Terang*, *Gelap*, atau *Otomatis sore 17:30–05:30*), **Jam tenang**, **Sorela Island** (kapsul tipis selalu tampil di tengah atas untuk timer Fokus, suara latar, pengingat, tambah tugas kilat, grup Peluncur, status Audio, dan kontrol media SMTC Windows dengan auto-hide saat fullscreen), **Pembaruan (GitHub Releases)** dengan pengecekan otomatis dan verifikasi SHA-256 sebelum memasang, fitur latar belakang, serta **Keluar dari aplikasi**.
 
 ## Jendela
 

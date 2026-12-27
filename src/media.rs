@@ -1,0 +1,213 @@
+// Windows Global System Media Transport Controls (SMTC) reader/controller.
+// Runs on a dedicated MTA worker thread so WinRT never blocks the Slint UI thread.
+use std::sync::{
+    Arc, Mutex,
+    mpsc::{self, Sender},
+};
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MediaState {
+    pub has_session: bool,
+    pub playing: bool,
+    pub title: String,
+    pub artist: String,
+    pub source: String,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum MediaCmd {
+    Toggle,
+    Next,
+    Prev,
+    Shutdown,
+}
+
+pub fn friendly_media_source(raw: &str) -> String {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return String::new();
+    }
+    if lower.contains("spotify") {
+        "Spotify".into()
+    } else if lower.contains("chrome") {
+        "Chrome".into()
+    } else if lower.contains("msedge") || lower.contains("edge") {
+        "Edge".into()
+    } else if lower.contains("firefox") {
+        "Firefox".into()
+    } else if lower.contains("brave") {
+        "Brave".into()
+    } else if lower.contains("vlc") {
+        "VLC".into()
+    } else if lower.contains("music") || lower.contains("zune") {
+        "Media Player".into()
+    } else {
+        let tail = raw.rsplit(['\\', '/', '!']).next().unwrap_or(raw);
+        let clean = tail.trim_end_matches(".exe").trim();
+        if clean.is_empty() {
+            "Media".into()
+        } else {
+            clean.chars().take(18).collect()
+        }
+    }
+}
+
+pub struct MediaEngine {
+    tx: Option<Sender<MediaCmd>>,
+    state: Arc<Mutex<MediaState>>,
+}
+
+#[cfg(feature = "ui-test")]
+impl MediaEngine {
+    pub fn new() -> Self {
+        let state = Arc::new(Mutex::new(MediaState {
+            has_session: true,
+            playing: true,
+            title: "Lofi Sore".into(),
+            artist: "Sorela Studio".into(),
+            source: "Spotify".into(),
+        }));
+        Self { tx: None, state }
+    }
+    pub fn snapshot(&self) -> MediaState {
+        self.state.lock().map(|s| s.clone()).unwrap_or_default()
+    }
+    pub fn send(&self, cmd: MediaCmd) {
+        if let Ok(mut s) = self.state.lock() {
+            match cmd {
+                MediaCmd::Toggle => s.playing = !s.playing,
+                MediaCmd::Next => {
+                    s.title = "Senja Tenang".into();
+                    s.artist = "Sorela Studio".into();
+                }
+                MediaCmd::Prev => {
+                    s.title = "Lofi Sore".into();
+                    s.artist = "Sorela Studio".into();
+                }
+                MediaCmd::Shutdown => {}
+            }
+        }
+    }
+}
+
+#[cfg(not(feature = "ui-test"))]
+impl MediaEngine {
+    pub fn new() -> Self {
+        let (tx, rx) = mpsc::channel();
+        let state = Arc::new(Mutex::new(MediaState::default()));
+        let shared = Arc::clone(&state);
+        let _ = std::thread::Builder::new()
+            .name("sorela-media".into())
+            .spawn(move || worker(rx, shared));
+        Self { tx: Some(tx), state }
+    }
+    pub fn snapshot(&self) -> MediaState {
+        self.state.lock().map(|s| s.clone()).unwrap_or_default()
+    }
+    pub fn send(&self, cmd: MediaCmd) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(cmd);
+        }
+    }
+}
+
+impl Drop for MediaEngine {
+    fn drop(&mut self) {
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(MediaCmd::Shutdown);
+        }
+    }
+}
+
+#[cfg(not(feature = "ui-test"))]
+fn worker(rx: mpsc::Receiver<MediaCmd>, shared: Arc<Mutex<MediaState>>) {
+    use std::time::Duration;
+    use windows::{
+        Media::Control::{
+            GlobalSystemMediaTransportControlsSessionManager as Manager,
+            GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
+        },
+        Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
+    };
+
+    let init_ok = unsafe { RoInitialize(RO_INIT_MULTITHREADED).is_ok() };
+    let mut manager = Manager::RequestAsync().ok().and_then(|op| op.join().ok());
+
+    loop {
+        if manager.is_none() {
+            manager = Manager::RequestAsync().ok().and_then(|op| op.join().ok());
+        }
+        let next = read_media_state(&manager);
+        if let Ok(mut guard) = shared.lock() {
+            *guard = next;
+        }
+        match rx.recv_timeout(Duration::from_millis(1100)) {
+            Ok(MediaCmd::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Ok(cmd) => {
+                if let Some(session) = manager.as_ref().and_then(|m| m.GetCurrentSession().ok()) {
+                    let _ = match cmd {
+                        MediaCmd::Toggle => session.TryTogglePlayPauseAsync().ok().and_then(|op| op.join().ok()),
+                        MediaCmd::Next => session.TrySkipNextAsync().ok().and_then(|op| op.join().ok()),
+                        MediaCmd::Prev => session.TrySkipPreviousAsync().ok().and_then(|op| op.join().ok()),
+                        MediaCmd::Shutdown => None,
+                    };
+                    std::thread::sleep(Duration::from_millis(140));
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    }
+    if init_ok {
+        unsafe { RoUninitialize() };
+    }
+
+    fn read_media_state(
+        manager: &Option<windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager>,
+    ) -> MediaState {
+        let Some(mgr) = manager else {
+            return MediaState::default();
+        };
+        let Ok(session) = mgr.GetCurrentSession() else {
+            return MediaState::default();
+        };
+        let playing = session
+            .GetPlaybackInfo()
+            .and_then(|i| i.PlaybackStatus())
+            .is_ok_and(|s| s == Status::Playing);
+        let source = session
+            .SourceAppUserModelId()
+            .map(|s| friendly_media_source(&s.to_string_lossy()))
+            .unwrap_or_default();
+        let (title, artist) = match session.TryGetMediaPropertiesAsync().ok().and_then(|op| op.join().ok()) {
+            Some(props) => (
+                props.Title().map(|s| s.to_string_lossy().trim().to_string()).unwrap_or_default(),
+                props.Artist().map(|s| s.to_string_lossy().trim().to_string()).unwrap_or_default(),
+            ),
+            None => (String::new(), String::new()),
+        };
+        if title.is_empty() && artist.is_empty() && !playing {
+            return MediaState::default();
+        }
+        MediaState {
+            has_session: true,
+            playing,
+            title: if title.is_empty() { "Media aktif".into() } else { title },
+            artist,
+            source,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn friendly_source_names() {
+        assert_eq!(friendly_media_source("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"), "Spotify");
+        assert_eq!(friendly_media_source("Chrome"), "Chrome");
+        assert_eq!(friendly_media_source("Microsoft.MicrosoftEdge.Stable"), "Edge");
+        assert_eq!(friendly_media_source(r"C:\Tools\vlc.exe"), "VLC");
+        assert_eq!(friendly_media_source(""), "");
+    }
+}

@@ -25,6 +25,11 @@ pub struct Settings {
     pub ambient_follow_focus: bool,
     pub auto_check_updates: bool,
     pub update_repo: String,
+    pub island_enabled: bool,
+    pub island_hide_fullscreen: bool,
+    pub island_show_media: bool,
+    pub island_monitor: i32,
+    pub island_top_offset: i32,
     pub windows: crate::layout::Options,
     pub layout_presets: Vec<crate::layout::LayoutPreset>,
     pub audio: crate::audio::AudioOptions,
@@ -50,6 +55,11 @@ impl Default for Settings {
             ambient_follow_focus: true,
             auto_check_updates: true,
             update_repo: "NatanaelWT/Sorela".into(),
+            island_enabled: true,
+            island_hide_fullscreen: true,
+            island_show_media: true,
+            island_monitor: 0,
+            island_top_offset: 6,
             windows: Default::default(),
             layout_presets: Vec::new(),
             audio: Default::default(),
@@ -71,6 +81,8 @@ impl Settings {
         s.quiet_end = s.quiet_end.clamp(0, 23);
         s.ambient_mode = s.ambient_mode.clamp(0, 3);
         s.ambient_volume = s.ambient_volume.clamp(0, 100);
+        s.island_monitor = s.island_monitor.clamp(0, 8);
+        s.island_top_offset = s.island_top_offset.clamp(0, 40);
         if !crate::updater::valid_repo(&s.update_repo) {
             s.update_repo = "NatanaelWT/Sorela".into();
         }

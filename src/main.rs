@@ -2,7 +2,9 @@
 mod ambient;
 mod audio;
 mod focus;
+mod island;
 mod layout;
+mod media;
 mod native;
 mod store;
 mod updater;
@@ -325,6 +327,14 @@ struct App {
     native: native::Native,
     audio: audio::AudioEngine,
     ambient: ambient::AmbientEngine,
+    media: media::MediaEngine,
+    island_ui: slint::Weak<IslandWindow>,
+    island_leave_at: Option<Instant>,
+    island_alert_until: Option<Instant>,
+    island_alert_alarm_id: Option<i32>,
+    island_alert_kind: i32,
+    island_input_focus: bool,
+    island_last_geom: (i32, i32, i32, bool, bool),
     audio_sources: Vec<String>,
     audio_devices: Vec<audio::DeviceInfo>,
     installed_apps: Vec<native::InstalledApp>,
@@ -408,6 +418,187 @@ impl App {
         ui.set_autostart(native::is_autostart());
         ui.set_auto_check_updates(self.prefs.auto_check_updates);
         ui.set_update_repo(self.prefs.update_repo.as_str().into());
+        ui.set_island_enabled(self.prefs.island_enabled);
+        ui.set_island_hide_fullscreen(self.prefs.island_hide_fullscreen);
+        ui.set_island_show_media(self.prefs.island_show_media);
+        ui.set_island_monitor(self.prefs.island_monitor);
+        if ui.get_page() == 8 && ui.get_monitor_choices().row_count() == 0 {
+            let mons: Vec<MonitorChoice> = windows::list_monitors()
+                .into_iter()
+                .map(|m| MonitorChoice {
+                    index: m.index,
+                    label: m.label.into(),
+                })
+                .collect();
+            ui.set_monitor_choices(model(mons));
+        }
+    }
+    fn set_island_alert(&mut self, kind: i32, text: &str, alarm_id: Option<i32>, secs: u64) {
+        self.island_alert_kind = kind;
+        self.island_alert_alarm_id = alarm_id;
+        self.island_alert_until = Some(Instant::now() + Duration::from_secs(secs));
+        if let Some(isl) = self.island_ui.upgrade() {
+            isl.set_alert_active(true);
+            isl.set_alert_kind(kind);
+            isl.set_alert_text(text.into());
+            if self.prefs.island_enabled && isl.get_mode() == 0 {
+                isl.set_mode(1);
+            }
+        }
+    }
+    fn clear_island_alert(&mut self) {
+        self.island_alert_kind = 0;
+        self.island_alert_alarm_id = None;
+        self.island_alert_until = None;
+        if let Some(isl) = self.island_ui.upgrade() {
+            isl.set_alert_active(false);
+            isl.set_alert_kind(0);
+            isl.set_alert_text("".into());
+            if isl.get_mode() == 1 && !island::is_cursor_inside_island() {
+                isl.set_mode(0);
+            }
+        }
+    }
+    fn sync_island(&mut self, ui: &MainWindow, force_geom: bool) {
+        let Some(isl) = self.island_ui.upgrade() else {
+            return;
+        };
+        let now = Instant::now();
+        if self.island_alert_until.is_some_and(|t| now >= t) {
+            self.clear_island_alert();
+        }
+        let alert_active = isl.get_alert_active();
+        let focus_running = self.focus.running();
+        let media_snap = self.media.snapshot();
+        let active_outputs = self
+            .prefs
+            .audio
+            .outputs
+            .iter()
+            .filter(|o| o.enabled && o.id != self.prefs.audio.source_id)
+            .count() as i32;
+        let all_muted = active_outputs > 0
+            && self
+                .prefs
+                .audio
+                .outputs
+                .iter()
+                .filter(|o| o.enabled && o.id != self.prefs.audio.source_id)
+                .all(|o| o.muted);
+
+        isl.set_clock(ui.get_clock());
+        isl.set_timer(ui.get_timer());
+        isl.set_focus_running(focus_running);
+        isl.set_focus_resting(self.focus.rest);
+        isl.set_focus_task(self.focus.task_title.as_str().into());
+        isl.set_sessions(ui.get_sessions());
+        isl.set_goal(self.prefs.focus_goal);
+        isl.set_ambient_mode(self.prefs.ambient_mode);
+        isl.set_audio_on(self.prefs.audio.enabled);
+        isl.set_audio_count(active_outputs);
+        isl.set_audio_all_muted(all_muted);
+        isl.set_show_media(self.prefs.island_show_media);
+        isl.set_media_has_session(media_snap.has_session);
+        isl.set_media_playing(media_snap.playing);
+        isl.set_media_title(media_snap.title.as_str().into());
+        isl.set_media_artist(media_snap.artist.as_str().into());
+        isl.set_media_source(media_snap.source.as_str().into());
+
+        if self.prefs.audio.enabled {
+            let snap = self.audio.snapshot(&self.prefs.audio, &self.audio_devices);
+            isl.set_audio_level(snap.level);
+        } else {
+            isl.set_audio_level(0.0);
+        }
+
+        let visible = self.prefs.island_enabled
+            && !(self.prefs.island_hide_fullscreen
+                && island::is_monitor_fullscreen(self.prefs.island_monitor));
+        #[cfg(not(feature = "ui-test"))]
+        if visible && isl.get_mode() != 2 && !alert_active {
+            if island::is_cursor_inside_island() {
+                self.island_leave_at = None;
+                if isl.get_mode() == 0 {
+                    isl.set_mode(1);
+                }
+            } else if isl.get_mode() == 1 {
+                let leave = self.island_leave_at.get_or_insert(now);
+                if now.duration_since(*leave) >= Duration::from_millis(420) {
+                    self.island_leave_at = None;
+                    isl.set_mode(0);
+                }
+            }
+        }
+
+        let mode = isl.get_mode();
+        if mode != 2 || isl.get_tab() != 1 {
+            self.island_input_focus = false;
+        }
+        let (lw, lh, lr) = match mode {
+            2 => (404.0f32, 228.0f32, 18.0f32),
+            1 => (352.0, 48.0, 24.0),
+            _ if alert_active => (250.0, 28.0, 14.0),
+            _ if focus_running => (190.0, 28.0, 14.0),
+            _ if self.prefs.island_show_media && media_snap.playing => (236.0, 28.0, 14.0),
+            _ if self.prefs.audio.enabled => (182.0, 28.0, 14.0),
+            _ => (152.0, 28.0, 14.0),
+        };
+        let key = (
+            lw as i32,
+            lh as i32,
+            self.prefs.island_monitor,
+            visible,
+            self.island_input_focus,
+        );
+        if force_geom || self.island_last_geom != key {
+            self.island_last_geom = key;
+            island::sync_island_window(
+                self.prefs.island_monitor,
+                lw,
+                lh,
+                lr,
+                self.prefs.island_top_offset,
+                visible,
+                self.island_input_focus,
+            );
+        }
+    }
+    fn sync_island_lists(&self) {
+        let Some(isl) = self.island_ui.upgrade() else {
+            return;
+        };
+        if let Ok(agenda) = self.db.agenda_entries() {
+            let tasks: Vec<IslandTask> = agenda
+                .into_iter()
+                .filter(|e| e.kind == TASK && !e.done)
+                .take(2)
+                .map(|e| IslandTask {
+                    id: e.id,
+                    title: e.title.into(),
+                    done: e.done,
+                })
+                .collect();
+            isl.set_top_tasks(model(tasks));
+        }
+        if let Ok(links) = self.db.entries(LINK) {
+            let mut counts: std::collections::BTreeMap<String, i32> =
+                std::collections::BTreeMap::new();
+            for e in links {
+                let g = e.tag.trim();
+                if !g.is_empty() {
+                    *counts.entry(g.to_string()).or_insert(0) += 1;
+                }
+            }
+            let groups: Vec<IslandGroup> = counts
+                .into_iter()
+                .take(3)
+                .map(|(name, count)| IslandGroup {
+                    name: name.into(),
+                    count,
+                })
+                .collect();
+            isl.set_groups(model(groups));
+        }
     }
     fn start_update_check(&mut self, ui: &MainWindow, manual: bool) {
         if self.update_rx.is_some() {
@@ -947,6 +1138,7 @@ impl App {
         let tf = ui.get_tag_filter();
         rows.retain(|r| matches_query(r, page, ui.get_filter(), &q, tf.as_str()));
         ui.set_items(model(rows));
+        self.sync_island_lists();
         Ok(())
     }
     fn sync_launcher_choices(&self, ui: &MainWindow) {
@@ -1143,6 +1335,9 @@ impl App {
             "ambient-follow" => next.ambient_follow_focus = !next.ambient_follow_focus,
             "quiet-hours" => next.quiet_hours = !next.quiet_hours,
             "auto-update" => next.auto_check_updates = !next.auto_check_updates,
+            "island-enabled" => next.island_enabled = !next.island_enabled,
+            "island-hide-fullscreen" => next.island_hide_fullscreen = !next.island_hide_fullscreen,
+            "island-show-media" => next.island_show_media = !next.island_show_media,
             "autostart" => {
                 let target = !native::is_autostart();
                 native::set_autostart(target)?;
@@ -1181,6 +1376,7 @@ impl App {
         self.prefs = next;
         self.sync_awake();
         self.sync_ambient();
+        self.sync_island(ui, true);
         self.refresh(ui)
     }
     fn command(&mut self, ui: &MainWindow, cmd: &str) -> Result<()> {
@@ -1295,7 +1491,8 @@ impl App {
             }
             "clipboard" | "tracking" | "tray" | "focus-sound" | "focus-auto-break"
             | "focus-awake" | "ambient-follow" | "quiet-hours" | "autostart"
-            | "auto-update" => self.change_setting(ui, cmd)?,
+            | "auto-update" | "island-enabled" | "island-hide-fullscreen"
+            | "island-show-media" => self.change_setting(ui, cmd)?,
             "check-update" => self.start_update_check(ui, true),
             "install-update" => self.start_update_install(ui),
             "data" => native::open(&self.dir.to_string_lossy())?,
@@ -1479,6 +1676,7 @@ impl App {
                     self.focus = Focus::new_focus(self.prefs.focus_minutes);
                     self.sync_awake();
                     self.sync_ambient();
+                    self.set_island_alert(3, "Istirahat selesai", None, 10);
                     self.notice(ui, "Istirahat selesai", "Siap memulai sesi baru?");
                 } else {
                     let minutes = self.focus.minutes;
@@ -1493,6 +1691,12 @@ impl App {
                     }
                     self.sync_awake();
                     self.sync_ambient();
+                    self.set_island_alert(
+                        3,
+                        &format!("Fokus selesai · istirahat {break_mins}m"),
+                        None,
+                        15,
+                    );
                     self.notice(
                         ui,
                         "Sesi fokus selesai",
@@ -1535,6 +1739,7 @@ impl App {
                         self.pending_update = Some(info);
                         ui.set_update_available(true);
                         ui.set_update_status(format!("Versi baru v{ver} tersedia.").into());
+                        self.set_island_alert(2, &format!("Update v{ver} tersedia"), None, 18);
                         self.info_with_action(
                             ui,
                             &format!("Update Sorela v{ver} tersedia."),
@@ -1554,9 +1759,11 @@ impl App {
             }
         }
         if self.last_tick.elapsed() < Duration::from_secs(1) {
+            self.sync_island(ui, false);
             return Ok(());
         }
         self.last_tick = now;
+        self.sync_island(ui, false);
         if ui.get_page() == 9 && ui.window().is_visible() {
             ui.set_pin_count(windows::status().pinned);
         }
@@ -1593,6 +1800,9 @@ impl App {
                 if !quiet && !self.native.notify("Pengingat", &message) && !ui.window().is_visible() {
                     let _ = ui.show();
                     native::front();
+                }
+                if !quiet {
+                    self.set_island_alert(1, &message, Some(first_id), 25);
                 }
                 self.info_with_action(
                     ui,
@@ -1635,6 +1845,7 @@ fn start() -> Result<()> {
         return Ok(());
     };
     let ui = MainWindow::new()?;
+    let island_ui = IslandWindow::new()?;
     #[cfg(not(feature = "ui-test"))]
     let dir = store::data_dir()?;
     #[cfg(feature = "ui-test")]
@@ -1656,6 +1867,14 @@ fn start() -> Result<()> {
         native,
         audio: audio_engine,
         ambient: ambient::AmbientEngine::new(),
+        media: media::MediaEngine::new(),
+        island_ui: island_ui.as_weak(),
+        island_leave_at: None,
+        island_alert_until: None,
+        island_alert_alarm_id: None,
+        island_alert_kind: 0,
+        island_input_focus: false,
+        island_last_geom: (0, 0, -1, false, false),
         audio_sources: Vec::new(),
         audio_devices: Vec::new(),
         installed_apps: Vec::new(),
@@ -2356,6 +2575,253 @@ fn start() -> Result<()> {
         app.activity_week_mode = week_mode;
         app.refresh(ui)
     });
+    bind!(on_set_island_monitor, |mon| |app, ui| {
+        let mut next = app.prefs.clone();
+        next.island_monitor = mon.clamp(0, 8);
+        next.write(&app.dir)?;
+        app.prefs = next;
+        app.sync_suasana(ui);
+        app.sync_island(ui, true);
+        Ok(())
+    });
+
+    // Sorela Island callbacks
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        let isl_w = island_ui.as_weak();
+        island_ui.on_hover_changed(move |inside| {
+            if let (Some(ui), Some(isl), Ok(mut app)) =
+                (weak.upgrade(), isl_w.upgrade(), state.try_borrow_mut())
+            {
+                if inside {
+                    app.island_leave_at = None;
+                    if isl.get_mode() == 0 {
+                        isl.set_mode(1);
+                        app.sync_island(&ui, true);
+                    }
+                } else if isl.get_mode() == 1 && !isl.get_alert_active() {
+                    app.island_leave_at = Some(Instant::now());
+                }
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        let isl_w = island_ui.as_weak();
+        island_ui.on_set_mode(move |mode| {
+            if let (Some(ui), Some(isl), Ok(mut app)) =
+                (weak.upgrade(), isl_w.upgrade(), state.try_borrow_mut())
+            {
+                isl.set_mode(mode.clamp(0, 2));
+                if mode != 2 {
+                    app.island_input_focus = false;
+                }
+                app.sync_island(&ui, true);
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        let isl_w = island_ui.as_weak();
+        island_ui.on_set_tab(move |tab| {
+            if let (Some(ui), Some(isl), Ok(mut app)) =
+                (weak.upgrade(), isl_w.upgrade(), state.try_borrow_mut())
+            {
+                isl.set_tab(tab.clamp(0, 3));
+                if tab != 1 {
+                    app.island_input_focus = false;
+                }
+                app.sync_island(&ui, true);
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        island_ui.on_focus_cmd(move |cmd| {
+            with_app(&state, &weak, |app, ui| {
+                app.command(ui, cmd.as_str())?;
+                app.sync_island(ui, false);
+                Ok(())
+            })
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        island_ui.on_set_ambient(move |mode| {
+            with_app(&state, &weak, |app, ui| {
+                let mut next = app.prefs.clone();
+                next.ambient_mode = mode.clamp(0, 3);
+                next.ambient_follow_focus = false;
+                next.write(&app.dir)?;
+                app.prefs = next;
+                app.sync_ambient();
+                app.sync_suasana(ui);
+                app.sync_island(ui, false);
+                Ok(())
+            })
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        island_ui.on_audio_cmd(move |cmd| {
+            with_app(&state, &weak, |app, ui| {
+                let mut next = app.prefs.audio.clone();
+                match cmd.as_str() {
+                    "toggle" => next.enabled = !next.enabled,
+                    "mute-all" => {
+                        let active_ids: Vec<String> = next
+                            .outputs
+                            .iter()
+                            .filter(|o| o.enabled && o.id != app.prefs.audio.source_id)
+                            .map(|o| o.id.clone())
+                            .collect();
+                        let all_muted = !active_ids.is_empty()
+                            && active_ids.iter().all(|id| {
+                                next.outputs
+                                    .iter()
+                                    .find(|o| &o.id == id)
+                                    .is_some_and(|o| o.muted)
+                            });
+                        for o in &mut next.outputs {
+                            if active_ids.contains(&o.id) {
+                                o.muted = !all_muted;
+                            }
+                        }
+                    }
+                    _ => return Ok(()),
+                }
+                app.save_audio(ui, next)?;
+                app.sync_island(ui, false);
+                Ok(())
+            })
+        });
+    }
+    {
+        let state = state.clone();
+        island_ui.on_media_cmd(move |cmd| {
+            if let Ok(app) = state.try_borrow() {
+                match cmd.as_str() {
+                    "toggle" => app.media.send(media::MediaCmd::Toggle),
+                    "next" => app.media.send(media::MediaCmd::Next),
+                    "prev" => app.media.send(media::MediaCmd::Prev),
+                    _ => {}
+                }
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        island_ui.on_alert_action(move |act| {
+            with_app(&state, &weak, |app, ui| {
+                match act.as_str() {
+                    "snooze" => {
+                        if let Some(id) = app.island_alert_alarm_id {
+                            app.db.snooze_alarm(id, 5, Local::now().timestamp())?;
+                            app.refresh(ui)?;
+                        }
+                        app.clear_island_alert();
+                    }
+                    "update" => {
+                        app.clear_island_alert();
+                        app.start_update_install(ui);
+                    }
+                    _ => app.clear_island_alert(),
+                }
+                app.sync_island(ui, true);
+                Ok(())
+            })
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        let isl_w = island_ui.as_weak();
+        island_ui.on_quick_add(move || {
+            with_app(&state, &weak, |app, ui| {
+                if let Some(isl) = isl_w.upgrade() {
+                    let title = isl.get_quick_draft();
+                    if !title.trim().is_empty() {
+                        app.db
+                            .save_entry(0, TASK, title.as_str(), "", false, 0, "", 0)?;
+                        isl.set_quick_draft("".into());
+                        app.island_input_focus = false;
+                        app.refresh(ui)?;
+                        app.sync_island(ui, true);
+                    }
+                }
+                Ok(())
+            })
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        island_ui.on_toggle_task(move |id| {
+            with_app(&state, &weak, |app, ui| {
+                app.db.toggle(id, &app.day)?;
+                app.refresh(ui)?;
+                app.sync_island(ui, false);
+                Ok(())
+            })
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        let isl_w = island_ui.as_weak();
+        island_ui.on_launch_group(move |group| {
+            with_app(&state, &weak, |app, ui| {
+                let links: Vec<Entry> = app
+                    .db
+                    .entries(LINK)?
+                    .into_iter()
+                    .filter(|e| e.tag.trim() == group.as_str())
+                    .collect();
+                app.launch_entries(ui, links, &format!("grup “{group}”"));
+                if let Some(isl) = isl_w.upgrade() {
+                    isl.set_mode(0);
+                    app.island_input_focus = false;
+                    app.sync_island(ui, true);
+                }
+                Ok(())
+            })
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        let isl_w = island_ui.as_weak();
+        island_ui.on_open_main(move |page| {
+            if let (Some(ui), Ok(mut app)) = (weak.upgrade(), state.try_borrow_mut()) {
+                ui.invoke_navigate(page);
+                let _ = ui.show();
+                native::front();
+                if let Some(isl) = isl_w.upgrade() {
+                    isl.set_mode(0);
+                    app.island_input_focus = false;
+                    app.sync_island(&ui, true);
+                }
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        island_ui.on_request_input_focus(move || {
+            if let (Some(ui), Ok(mut app)) = (weak.upgrade(), state.try_borrow_mut()) {
+                app.island_input_focus = true;
+                app.sync_island(&ui, true);
+                island::focus_island_window();
+            }
+        });
+    }
 
     let keep = state.clone();
     ui.window().on_close_requested(move || {
@@ -2379,9 +2845,14 @@ fn start() -> Result<()> {
     }
     ui.show()?;
     state.borrow().sync_suasana(&ui);
+    if state.borrow().prefs.island_enabled || cfg!(feature = "ui-test") {
+        let _ = island_ui.show();
+    }
+    state.borrow_mut().sync_island(&ui, true);
     #[cfg(feature = "ui-test")]
-    let _test = ui_test::exercise(&ui, &state);
+    let _test = ui_test::exercise(&ui, &island_ui, &state);
     let result = slint::run_event_loop_until_quit();
+    let _ = island_ui.hide();
     native::set_awake(false);
     state.borrow_mut().ambient.shutdown();
     state.borrow_mut().audio.shutdown();

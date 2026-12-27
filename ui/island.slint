@@ -1,0 +1,516 @@
+// Sorela Island: always-visible slim obsidian capsule at top-center of the screen.
+// Modes: 0 = Mini Pill, 1 = Peek (hover / alert), 2 = Expanded (Fokus / Cepat / Audio / Media).
+export struct IslandTask { id: int, title: string, done: bool }
+export struct IslandGroup { name: string, count: int }
+
+component IslandBtn inherits Rectangle {
+    in property <string> label;
+    in property <image> glyph;
+    in property <bool> primary;
+    in property <bool> accent;
+    in property <bool> active;
+    in property <bool> danger;
+    in property <length> text-size: 11px;
+    in property <bool> has-icon: glyph.width > 0;
+    callback clicked();
+    height: 24px;
+    width: label == "" ? 24px : row.preferred-width + 14px;
+    horizontal-stretch: 0;
+    border-radius: 7px;
+    background: primary ? (t.has-hover ? #288a7a : #1f6f62) :
+        accent ? (t.has-hover ? #f4bc76 : #eaa552) :
+        danger ? (t.has-hover ? #5a2b22 : #3e201a) :
+        active ? #203732 :
+        t.has-hover ? #262e2c : #171d1b;
+    border-width: primary || accent ? 0px : 1px;
+    border-color: active ? #61bba7 : #ffffff1a;
+    row := HorizontalLayout {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        spacing: 4px; cross-axis-alignment: center; alignment: center;
+        if root.has-icon : Image {
+            width: 12px; height: 12px; source: root.glyph;
+            colorize: accent ? #1b1710 : (primary ? #fffefb : (active ? #7ad3bf : (danger ? #f19078 : #e6e3dc)));
+        }
+        if root.label != "" : Text {
+            text: root.label;
+            font-size: root.text-size;
+            font-weight: 600;
+            color: accent ? #1b1710 : (primary ? #fffefb : (active ? #7ad3bf : (danger ? #f19078 : #ebe8e1)));
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    t := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component IslandChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    callback clicked();
+    height: 23px;
+    width: lbl.preferred-width + 14px;
+    border-radius: 6px;
+    background: active ? #1f3934 : (t.has-hover ? #232a28 : #151a19);
+    border-width: 1px;
+    border-color: active ? #61bba7 : #ffffff18;
+    lbl := Text {
+        x: 7px; width: parent.width - 14px; height: parent.height;
+        text: root.label; font-size: 10.5px; font-weight: active ? 650 : 500;
+        color: active ? #7dd7c3 : #aeb3ac;
+        vertical-alignment: center; horizontal-alignment: center;
+    }
+    t := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component IslandWindow inherits Window {
+    title: "Sorela Island";
+    no-frame: true;
+    always-on-top: true;
+    background: #0d1211;
+    width: root.mode == 2 ? 404px : root.mode == 1 ? 352px : (root.alert-active ? 250px : (root.focus-running ? 190px : (root.show-media && root.media-playing ? 236px : (root.audio-on ? 182px : 152px))));
+    height: root.mode == 2 ? 228px : root.mode == 1 ? 48px : 28px;
+
+    in-out property <int> mode: 0;      // 0=Mini, 1=Peek, 2=Expanded
+    in-out property <int> tab: 0;       // 0=Fokus, 1=Cepat, 2=Audio, 3=Media
+    in-out property <string> clock: "10:40";
+    in-out property <string> timer: "25:00";
+    in-out property <bool> focus-running;
+    in-out property <bool> focus-resting;
+    in-out property <string> focus-task;
+    in-out property <int> sessions;
+    in-out property <int> goal: 4;
+    in-out property <int> ambient-mode;
+    in-out property <bool> audio-on;
+    in-out property <bool> audio-all-muted;
+    in-out property <int> audio-count;
+    in-out property <float> audio-level;
+    in-out property <bool> alert-active;
+    in-out property <string> alert-text;
+    in-out property <int> alert-kind;   // 0=none, 1=reminder, 2=update
+    in-out property <bool> show-media: true;
+    in-out property <bool> media-has-session;
+    in-out property <bool> media-playing;
+    in-out property <string> media-title;
+    in-out property <string> media-artist;
+    in-out property <string> media-source;
+    in-out property <string> quick-draft;
+    in-out property <[IslandTask]> top-tasks;
+    in-out property <[IslandGroup]> groups;
+
+    callback hover-changed(bool);
+    callback set-mode(int);
+    callback set-tab(int);
+    callback focus-cmd(string);
+    callback set-ambient(int);
+    callback audio-cmd(string);
+    callback media-cmd(string);
+    callback alert-action(string);
+    callback quick-add();
+    callback toggle-task(int);
+    callback launch-group(string);
+    callback open-main(int);
+    callback request-input-focus();
+
+    Rectangle {
+        x: 0px; y: 0px;
+        width: parent.width; height: parent.height;
+        border-radius: root.mode == 2 ? 18px : root.height / 2;
+        background: #0d1211;
+        border-width: 1px;
+        border-color: root.alert-active ? #eaa55270 : #ffffff22;
+        clip: true;
+
+        // Global click/hover tracker for smooth Mini -> Peek -> Expanded
+        area := TouchArea {
+            changed has-hover => { root.hover-changed(self.has-hover); }
+            clicked => {
+                if (root.mode < 2) {
+                    root.set-mode(2);
+                }
+            }
+        }
+
+        // MODE 0: SLIM ALWAYS-VISIBLE MINI PILL
+        if root.mode == 0 : HorizontalLayout {
+            x: 10px; y: 0px; width: parent.width - 20px; height: parent.height;
+            spacing: 7px; cross-axis-alignment: center; alignment: center;
+
+            // Status beacon dot
+            Rectangle {
+                width: 6px; height: 6px; border-radius: 3px;
+                background: root.alert-active ? #f0b36a :
+                    root.focus-running ? (root.focus-resting ? #61bba7 : #f0b36a) :
+                    (root.show-media && root.media-playing) ? #61bba7 :
+                    root.audio-on ? #61bba7 : #eaa552;
+            }
+
+            if root.alert-active : Text {
+                text: root.alert-text;
+                color: #f6dec1; font-size: 11px; font-weight: 600;
+                max-width: 206px; vertical-alignment: center; overflow: elide;
+            }
+
+            if !root.alert-active && root.focus-running : Text {
+                text: root.timer;
+                font-family: "Cascadia Mono"; font-size: 11.5px; font-weight: 650;
+                color: #fffaf2; vertical-alignment: center;
+            }
+            if !root.alert-active && root.focus-running && root.ambient-mode > 0 : HorizontalLayout {
+                spacing: 2px; cross-axis-alignment: center; height: 12px;
+                Rectangle { width: 2px; height: 6px; border-radius: 1px; background: #f0b36a; }
+                Rectangle { width: 2px; height: 11px; border-radius: 1px; background: #f0b36a; }
+                Rectangle { width: 2px; height: 7px; border-radius: 1px; background: #f0b36a; }
+            }
+
+            if !root.alert-active && !root.focus-running && root.show-media && root.media-playing : HorizontalLayout {
+                spacing: 2px; cross-axis-alignment: center; height: 12px;
+                Rectangle { width: 2px; height: 5px; border-radius: 1px; background: #61bba7; }
+                Rectangle { width: 2px; height: 11px; border-radius: 1px; background: #61bba7; }
+                Rectangle { width: 2px; height: 7px; border-radius: 1px; background: #61bba7; }
+            }
+            if !root.alert-active && !root.focus-running && root.show-media && root.media-playing : Text {
+                text: root.media-title;
+                font-size: 11px; font-weight: 550; color: #edeae3;
+                max-width: 165px; vertical-alignment: center; overflow: elide;
+            }
+
+            if !root.alert-active && !root.focus-running && !(root.show-media && root.media-playing) && root.audio-on : Rectangle {
+                width: 34px; height: 4px; border-radius: 2px; background: #ffffff20; clip: true;
+                Rectangle {
+                    x: 0px; y: 0px; height: parent.height; border-radius: 2px;
+                    width: parent.width * max(0.08, min(1.0, root.audio-level));
+                    background: root.audio-all-muted ? #ee886f : #61bba7;
+                }
+            }
+            if !root.alert-active && !root.focus-running && !(root.show-media && root.media-playing) && root.audio-on : Text {
+                text: root.audio-all-muted ? "Bisu" : ("Audio · " + root.audio-count);
+                font-size: 10.5px; font-weight: 600; color: #d5dcd8; vertical-alignment: center;
+            }
+
+            if !root.alert-active && !root.focus-running && !(root.show-media && root.media-playing) && !root.audio-on : Text {
+                text: "Sorela"; font-size: 10.5px; font-weight: 600; color: #c7ccc6; vertical-alignment: center;
+            }
+            if !root.alert-active && !root.focus-running && !(root.show-media && root.media-playing) && !root.audio-on : Text {
+                text: "·"; font-size: 10px; color: #69706b; vertical-alignment: center;
+            }
+            if !root.alert-active && !root.focus-running && !(root.show-media && root.media-playing) && !root.audio-on : Text {
+                text: root.clock; font-family: "Cascadia Mono"; font-size: 10.5px; font-weight: 600;
+                color: #edeae3; vertical-alignment: center;
+            }
+        }
+
+        // MODE 1: PEEK (Hover / Reminder / Update / Quick Controls)
+        if root.mode == 1 : HorizontalLayout {
+            x: 12px; y: 0px; width: parent.width - 24px; height: parent.height;
+            spacing: 8px; cross-axis-alignment: center;
+
+            Rectangle {
+                width: 8px; height: 8px; border-radius: 4px;
+                background: root.alert-active ? #f0b36a :
+                    root.focus-running ? (root.focus-resting ? #61bba7 : #f0b36a) :
+                    (root.show-media && root.media-has-session) ? #61bba7 : #eaa552;
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1; alignment: center; spacing: 0px;
+                Text {
+                    text: root.alert-active ? root.alert-text :
+                        root.focus-running ? (root.timer + (root.focus-task == "" ? (root.focus-resting ? "  ·  Istirahat" : "  ·  Fokus") : ("  ·  " + root.focus-task))) :
+                        (root.show-media && root.media-has-session) ? root.media-title :
+                        root.audio-on ? ("Router Audio  ·  " + root.audio-count + " output") :
+                        ("Sorela  ·  " + root.clock);
+                    font-size: 12px; font-weight: 600; color: #fffaf2;
+                    overflow: elide; vertical-alignment: center;
+                }
+                Text {
+                    text: root.alert-active ? (root.alert-kind == 2 ? "Pembaruan siap dipasang" : "Pengingat jatuh tempo") :
+                        root.focus-running ? "Klik untuk panel Fokus & Suara latar" :
+                        (root.show-media && root.media-has-session) ? (root.media-artist == "" ? root.media-source : (root.media-artist + " · " + root.media-source)) :
+                        "Klik untuk membuka panel cepat";
+                    font-size: 10px; color: #9ea59e; overflow: elide; vertical-alignment: center;
+                }
+            }
+
+            if root.alert-active && root.alert-kind == 1 : IslandBtn {
+                label: "+5m"; accent: true; clicked => { root.alert-action("snooze"); }
+            }
+            if root.alert-active && root.alert-kind == 2 : IslandBtn {
+                label: "Pasang"; primary: true; clicked => { root.alert-action("update"); }
+            }
+            if root.alert-active : IslandBtn {
+                label: "OK"; clicked => { root.alert-action("dismiss"); }
+            }
+
+            if !root.alert-active && root.focus-running : IslandBtn {
+                glyph: @image-url("icons/pause.svg"); accent: true;
+                clicked => { root.focus-cmd("play"); }
+            }
+            if !root.alert-active && !root.focus-running && root.show-media && root.media-has-session : HorizontalLayout {
+                spacing: 3px; cross-axis-alignment: center;
+                IslandBtn { label: "‹"; clicked => { root.media-cmd("prev"); } }
+                IslandBtn {
+                    glyph: root.media-playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
+                    primary: true;
+                    clicked => { root.media-cmd("toggle"); }
+                }
+                IslandBtn { label: "›"; clicked => { root.media-cmd("next"); } }
+            }
+            if !root.alert-active && !root.focus-running && !(root.show-media && root.media-has-session) : IslandBtn {
+                label: "Fokus"; glyph: @image-url("icons/play.svg"); accent: true;
+                clicked => { root.focus-cmd("play"); }
+            }
+            if !root.alert-active : IslandBtn {
+                glyph: @image-url("icons/arrow.svg");
+                clicked => { root.set-mode(2); }
+            }
+        }
+
+        // MODE 2: EXPANDED MULTI-TAB CONTROL CARD
+        if root.mode == 2 : VerticalLayout {
+            x: 14px; y: 12px; width: parent.width - 28px; height: parent.height - 24px;
+            spacing: 10px;
+
+            // Header tabs
+            HorizontalLayout {
+                height: 26px; spacing: 5px; cross-axis-alignment: center;
+                IslandChip { label: "Fokus"; active: root.tab == 0; clicked => { root.set-tab(0); } }
+                IslandChip { label: "Cepat"; active: root.tab == 1; clicked => { root.set-tab(1); } }
+                IslandChip { label: "Audio"; active: root.tab == 2; clicked => { root.set-tab(2); } }
+                if root.show-media : IslandChip { label: "Media"; active: root.tab == 3; clicked => { root.set-tab(3); } }
+                Rectangle { horizontal-stretch: 1; }
+                IslandBtn {
+                    glyph: @image-url("icons/home.svg");
+                    clicked => { root.open-main(0); }
+                }
+                IslandBtn {
+                    glyph: @image-url("icons/close.svg");
+                    clicked => { root.set-mode(0); }
+                }
+            }
+            Rectangle { height: 1px; background: #ffffff14; }
+
+            // TAB 0: FOKUS & SUARA LATAR
+            if root.tab == 0 : VerticalLayout {
+                vertical-stretch: 1; spacing: 10px;
+                HorizontalLayout {
+                    height: 68px; cross-axis-alignment: center; spacing: 12px;
+                    VerticalLayout {
+                        horizontal-stretch: 1; alignment: center; spacing: 2px;
+                        HorizontalLayout {
+                            spacing: 6px; cross-axis-alignment: center;
+                            Text {
+                                text: root.focus-resting ? "ISTIRAHAT" : "SESI FOKUS";
+                                font-size: 9.5px; font-weight: 700; letter-spacing: 1.3px;
+                                color: #f0c993; vertical-alignment: center;
+                            }
+                            for _[idx] in min(root.goal, 8) : Rectangle {
+                                width: 5px; height: 5px; border-radius: 2.5px;
+                                background: idx < root.sessions ? #f0b36a : #ffffff2b;
+                            }
+                        }
+                        Text {
+                            text: root.timer;
+                            font-family: "Cascadia Mono"; font-size: 34px; font-weight: 600;
+                            color: #fffaf2; vertical-alignment: center;
+                        }
+                        Text {
+                            text: root.focus-task == "" ? "Siap untuk sesi fokus tenang" : root.focus-task;
+                            font-size: 11px; color: #a7aea7; overflow: elide;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center; spacing: 6px;
+                        IslandBtn {
+                            label: root.focus-running ? "Jeda" : "Mulai";
+                            glyph: root.focus-running ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
+                            accent: true; height: 28px;
+                            clicked => { root.focus-cmd("play"); }
+                        }
+                        IslandBtn {
+                            label: "Reset"; glyph: @image-url("icons/reset.svg"); height: 26px;
+                            clicked => { root.focus-cmd("reset"); }
+                        }
+                    }
+                }
+                Rectangle { height: 1px; background: #ffffff12; }
+                HorizontalLayout {
+                    height: 28px; spacing: 6px; cross-axis-alignment: center;
+                    Text { text: "Suara latar"; font-size: 11px; font-weight: 600; color: #9fa69e; }
+                    Rectangle { horizontal-stretch: 1; }
+                    for am in [{l: "Mati", id: 0}, {l: "Hujan", id: 1}, {l: "Brown", id: 2}, {l: "Angin", id: 3}] : IslandChip {
+                        label: am.l; active: root.ambient-mode == am.id;
+                        clicked => { root.set-ambient(am.id); }
+                    }
+                }
+            }
+
+            // TAB 1: CEPAT (TAMBAH TUGAS + GRUP PELUNCUR)
+            if root.tab == 1 : VerticalLayout {
+                vertical-stretch: 1; spacing: 8px;
+                HorizontalLayout {
+                    height: 30px; spacing: 6px; cross-axis-alignment: center;
+                    Rectangle {
+                        horizontal-stretch: 1; height: 28px; border-radius: 7px;
+                        background: #171d1b; border-width: 1px;
+                        border-color: qi.has-focus ? #61bba7 : #ffffff1d;
+                        if qi.text == "" : Text {
+                            x: 10px; width: parent.width - 20px; height: parent.height;
+                            text: "Tambah tugas kilat…"; font-size: 11.5px; color: #7e857e;
+                            vertical-alignment: center;
+                        }
+                        qi := TextInput {
+                            x: 10px; width: parent.width - 20px; height: parent.height;
+                            text <=> root.quick-draft; font-size: 11.5px; color: #edeae3;
+                            single-line: true; vertical-alignment: center;
+                            accepted => { root.quick-add(); }
+                        }
+                        TouchArea {
+                            z: -1;
+                            clicked => { root.request-input-focus(); qi.focus(); }
+                        }
+                    }
+                    IslandBtn {
+                        glyph: @image-url("icons/plus.svg"); primary: true; height: 28px; width: 28px;
+                        clicked => { root.quick-add(); }
+                    }
+                }
+                VerticalLayout {
+                    vertical-stretch: 1; spacing: 4px;
+                    if root.top-tasks.length == 0 : Text {
+                        text: "Tidak ada tugas tertunda."; font-size: 11.5px; color: #8b928b;
+                        vertical-alignment: center; horizontal-alignment: center;
+                    }
+                    for tk in root.top-tasks : Rectangle {
+                        height: 26px; border-radius: 6px;
+                        background: tk-t.has-hover ? #1d2522 : transparent;
+                        HorizontalLayout {
+                            padding-left: 4px; padding-right: 6px; spacing: 8px; cross-axis-alignment: center;
+                            Rectangle {
+                                width: 14px; height: 14px; border-radius: 4px;
+                                border-width: 1.5px; border-color: tk.done ? #61bba7 : #57625e;
+                                background: tk.done ? #1f6f62 : transparent;
+                                if tk.done : Image { width: 9px; height: 9px; source: @image-url("icons/check.svg"); colorize: #fffefb; }
+                            }
+                            Text {
+                                text: tk.title; font-size: 11.5px; color: tk.done ? #7f867f : #edeae3;
+                                horizontal-stretch: 1; overflow: elide; vertical-alignment: center;
+                            }
+                        }
+                        tk-t := TouchArea { mouse-cursor: pointer; clicked => { root.toggle-task(tk.id); } }
+                    }
+                }
+                Rectangle { height: 1px; background: #ffffff12; }
+                HorizontalLayout {
+                    height: 26px; spacing: 5px; cross-axis-alignment: center; alignment: start;
+                    Text { text: "Grup:"; font-size: 10.5px; font-weight: 600; color: #9fa69e; }
+                    if root.groups.length == 0 : Text {
+                        text: "Belum ada grup Peluncur."; font-size: 10.5px; color: #788078;
+                    }
+                    for g in root.groups : IslandBtn {
+                        label: g.name + " (" + g.count + ")"; glyph: @image-url("icons/launch.svg");
+                        clicked => { root.launch-group(g.name); }
+                    }
+                }
+            }
+
+            // TAB 2: AUDIO ROUTER
+            if root.tab == 2 : VerticalLayout {
+                vertical-stretch: 1; spacing: 10px;
+                HorizontalLayout {
+                    height: 36px; spacing: 10px; cross-axis-alignment: center;
+                    VerticalLayout {
+                        horizontal-stretch: 1; alignment: center; spacing: 1px;
+                        Text {
+                            text: root.audio-on ? "Router Audio Aktif" : "Router Audio Nonaktif";
+                            font-size: 13px; font-weight: 650; color: #fffaf2;
+                        }
+                        Text {
+                            text: root.audio-on ? (root.audio-count + " output aktif" + (root.audio-all-muted ? " · dibisukan" : "")) : "Aktifkan untuk menyalurkan suara ke banyak speaker";
+                            font-size: 10.5px; color: #9fa69e; overflow: elide;
+                        }
+                    }
+                    IslandBtn {
+                        label: root.audio-on ? "Matikan" : "Aktifkan";
+                        primary: !root.audio-on; active: root.audio-on; height: 28px;
+                        clicked => { root.audio-cmd("toggle"); }
+                    }
+                }
+                Rectangle {
+                    height: 8px; border-radius: 4px; background: #1d2422; clip: true;
+                    Rectangle {
+                        x: 0px; y: 0px; height: parent.height; border-radius: 4px;
+                        width: root.audio-on ? parent.width * max(0.03, min(1.0, root.audio-level)) : 0px;
+                        background: root.audio-all-muted ? #ee886f : #61bba7;
+                    }
+                }
+                HorizontalLayout {
+                    height: 28px; spacing: 6px; cross-axis-alignment: center;
+                    IslandBtn {
+                        label: root.audio-all-muted ? "Bunyikan semua" : "Bisukan semua";
+                        glyph: @image-url("icons/mute.svg");
+                        danger: root.audio-all-muted;
+                        clicked => { root.audio-cmd("mute-all"); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    IslandBtn {
+                        label: "Buka mixer"; glyph: @image-url("icons/audio.svg");
+                        clicked => { root.open-main(10); }
+                    }
+                }
+                Rectangle { vertical-stretch: 1; }
+            }
+
+            // TAB 3: MEDIA (WINDOWS SMTC)
+            if root.tab == 3 : Rectangle {
+                vertical-stretch: 1;
+                if !root.media-has-session : VerticalLayout {
+                    x: 0px; y: 0px; width: parent.width; height: parent.height;
+                    alignment: center; spacing: 4px;
+                    Text {
+                        text: "Belum ada media yang diputar";
+                        font-size: 12.5px; font-weight: 600; color: #edeae3; horizontal-alignment: center;
+                    }
+                    Text {
+                        text: "Putar musik di Spotify, Chrome, Edge, atau VLC.";
+                        font-size: 10.5px; color: #919891; horizontal-alignment: center;
+                    }
+                }
+                if root.media-has-session : VerticalLayout {
+                    x: 0px; y: 0px; width: parent.width; height: parent.height;
+                    spacing: 14px; alignment: center;
+                    HorizontalLayout {
+                        spacing: 12px; cross-axis-alignment: center; alignment: center;
+                        Rectangle {
+                            width: 44px; height: 44px; border-radius: 11px;
+                            background: root.media-playing ? #1d3530 : #1d2321;
+                            border-width: 1px; border-color: root.media-playing ? #61bba755 : #ffffff18;
+                            Image { width: 18px; height: 18px; source: @image-url("icons/audio.svg"); colorize: root.media-playing ? #61bba7 : #9fa69e; }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1; alignment: center; spacing: 2px;
+                            Text {
+                                text: root.media-title; font-size: 14px; font-weight: 650;
+                                color: #fffaf2; overflow: elide;
+                            }
+                            Text {
+                                text: root.media-artist == "" ? root.media-source : (root.media-artist + "  ·  " + root.media-source);
+                                font-size: 11px; color: #9fa69e; overflow: elide;
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        height: 30px; spacing: 10px; alignment: center; cross-axis-alignment: center;
+                        IslandBtn { label: "‹"; text-size: 16px; height: 28px; width: 38px; clicked => { root.media-cmd("prev"); } }
+                        IslandBtn {
+                            label: root.media-playing ? "Jeda" : "Putar";
+                            glyph: root.media-playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
+                            accent: true; height: 30px;
+                            clicked => { root.media-cmd("toggle"); }
+                        }
+                        IslandBtn { label: "›"; text-size: 16px; height: 28px; width: 38px; clicked => { root.media-cmd("next"); } }
+                    }
+                }
+            }
+        }
+    }
+}
