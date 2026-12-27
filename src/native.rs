@@ -22,7 +22,6 @@ const TRAY: u32 = WM_APP + 1;
 const REOPEN: u32 = WM_APP + 2;
 pub const SHOW: u32 = 1;
 pub const EXIT: u32 = 2;
-pub const CLIP: u32 = 4;
 pub const RESTORE: u32 = 8;
 #[cfg(not(feature = "ui-test"))]
 const CLASS: *const u16 = w!("SorelaNativeWindow.1");
@@ -55,7 +54,6 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             WM_HOTKEY if wp == 1 => signal(SHOW),
             WM_HOTKEY if (81..=86).contains(&wp) => crate::windows::hotkey(wp as i32),
             WM_TIMER if wp == crate::windows::DRAG_TIMER => crate::windows::on_timer(),
-            WM_CLIPBOARDUPDATE => signal(CLIP),
             TRAY => match lp as u32 {
                 WM_LBUTTONUP | NIN_BALLOONUSERCLICK => signal(SHOW),
                 WM_RBUTTONUP => {
@@ -99,7 +97,6 @@ pub struct Native {
     mutex: HANDLE,
     pub tray_ok: bool,
     pub hotkey: bool,
-    listener: bool,
 }
 impl Native {
     pub fn new() -> Result<Option<Self>> {
@@ -162,7 +159,6 @@ impl Native {
                 mutex,
                 tray_ok: false,
                 hotkey,
-                listener: false,
             };
             s.add_icon();
             Ok(Some(s))
@@ -197,21 +193,6 @@ impl Native {
         fill(&mut d.szInfo, text);
         unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) != 0 }
     }
-    pub fn listen(&mut self, enable: bool) -> Result<()> {
-        if self.listener != enable {
-            unsafe {
-                if enable {
-                    if AddClipboardFormatListener(self.hwnd) == 0 {
-                        return Err("Windows menolak akses clipboard.".into());
-                    }
-                } else {
-                    RemoveClipboardFormatListener(self.hwnd);
-                }
-            }
-            self.listener = enable;
-        }
-        Ok(())
-    }
     pub fn copy(&self, text: &str) -> Result<()> {
         let data = wide(text);
         unsafe {
@@ -242,9 +223,6 @@ impl Drop for Native {
     fn drop(&mut self) {
         crate::windows::shutdown();
         unsafe {
-            if self.listener {
-                RemoveClipboardFormatListener(self.hwnd);
-            }
             UnregisterHotKey(self.hwnd, 1);
             Shell_NotifyIconW(NIM_DELETE, &self.nid());
             DestroyWindow(self.hwnd);
@@ -261,75 +239,6 @@ impl Drop for CloseClip {
     }
 }
 
-pub fn read_clip() -> Option<String> {
-    unsafe {
-        if OpenClipboard(null_mut()) == 0 {
-            return None;
-        }
-        let _guard = CloseClip;
-        for name in [
-            w!("ExcludeClipboardContentFromMonitorProcessing"),
-            w!("CanIncludeInClipboardHistory"),
-            w!("Clipboard Viewer Ignore"),
-        ] {
-            let format = RegisterClipboardFormatW(name);
-            if format != 0 && IsClipboardFormatAvailable(format) != 0 {
-                return None;
-            }
-        }
-        let data = GetClipboardData(13); // CF_UNICODETEXT
-        if data.is_null() {
-            return None;
-        }
-        let count = GlobalSize(data) / 2;
-        if !(1..=32768).contains(&count) {
-            return None;
-        }
-        let src = GlobalLock(data) as *const u16;
-        if src.is_null() {
-            return None;
-        }
-        let words = std::slice::from_raw_parts(src, count);
-        let unicode =
-            String::from_utf16_lossy(&words[..words.iter().position(|&x| x == 0).unwrap_or(count)]);
-        GlobalUnlock(data);
-        (!unicode.trim().is_empty()).then_some(unicode)
-    }
-}
-
-pub fn active_app() -> Option<String> {
-    unsafe {
-        let mut last = LASTINPUTINFO {
-            cbSize: size_of::<LASTINPUTINFO>() as u32,
-            dwTime: 0,
-        };
-        if GetLastInputInfo(&mut last) == 0 || GetTickCount().wrapping_sub(last.dwTime) > 120_000 {
-            return None;
-        }
-        let mut pid = 0;
-        let hwnd = GetForegroundWindow();
-        if hwnd.is_null() || GetWindowThreadProcessId(hwnd, &mut pid) == 0 {
-            return None;
-        }
-        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if h.is_null() {
-            return None;
-        }
-        let mut path = [0u16; 2048];
-        let mut len = path.len() as u32;
-        let ok = QueryFullProcessImageNameW(h, 0, path.as_mut_ptr(), &mut len);
-        CloseHandle(h);
-        if ok == 0 {
-            return None;
-        }
-        let path = String::from_utf16_lossy(&path[..len as usize]);
-        let name = path.rsplit('\\').next()?;
-        if name.eq_ignore_ascii_case("LockApp.exe") {
-            return None;
-        }
-        Some(name.to_string())
-    }
-}
 pub fn open(target: &str) -> Result<()> {
     crate::store::validate_link(target)?;
     let dest = wide(target);

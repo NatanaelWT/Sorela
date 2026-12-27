@@ -8,8 +8,6 @@ pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
 #[serde(default)]
 pub struct Settings {
     pub tray: bool,
-    pub clipboard: bool,
-    pub tracking: bool,
     pub focus_minutes: i32,
     pub focus_goal: i32,
     pub focus_sound: bool,
@@ -38,8 +36,6 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             tray: true,
-            clipboard: false,
-            tracking: false,
             focus_minutes: 25,
             focus_goal: 4,
             focus_sound: true,
@@ -133,7 +129,6 @@ fn migrate_legacy_dir(legacy: &Path, target: &Path) -> Result<()> {
 }
 
 pub const TASK: i32 = 1;
-pub const SNIPPET: i32 = 2;
 pub const NOTE: i32 = 3;
 pub const ALARM: i32 = 4;
 pub const LINK: i32 = 5;
@@ -173,9 +168,7 @@ impl Store {
                 remind INTEGER NOT NULL DEFAULT 0,launch_monitor INTEGER NOT NULL DEFAULT 0,
                 launch_zone INTEGER NOT NULL DEFAULT 0,launch_profile TEXT NOT NULL DEFAULT '');
             CREATE INDEX IF NOT EXISTS alarm_index ON entries(kind,done,due);
-            CREATE TABLE IF NOT EXISTS focus(day TEXT PRIMARY KEY, minutes INTEGER NOT NULL, sessions INTEGER NOT NULL);
-            CREATE TABLE IF NOT EXISTS usage(day TEXT NOT NULL,app TEXT NOT NULL,seconds INTEGER NOT NULL,
-                PRIMARY KEY(day,app));",
+            CREATE TABLE IF NOT EXISTS focus(day TEXT PRIMARY KEY, minutes INTEGER NOT NULL, sessions INTEGER NOT NULL);",
         )?;
         // Non-destructive column migration for pre-v0.4 and pre-unified-agenda databases.
         let mut cols = Vec::new();
@@ -218,6 +211,19 @@ impl Store {
             }
         }
         db.execute("UPDATE entries SET remind=1 WHERE kind=4 AND remind=0", [])?;
+        // Remove retired Aktivitas (`usage` table) and Clipboard Snippet (`kind=2`) data permanently.
+        let had_usage: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='usage')",
+            [],
+            |r| r.get(0),
+        )?;
+        let deleted_snippets = db.execute("DELETE FROM entries WHERE kind=2", [])?;
+        if had_usage {
+            db.execute_batch("DROP TABLE IF EXISTS usage;")?;
+        }
+        if had_usage || deleted_snippets > 0 {
+            let _ = db.execute_batch("VACUUM;");
+        }
         Ok(Self(db))
     }
     #[allow(clippy::too_many_arguments)]
@@ -236,7 +242,7 @@ impl Store {
         if title.is_empty() {
             return Err("Judul belum diisi.".into());
         }
-        if ![TASK, SNIPPET, NOTE, ALARM, LINK].contains(&kind) {
+        if ![TASK, NOTE, ALARM, LINK].contains(&kind) {
             return Err("Jenis entri tidak dikenal.".into());
         }
         if kind == LINK {
@@ -564,54 +570,6 @@ impl Store {
             |r| r.get(0),
         )?)
     }
-    pub fn log_app(&self, day: &str, app: &str, seconds: i32) -> Result<()> {
-        self.0.execute(
-            "INSERT INTO usage(day,app,seconds) VALUES(?,?,?)
-            ON CONFLICT(day,app) DO UPDATE SET seconds=seconds+excluded.seconds",
-            params![day, app, seconds],
-        )?;
-        Ok(())
-    }
-    pub fn usage(&self, day: &str) -> Result<Vec<(String, i32)>> {
-        let mut stmt = self
-            .0
-            .prepare("SELECT app,seconds FROM usage WHERE day=? ORDER BY seconds DESC,app")?;
-        let rows = stmt.query_map([day], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-    pub fn usage_range(&self, end_day: &str, count: i64) -> Result<Vec<(String, i32)>> {
-        let days = last_n_days(end_day, count)?;
-        let mut stmt = self.0.prepare(
-            "SELECT app,SUM(seconds) FROM usage WHERE day>=? AND day<=?
-            GROUP BY app ORDER BY SUM(seconds) DESC,app",
-        )?;
-        let rows = stmt.query_map(params![days[0], end_day], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-    pub fn usage_daily_totals(&self, end_day: &str, count: i64) -> Result<Vec<(String, i32)>> {
-        let days = last_n_days(end_day, count)?;
-        let mut stmt = self.0.prepare(
-            "SELECT day,SUM(seconds) FROM usage WHERE day>=? AND day<=? GROUP BY day",
-        )?;
-        let mut map = HashMap::new();
-        for row in stmt.query_map(params![days[0], end_day], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, i32>(1)?))
-        })? {
-            let (d, s) = row?;
-            map.insert(d, s);
-        }
-        Ok(days
-            .into_iter()
-            .map(|d| {
-                let s = map.get(&d).copied().unwrap_or(0);
-                (d, s)
-            })
-            .collect())
-    }
-    pub fn clear_usage(&self) -> Result<()> {
-        self.0.execute("DELETE FROM usage", [])?;
-        Ok(())
-    }
 }
 
 pub fn last_n_days(end_day: &str, n: i64) -> Result<Vec<String>> {
@@ -920,13 +878,7 @@ mod tests {
         assert_eq!(week.len(), 7);
         assert_eq!(week[5].1, 25);
         assert_eq!(week[6].1, 15);
-        db.log_app("2026-12-25", "Code.exe", 50)?;
-        db.log_app("2026-12-26", "Code.exe", 10)?;
-        assert_eq!(db.usage_range("2026-12-26", 7)?[0], ("Code.exe".into(), 60));
-        assert_eq!(db.usage_daily_totals("2026-12-26", 7)?[6].1, 10);
         assert_eq!(friendly_app_name("Code.exe"), "VS Code");
-        db.clear_usage()?;
-        assert!(db.usage("2026-12-26")?.is_empty());
         Ok(())
     }
     #[test]
@@ -1006,23 +958,42 @@ mod tests {
             assert!(validate_link(s).is_err())
         }
         let d = Settings::default();
-        assert!(!d.clipboard && !d.tracking && d.focus_sound && d.focus_goal == 4);
+        assert!(d.focus_sound && d.focus_goal == 4 && d.island_enabled);
     }
     #[test]
-    fn snippets_links_and_layout_presets() -> Result<()> {
+    fn links_layout_presets_and_cleanup_migration() -> Result<()> {
         let dir = std::env::temp_dir().join(format!(
-            "sorela-v05-{}-{}",
+            "sorela-v09-{}-{}",
             std::process::id(),
             Local::now().timestamp_micros()
         ));
         fs::create_dir(&dir)?;
-        let db = Store::open(&dir.join("s.sqlite3"))?;
-        db.save_entry(0, SNIPPET, "Salam", "Halo, terima kasih!", true, 0, "Email", 0)?;
+        let db_path = dir.join("s.sqlite3");
+        {
+            let raw = Connection::open(&db_path)?;
+            raw.execute_batch(
+                "CREATE TABLE entries(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,kind INTEGER NOT NULL,title TEXT NOT NULL,
+                    body TEXT NOT NULL DEFAULT '',done INTEGER NOT NULL DEFAULT 0,
+                    star INTEGER NOT NULL DEFAULT 0,due INTEGER NOT NULL DEFAULT 0,changed INTEGER NOT NULL,
+                    finished TEXT NOT NULL DEFAULT '',tag TEXT NOT NULL DEFAULT '',
+                    repeat INTEGER NOT NULL DEFAULT 0,sessions INTEGER NOT NULL DEFAULT 0,
+                    remind INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE usage(day TEXT NOT NULL,app TEXT NOT NULL,seconds INTEGER NOT NULL,PRIMARY KEY(day,app));
+                 INSERT INTO usage VALUES('2026-12-26','Code.exe',120);
+                 INSERT INTO entries(kind,title,body,changed) VALUES(2,'old snippet','secret',1);",
+            )?;
+        }
+        let db = Store::open(&db_path)?;
+        let has_usage: bool = db.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='usage')",
+            [],
+            |r| r.get(0),
+        )?;
+        assert!(!has_usage);
+        assert!(db.entries(2)?.is_empty());
+        assert!(db.save_entry(0, 2, "Nope", "x", false, 0, "", 0).is_err());
         db.save_entry(0, LINK, "Docs", "https://example.com", true, 0, "Kerja", 0)?;
-        let sn = db.entries(SNIPPET)?;
-        assert_eq!(sn.len(), 1);
-        assert_eq!(sn[0].tag, "Email");
-        assert!(sn[0].star);
         assert_eq!(db.entries(LINK)?[0].tag, "Kerja");
         let mut prefs = Settings::default();
         prefs.layout_presets.push(crate::layout::LayoutPreset {
@@ -1032,6 +1003,10 @@ mod tests {
             split: 65,
         });
         prefs.write(&dir)?;
+        // Old settings keys `clipboard` and `tracking` must still deserialize cleanly.
+        let mut raw_toml = fs::read_to_string(dir.join("pengaturan.toml"))?;
+        raw_toml.push_str("\nclipboard = true\ntracking = true\n");
+        fs::write(dir.join("pengaturan.toml"), raw_toml)?;
         let read = Settings::read(&dir)?;
         assert_eq!(read.layout_presets.len(), 1);
         assert_eq!(read.layout_presets[0].name, "Coding");

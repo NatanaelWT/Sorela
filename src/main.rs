@@ -20,7 +20,7 @@ use std::{
     rc::Rc,
     time::{Duration, Instant},
 };
-use store::{ALARM, Entry, LINK, NOTE, Result, SNIPPET, Settings, Store, TASK};
+use store::{ALARM, Entry, LINK, NOTE, Result, Settings, Store, TASK};
 slint::include_modules!();
 
 fn model<T: Clone + 'static>(v: Vec<T>) -> ModelRc<T> {
@@ -295,22 +295,8 @@ fn matches_query(row: &Item, page: i32, filter: i32, q: &str, tag_filter: &str) 
         || row.tag.to_lowercase().contains(q);
     filter_ok && tag_ok && query_ok
 }
-fn format_duration_short(secs: i32) -> String {
-    if secs >= 3600 {
-        format!("{}j", secs / 3600)
-    } else if secs >= 60 {
-        format!("{}m", secs / 60)
-    } else if secs > 0 {
-        format!("{}d", secs)
-    } else {
-        String::new()
-    }
-}
-
 enum ConfirmAction {
     RemoveItem(Item),
-    ClearClips,
-    ClearUsage,
     ClearDoneTasks,
 }
 enum ToastAction {
@@ -339,18 +325,13 @@ struct App {
     audio_devices: Vec<audio::DeviceInfo>,
     installed_apps: Vec<native::InstalledApp>,
     icon_cache: HashMap<String, Option<slint::Image>>,
-    snippet_mode: bool,
     launcher_select_mode: bool,
     selected_link_ids: std::collections::HashSet<i32>,
     focus_task_ids: Vec<i32>,
-    clips: Vec<String>,
     focus: Focus,
     day: String,
-    activity_day: String,
-    activity_week_mode: bool,
     next_alarm: Option<i64>,
     last_tick: Instant,
-    last_sample: Instant,
     toast_until: Instant,
     toast_action: Option<ToastAction>,
     confirm: Option<ConfirmAction>,
@@ -634,9 +615,6 @@ impl App {
     fn date(&mut self, ui: &MainWindow) {
         let now = Local::now();
         let new_day = now.date_naive().to_string();
-        if self.activity_day.is_empty() || self.activity_day == self.day {
-            self.activity_day = new_day.clone();
-        }
         self.day = new_day;
         let days = [
             "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu",
@@ -916,8 +894,6 @@ impl App {
             self.sync_audio_sessions(ui);
         }
         self.next_alarm = self.db.next_alarm()?;
-        ui.set_clip_enabled(self.prefs.clipboard);
-        ui.set_tracking(self.prefs.tracking);
         ui.set_tray(self.prefs.tray);
         ui.set_hotkey(self.native.hotkey);
         ui.set_tray_available(self.native.tray_ok);
@@ -1004,7 +980,7 @@ impl App {
             ui.set_pinned_notes(model(pinned));
         }
 
-        // Dynamic tag/group chips for Agenda / Peluncur / Snippet
+        // Dynamic tag/group chips for Agenda / Peluncur
         if matches!(page, TASK | NOTE | ALARM) {
             let tags: BTreeSet<String> = agenda
                 .iter()
@@ -1013,9 +989,8 @@ impl App {
                 .collect();
             let tag_list: Vec<SharedString> = tags.into_iter().map(Into::into).collect();
             ui.set_tag_options(model(tag_list));
-        } else if page == LINK || (page == 6 && self.snippet_mode) {
-            let tk = if page == LINK { LINK } else { SNIPPET };
-            let all = self.db.entries(tk)?;
+        } else if page == LINK {
+            let all = self.db.entries(LINK)?;
             let tags: BTreeSet<String> = all
                 .iter()
                 .map(|e| e.tag.trim().to_string())
@@ -1027,7 +1002,6 @@ impl App {
             ui.set_tag_options(model(Vec::new()));
         }
 
-        ui.set_snippet_mode(self.snippet_mode);
         if page != LINK {
             self.launcher_select_mode = false;
             self.selected_link_ids.clear();
@@ -1069,68 +1043,6 @@ impl App {
                 }
                 ui.set_launcher_selected_count(self.selected_link_ids.len() as i32);
                 list
-            }
-            6 if self.snippet_mode => self
-                .db
-                .entries(SNIPPET)?
-                .into_iter()
-                .map(|e| item(e, &self.day))
-                .collect(),
-            6 => self
-                .clips
-                .iter()
-                .enumerate()
-                .map(|(i, body)| Item {
-                    kind: 6,
-                    id: i as i32,
-                    title: line(body),
-                    body: body.as_str().into(),
-                    detail: format!("{} karakter", body.chars().count()).into(),
-                    ..Default::default()
-                })
-                .collect(),
-            7 => {
-                ui.set_activity_week_mode(self.activity_week_mode);
-                ui.set_activity_can_next(self.activity_day < self.day);
-                let label = if self.activity_day == self.day {
-                    "Hari ini".to_string()
-                } else if self.activity_day == store::shift_day_iso(&self.day, -1) {
-                    "Kemarin".to_string()
-                } else {
-                    chrono::NaiveDate::parse_from_str(&self.activity_day, "%Y-%m-%d")
-                        .map(|d| d.format("%d/%m/%Y").to_string())
-                        .unwrap_or_else(|_| self.activity_day.clone())
-                };
-                ui.set_activity_date_label(label.into());
-                let apps = if self.activity_week_mode {
-                    let daily = self.db.usage_daily_totals(&self.day, 7)?;
-                    let max_s = daily.iter().map(|r| r.1).max().unwrap_or(1).max(1);
-                    let bars: Vec<DayBar> = daily
-                        .into_iter()
-                        .map(|(d, s)| DayBar {
-                            today: d == self.day,
-                            label: store::short_day_label(&d).into(),
-                            value: s,
-                            detail: format_duration_short(s).into(),
-                            fraction: s as f32 / max_s as f32,
-                        })
-                        .collect();
-                    ui.set_activity_week(model(bars));
-                    self.db.usage_range(&self.day, 7)?
-                } else {
-                    self.db.usage(&self.activity_day)?
-                };
-                let max = apps.first().map_or(1, |r| r.1).max(1);
-                apps.into_iter()
-                    .map(|(name, secs)| Item {
-                        kind: 7,
-                        title: store::friendly_app_name(&name).into(),
-                        amount: secs as f32 / max as f32,
-                        detail: format!("{} j  {} m  {} d", secs / 3600, secs / 60 % 60, secs % 60)
-                            .into(),
-                        ..Default::default()
-                    })
-                    .collect()
             }
             _ => Vec::new(),
         };
@@ -1327,8 +1239,6 @@ impl App {
         let mut next = self.prefs.clone();
         match cmd {
             "tray" => next.tray = !next.tray,
-            "tracking" => next.tracking = !next.tracking,
-            "clipboard" => next.clipboard = !next.clipboard,
             "focus-sound" => next.focus_sound = !next.focus_sound,
             "focus-auto-break" => next.focus_auto_break = !next.focus_auto_break,
             "focus-awake" => next.focus_awake = !next.focus_awake,
@@ -1358,21 +1268,7 @@ impl App {
             }
             _ => return Ok(()),
         }
-        self.native.listen(next.clipboard)?;
-        if let Err(e) = next.write(&self.dir) {
-            let _ = self.native.listen(self.prefs.clipboard);
-            return Err(e);
-        }
-        if !next.clipboard {
-            self.clips.clear();
-            self.confirm = None;
-            if ui.get_page() == 6 {
-                ui.set_query("".into());
-            }
-        }
-        if self.prefs.tracking != next.tracking {
-            self.last_sample = Instant::now();
-        }
+        next.write(&self.dir)?;
         self.prefs = next;
         self.sync_awake();
         self.sync_ambient();
@@ -1489,7 +1385,7 @@ impl App {
                 self.sync_ambient();
                 self.render_clock(ui);
             }
-            "clipboard" | "tracking" | "tray" | "focus-sound" | "focus-auto-break"
+            "tray" | "focus-sound" | "focus-auto-break"
             | "focus-awake" | "ambient-follow" | "quiet-hours" | "autostart"
             | "auto-update" | "island-enabled" | "island-hide-fullscreen"
             | "island-show-media" => self.change_setting(ui, cmd)?,
@@ -1505,31 +1401,14 @@ impl App {
                 );
                 ui.set_popup(2);
             }
-            "clear" => {
-                if ui.get_page() == 6 {
-                    self.confirm = Some(ConfirmAction::ClearClips);
-                    ui.set_warning(
-                        "Hapus semua teks dari riwayat Sorela? Clipboard Windows tidak berubah."
-                            .into(),
-                    );
-                } else {
-                    self.confirm = Some(ConfirmAction::ClearUsage);
-                    ui.set_warning("Hapus data aktivitas aplikasi untuk semua tanggal?".into());
-                }
-                ui.set_popup(2);
-            }
             "confirm" => {
                 let mut undo = None;
                 match self.confirm.take() {
                     Some(ConfirmAction::RemoveItem(row)) => {
-                        if row.kind == 6 {
-                            self.clips.retain(|s| s != row.body.as_str());
-                        } else if let Some(removed) = self.db.remove(row.id)? {
+                        if let Some(removed) = self.db.remove(row.id)? {
                             undo = Some(ToastAction::Restore(removed));
                         }
                     }
-                    Some(ConfirmAction::ClearClips) => self.clips.clear(),
-                    Some(ConfirmAction::ClearUsage) => self.db.clear_usage()?,
                     Some(ConfirmAction::ClearDoneTasks) => {
                         let n = self.db.clear_done_tasks()?;
                         ui.set_popup(0);
@@ -1649,17 +1528,6 @@ impl App {
             ui.show()?;
             ui.window().set_minimized(false);
             native::front();
-        }
-        if flags & native::CLIP != 0
-            && self.prefs.clipboard
-            && let Some(text) = native::read_clip()
-        {
-            self.clips.retain(|x| *x != text);
-            self.clips.insert(0, text);
-            self.clips.truncate(20);
-            if ui.get_page() == 6 {
-                self.refresh(ui)?;
-            }
         }
         let now = Instant::now();
         if now >= self.toast_until && !ui.get_toast().is_empty() {
@@ -1814,17 +1682,6 @@ impl App {
                 self.refresh(ui)?;
             }
         }
-        if self.prefs.tracking && self.last_sample.elapsed() >= Duration::from_secs(10) {
-            let seconds = self.last_sample.elapsed().as_secs().min(10) as i32;
-            self.last_sample = now;
-            if let Some(app) = native::active_app() {
-                self.db.log_app(&self.day, &app, seconds)?;
-                if ui.get_page() == 7 && !self.activity_week_mode && self.activity_day == self.day
-                {
-                    self.refresh(ui)?;
-                }
-            }
-        }
         Ok(())
     }
 }
@@ -1879,19 +1736,14 @@ fn start() -> Result<()> {
         audio_devices: Vec::new(),
         installed_apps: Vec::new(),
         icon_cache: HashMap::new(),
-        snippet_mode: false,
         launcher_select_mode: false,
         selected_link_ids: std::collections::HashSet::new(),
         focus_task_ids: Vec::new(),
         focus: Focus::new(prefs.focus_minutes),
         prefs,
-        clips: Vec::new(),
         day: String::new(),
-        activity_day: String::new(),
-        activity_week_mode: false,
         next_alarm: None,
         last_tick: Instant::now(),
-        last_sample: Instant::now(),
         toast_until: Instant::now(),
         toast_action: None,
         confirm: None,
@@ -1905,10 +1757,6 @@ fn start() -> Result<()> {
     };
     ui.set_app_version(updater::APP_VERSION.into());
     ui.set_update_status(format!("Versi terpasang: v{}", updater::APP_VERSION).into());
-    if app.native.listen(app.prefs.clipboard).is_err() {
-        app.prefs.clipboard = false;
-        app.info(&ui, "Riwayat clipboard tidak tersedia.", true);
-    }
     app.prefs.write(&app.dir)?;
     app.date(&ui);
     app.sync_suasana(&ui);
@@ -2100,13 +1948,6 @@ fn start() -> Result<()> {
             .collect();
         app.launch_entries(ui, links, &format!("grup “{group}”"));
         Ok(())
-    });
-    bind!(on_set_snippet_mode, |enabled| |app, ui| {
-        app.snippet_mode = enabled;
-        ui.set_query("".into());
-        ui.set_tag_filter("".into());
-        ui.set_filter(0);
-        app.refresh(ui)
     });
     {
         let state = state.clone();
@@ -2560,21 +2401,6 @@ fn start() -> Result<()> {
             }
         });
     }
-    bind!(on_activity_shift, |delta| |app, ui| {
-        if delta == 0 {
-            app.activity_day = app.day.clone();
-        } else {
-            let cand = store::shift_day_iso(&app.activity_day, i64::from(delta));
-            if cand <= app.day {
-                app.activity_day = cand;
-            }
-        }
-        app.refresh(ui)
-    });
-    bind!(on_activity_mode, |week_mode| |app, ui| {
-        app.activity_week_mode = week_mode;
-        app.refresh(ui)
-    });
     bind!(on_set_island_monitor, |mon| |app, ui| {
         let mut next = app.prefs.clone();
         next.island_monitor = mon.clamp(0, 8);

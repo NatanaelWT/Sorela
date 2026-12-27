@@ -45,7 +45,6 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
         match i {
             0 => {
                 snapshot(&ui, "empty");
-                assert!(!ui.get_tracking() && !ui.get_clip_enabled());
                 for title in [
                     "Baca ulang hasil rapat",
                     "Perbarui laporan mingguan",
@@ -159,35 +158,19 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
             7 => {
                 snapshot(&ui, "launcher");
                 ui.set_popup(0);
-                ui.invoke_navigate(6);
-                ui.invoke_set_snippet_mode(true);
-                ui.invoke_create(2);
-                ui.set_draft_title("Salam email".into());
-                ui.set_draft_tag("Email".into());
-                ui.set_draft_body("Halo, terima kasih atas waktunya.".into());
-                ui.set_draft_star(true);
-                ui.invoke_command("save".into());
+                ui.invoke_navigate(8);
                 ui.set_toast("".into());
             }
             8 => {
-                snapshot(&ui, "clipboard");
-                ui.invoke_navigate(7);
-                ui.invoke_activity_mode(true);
-            }
-            9 => {
-                snapshot(&ui, "activity");
-                ui.invoke_navigate(8);
-            }
-            10 => {
                 snapshot(&ui, "settings");
                 ui.window().set_size(slint::LogicalSize::new(940., 644.));
                 ui.invoke_navigate(0);
             }
-            11 => {
+            9 => {
                 snapshot(&ui, "small");
                 ui.invoke_navigate(8);
             }
-            12 => {
+            10 => {
                 snapshot(&ui, "small-settings");
                 let has_tray = state.borrow().native.tray_ok;
                 if has_tray {
@@ -197,8 +180,8 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                     assert!(native::Native::new().unwrap().is_none());
                 }
             }
-            13 => {}
-            14 => {
+            11 => {}
+            12 => {
                 assert!(ui.window().is_visible());
                 ui.invoke_navigate(1);
                 ui.set_query("prioritas".into());

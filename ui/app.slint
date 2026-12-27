@@ -198,12 +198,6 @@ export component MainWindow inherits Window {
     in-out property <int> filter: 0;
     in-out property <string> tag-filter;
     in-out property <[string]> tag-options;
-    in-out property <string> activity-date-label: "Hari ini";
-    in-out property <bool> activity-can-next: false;
-    in-out property <bool> activity-week-mode: false;
-    in-out property <[DayBar]> activity-week;
-    in-out property <bool> clip-enabled;
-    in-out property <bool> tracking;
     in-out property <bool> tray;
     in-out property <bool> tray-available;
     in-out property <bool> hotkey;
@@ -242,7 +236,6 @@ export component MainWindow inherits Window {
     in-out property <int> layout-split;
     in-out property <[PinnedItem]> pinned-items;
     in-out property <[PresetItem]> layout-presets;
-    in-out property <bool> snippet-mode: false;
     in-out property <bool> island-enabled: true;
     in-out property <bool> island-hide-fullscreen: true;
     in-out property <bool> island-show-media: true;
@@ -306,7 +299,6 @@ export component MainWindow inherits Window {
     callback draft-target-changed();
     callback toggle-launcher-select();
     callback launch-selected();
-    callback set-snippet-mode(bool);
     callback action(string, Item);
     callback command(string);
     callback refresh();
@@ -324,18 +316,16 @@ export component MainWindow inherits Window {
     callback note-attempt-close();
     callback toggle-draft-remind();
     callback draft-edited();
-    callback activity-shift(int);
-    callback activity-mode(bool);
     callback toast-action();
 
-    property <[string]> names: ["Ringkasan", "Tugas", "Fokus", "Catatan", "Pengingat", "Peluncur", "Clipboard", "Aktivitas", "Pengaturan", "Jendela", "Audio"];
+    property <[string]> names: ["Ringkasan", "Tugas", "Fokus", "Catatan", "Pengingat", "Peluncur", "", "", "Pengaturan", "Jendela", "Audio"];
     property <[image]> icons: [
         @image-url("icons/home.svg"), @image-url("icons/tasks.svg"), @image-url("icons/focus.svg"),
         @image-url("icons/note.svg"), @image-url("icons/bell.svg"), @image-url("icons/launch.svg"),
-        @image-url("icons/clip.svg"), @image-url("icons/chart.svg"), @image-url("icons/settings.svg"),
+        @image-url("icons/settings.svg"), @image-url("icons/settings.svg"), @image-url("icons/settings.svg"),
         @image-url("icons/windows.svg"), @image-url("icons/audio.svg")
     ];
-    property <[string]> singular: ["", "tugas", "snippet", "catatan", "pengingat", "pintasan"];
+    property <[string]> singular: ["", "tugas", "", "catatan", "pengingat", "pintasan"];
     property <[string]> hints: [
         "",
         "Atur prioritas, tenggat, dan tautkan tugas ke sesi fokus.",
@@ -343,13 +333,13 @@ export component MainWindow inherits Window {
         "Ide, checklist, dan catatan lokal dengan ekspor Markdown.",
         "Pengingat sekali jalan atau berulang dengan tunda cepat.",
         "Aplikasi terinstall, folder, atau situs favorit — buka satu grup sekaligus.",
-        "Riwayat RAM sementara (opt-in) terpisah dari snippet permanen.",
-        "Estimasi durasi aplikasi lokal, tanpa judul jendela.",
+        "",
+        "",
         "Privasi, suasana visual, pintasan, dan data lokal.",
         "Sematkan jendela dengan Win + T dan simpan preset tata letak.",
         "Arahkan 1 sumber playback Windows ke beberapa output sekaligus."
     ];
-    property <bool> list-page: page == 1 || (page >= 3 && page <= 6);
+    property <bool> list-page: page == 1 || page == 3 || page == 4 || page == 5;
     property <bool> agenda-page: page == 1 || page == 3 || page == 4;
     property <bool> agenda-edit: edit-kind == 1 || edit-kind == 3 || edit-kind == 4;
     public function navigate(n: int) {
@@ -405,8 +395,8 @@ export component MainWindow inherits Window {
                         cross-axis-alignment: center; height: root.height < 690px ? 24px : 32px; padding-left: 12px; padding-top: 6px;
                         T { text: "ALAT"; font-weight: 650; font-size: 10px; color: C.muted; letter-spacing: 1.3px; }
                     }
-                    for name[i] in ["Peluncur", "Clipboard", "Aktivitas"] : Nav {
-                        page: i + 5; label: name; selected: root.page; glyph: root.icons[i + 5];
+                    Nav {
+                        page: 5; label: "Peluncur"; selected: root.page; glyph: root.icons[5];
                         compact: root.height < 690px; clicked(n) => { root.navigate(n); }
                     }
                     Nav { page: 9; selected: root.page; label: "Jendela"; glyph: root.icons[9]; compact: root.height < 690px; clicked(n) => { root.navigate(n); } }
@@ -573,18 +563,6 @@ export component MainWindow inherits Window {
                         label: "Tambah pintasan";
                         clicked => { root.create(5); }
                     }
-                    if root.page == 6 && root.snippet-mode : Btn {
-                        primary: true; height: 34px; glyph: @image-url("icons/plus.svg"); label: "Tambah snippet";
-                        clicked => { root.create(2); }
-                    }
-                    if root.page == 7 : SegTrack {
-                        SegBtn { label: "Harian"; active: !root.activity-week-mode; clicked => { root.activity-mode(false); } }
-                        SegBtn { label: "7 hari"; active: root.activity-week-mode; clicked => { root.activity-mode(true); } }
-                    }
-                    if (root.page == 6 && !root.snippet-mode) || root.page == 7 : Btn {
-                        height: 32px; quiet: true; glyph: @image-url("icons/delete.svg"); label: "Bersihkan";
-                        enabled: root.items.length > 0; clicked => { root.command("clear"); }
-                    }
                     if root.page == 8 : HorizontalLayout {
                         spacing: 8px; cross-axis-alignment: center;
                         T { text: root.today; color: C.muted; font-weight: 500; font-size: 12px; }
@@ -710,33 +688,6 @@ export component MainWindow inherits Window {
 
             // (Standalone Fokus page merged into Ringkasan + popup==5)
 
-            // Clipboard mode switch
-            if root.page == 6 : HorizontalLayout {
-                height: 32px; spacing: 12px; cross-axis-alignment: center; alignment: start;
-                SegTrack {
-                    SegBtn { label: "Riwayat RAM"; active: !root.snippet-mode; clicked => { root.set-snippet-mode(false); } }
-                    SegBtn { label: "Snippet permanen"; active: root.snippet-mode; clicked => { root.set-snippet-mode(true); } }
-                }
-                if root.snippet-mode : T {
-                    text: "Tersimpan lokal di SQLite, terpisah dari riwayat RAM. Hindari menyimpan kata sandi.";
-                    font-size: 12px; color: C.muted;
-                }
-            }
-
-            // Clipboard RAM toggle strip
-            if root.page == 6 && !root.snippet-mode : Panel {
-                height: 66px;
-                HorizontalLayout {
-                    cross-axis-alignment: center; padding-left: 16px; padding-right: 16px;
-                    SwitchRow {
-                        height: 58px; horizontal-stretch: 1;
-                        title: "Riwayat clipboard";
-                        detail: "Maksimal 20 teks di memori. Terhapus otomatis saat dimatikan atau keluar.";
-                        on: root.clip-enabled; clicked => { root.command("clipboard"); }
-                    }
-                }
-            }
-
             // Unified Agenda quick-capture bar
             if root.agenda-page : HorizontalLayout {
                 cross-axis-alignment: center; height: 36px; spacing: 6px;
@@ -773,7 +724,7 @@ export component MainWindow inherits Window {
             }
 
             // Subtle dot-prefixed tag filters
-            if (root.agenda-page || root.page == 5 || (root.page == 6 && root.snippet-mode)) && root.tag-options.length > 0 : HorizontalLayout {
+            if (root.agenda-page || root.page == 5) && root.tag-options.length > 0 : HorizontalLayout {
                 height: 28px; spacing: 5px; alignment: start; cross-axis-alignment: center;
                 Btn {
                     height: 26px; label: root.page == 5 ? "Semua grup" : "Semua label";
@@ -820,8 +771,8 @@ export component MainWindow inherits Window {
                 if root.items.length == 0 : Empty {
                     vertical-stretch: 1;
                     glyph: root.agenda-page ? root.icons[1] : root.icons[root.page];
-                    title: root.query != "" || root.filter != 0 || root.tag-filter != "" ? "Tidak ada hasil" : root.agenda-page ? "Agenda masih kosong" : root.page == 6 ? (root.snippet-mode ? "Belum ada snippet" : root.clip-enabled ? "Belum ada teks tersalin" : "Riwayat dinonaktifkan") : "Belum ada pintasan";
-                    detail: root.query != "" || root.filter != 0 || root.tag-filter != "" ? "Coba kata kunci atau filter lain." : root.agenda-page ? "Ketik cepat di atas atau klik Tambah untuk tugas, catatan, maupun pengingat." : root.page == 6 ? (root.snippet-mode ? "Pilih Tambah snippet untuk menyimpan teks yang sering dipakai." : "Saat aktif, salin teks untuk melihatnya di sini.") : "Pilih Daftar aplikasi atau Tambah pintasan untuk mulai.";
+                    title: root.query != "" || root.filter != 0 || root.tag-filter != "" ? "Tidak ada hasil" : root.agenda-page ? "Agenda masih kosong" : "Belum ada pintasan";
+                    detail: root.query != "" || root.filter != 0 || root.tag-filter != "" ? "Coba kata kunci atau filter lain." : root.agenda-page ? "Ketik cepat di atas atau klik Tambah untuk tugas, catatan, maupun pengingat." : "Pilih Daftar aplikasi atau Tambah pintasan untuk mulai.";
                 }
                 if root.items.length > 0 : ListView {
                     vertical-stretch: 1;
@@ -829,86 +780,6 @@ export component MainWindow inherits Window {
                         item: item;
                         select-mode: root.page == 5 && root.launcher-select-mode;
                         act(a, b) => { root.action(a, b); }
-                    }
-                }
-            }
-
-            // PAGE 7: AKTIVITAS (Calm onboarding when off/empty; crisp open chart when active)
-            if root.page == 7 && !root.tracking && root.items.length == 0 : Panel {
-                vertical-stretch: 1;
-                VerticalLayout {
-                    x: 0px; y: 0px; width: parent.width; height: parent.height;
-                    alignment: center; cross-axis-alignment: center; spacing: 14px; padding: 32px;
-                    // Faint decorative ghost bars (intentional preview, not blank boxes)
-                    HorizontalLayout {
-                        height: 46px; width: 170px; spacing: 10px; alignment: center;
-                        for bh in [14px, 26px, 20px, 38px, 30px, 18px, 24px] : Rectangle {
-                            width: 14px; height: bh; y: parent.height - bh;
-                            border-top-left-radius: 3px; border-top-right-radius: 3px;
-                            background: C.track;
-                        }
-                    }
-                    T { text: "Pantau waktu layar secara lokal"; font-size: 16px; font-weight: 650; horizontal-alignment: center; }
-                    T {
-                        text: "Hanya menyimpan nama aplikasi dan durasi di perangkat ini — tanpa judul jendela, tangkapan layar, atau isi dokumen. Jeda otomatis setelah 2 menit tanpa input.";
-                        font-size: 12.5px; color: C.muted; horizontal-alignment: center; wrap: word-wrap; max-width: 460px;
-                    }
-                    Btn {
-                        primary: true; height: 36px; label: "Aktifkan pencatatan";
-                        clicked => { root.command("tracking"); }
-                    }
-                }
-            }
-            if root.page == 7 && (root.tracking || root.items.length > 0) : VerticalLayout {
-                vertical-stretch: 1; spacing: 14px;
-                Panel {
-                    height: 64px;
-                    HorizontalLayout {
-                        cross-axis-alignment: center; padding-left: 16px; padding-right: 16px;
-                        SwitchRow {
-                            height: 56px; horizontal-stretch: 1;
-                            title: "Catat waktu aktif";
-                            detail: "Hanya nama aplikasi dan durasi lokal. Jeda otomatis setelah 2 menit tanpa input.";
-                            on: root.tracking; clicked => { root.command("tracking"); }
-                        }
-                    }
-                }
-                if !root.activity-week-mode : HorizontalLayout {
-                    height: 30px; spacing: 6px; cross-axis-alignment: center; alignment: start;
-                    Btn { height: 28px; width: 28px; quiet: true; label: "‹"; clicked => { root.activity-shift(-1); } }
-                    T { text: root.activity-date-label; width: 120px; font-weight: 600; horizontal-alignment: center; }
-                    Btn { height: 28px; width: 28px; quiet: true; label: "›"; enabled: root.activity-can-next; clicked => { root.activity-shift(1); } }
-                    if root.activity-can-next : Btn { height: 28px; label: "Hari ini"; quiet: true; clicked => { root.activity-shift(0); } }
-                }
-                if root.activity-week-mode : VerticalLayout {
-                    height: 112px; spacing: 6px;
-                    SectionLabel { text: "TOTAL 7 HARI TERAKHIR"; }
-                    WeekChart { days: root.activity-week; vertical-stretch: 1; }
-                }
-                Rectangle { height: 1px; background: C.line; }
-                if root.items.length == 0 : Empty {
-                    vertical-stretch: 1;
-                    glyph: root.icons[7];
-                    title: root.activity-week-mode ? "Belum ada aktivitas 7 hari terakhir" : "Belum ada aktivitas pada tanggal ini";
-                    detail: "Data diperbarui setiap 10 detik saat pencatatan aktif.";
-                }
-                if root.items.length > 0 : ListView {
-                    vertical-stretch: 1;
-                    for item in root.items : Rectangle {
-                        height: 54px;
-                        Rectangle { height: 1px; y: parent.height - 1px; background: C.line; opacity: 0.65; }
-                        VerticalLayout {
-                            padding-top: 8px; padding-bottom: 8px; spacing: 7px;
-                            HorizontalLayout {
-                                cross-axis-alignment: center;
-                                T { text: item.title; font-weight: 550; font-size: 13px; }
-                                Mono { text: item.detail; color: C.muted; horizontal-alignment: right; font-size: 11.5px; }
-                            }
-                            Rectangle {
-                                height: 4px; border-radius: 2px; background: C.track;
-                                Rectangle { x: 0px; border-radius: 2px; width: parent.width * item.amount; background: C.teal; }
-                            }
-                        }
                     }
                 }
             }
@@ -962,7 +833,7 @@ export component MainWindow inherits Window {
                                 spacing: 6px;
                                 SectionLabel { text: "PRIVASI & SISTEM"; }
                                 Panel {
-                                    height: 224px;
+                                    height: 114px;
                                     VerticalLayout {
                                         padding-left: 16px; padding-right: 16px; padding-top: 2px; padding-bottom: 2px; spacing: 0px;
                                         SwitchRow {
@@ -975,18 +846,6 @@ export component MainWindow inherits Window {
                                             height: 54px; title: "Mulai bersama Windows";
                                             detail: "Jalankan Sorela otomatis di system tray saat login.";
                                             on: root.autostart; clicked => { root.command("autostart"); }
-                                        }
-                                        Rectangle { height: 1px; background: C.line; opacity: 0.7; }
-                                        SwitchRow {
-                                            height: 54px; title: "Riwayat clipboard";
-                                            detail: "Teks bisa sensitif. Terhapus otomatis saat dimatikan atau keluar.";
-                                            on: root.clip-enabled; clicked => { root.command("clipboard"); }
-                                        }
-                                        Rectangle { height: 1px; background: C.line; opacity: 0.7; }
-                                        SwitchRow {
-                                            height: 54px; title: "Pantau aktivitas";
-                                            detail: "Simpan durasi per aplikasi secara lokal, tanpa judul jendela.";
-                                            on: root.tracking; clicked => { root.command("tracking"); }
                                         }
                                     }
                                 }
@@ -1165,7 +1024,7 @@ export component MainWindow inherits Window {
         TouchArea { }
         Panel {
             width: root.agenda-edit && root.popup == 1 ? 630px : root.edit-kind == 5 && root.popup == 1 ? 610px : 500px;
-            height: root.popup == 2 ? 212px : root.agenda-edit ? (root.draft-remind ? 626px : 578px) : root.edit-kind == 5 ? (root.draft-is-chrome ? 556px : 480px) : root.edit-kind == 2 ? 420px : 384px;
+            height: root.popup == 2 ? 212px : root.agenda-edit ? (root.draft-remind ? 626px : 578px) : root.edit-kind == 5 ? (root.draft-is-chrome ? 556px : 480px) : 384px;
             VerticalLayout {
                 padding: 20px; spacing: 10px;
                 HorizontalLayout {
@@ -1383,12 +1242,6 @@ export component MainWindow inherits Window {
                         hint: "Masukkan judul…";
                         init => { self.focus(); } edited => { root.draft-edited(); }
                     }
-                    if root.edit-kind == 2 : T { text: "Isi snippet (tersimpan permanen)"; height: 17px; font-weight: 600; font-size: 12px; color: C.muted; }
-                    if root.edit-kind == 2 : TextEdit {
-                        text <=> root.draft-body;
-                        placeholder-text: "Tulis teks template yang sering dipakai berulang…";
-                        wrap: word-wrap; vertical-stretch: 1;
-                    }
                     if root.edit-kind == 5 : T { text: "Alamat situs, folder, atau aplikasi"; height: 17px; font-weight: 600; font-size: 12px; color: C.muted; }
                     if root.edit-kind == 5 : HorizontalLayout {
                         cross-axis-alignment: center; spacing: 6px; height: 38px;
@@ -1485,17 +1338,17 @@ export component MainWindow inherits Window {
                         spacing: 6px; cross-axis-alignment: center; height: 30px;
                         T { text: root.edit-kind == 5 ? "Grup" : "Label"; width: 40px; font-size: 12px; font-weight: 600; color: C.muted; }
                         Field { height: 28px; width: 112px; value <=> root.draft-tag; hint: root.edit-kind == 5 ? "Mis. Kerja…" : "Bebas…"; edited => { root.draft-edited(); } }
-                        for tg in (root.edit-kind == 2 ? ["Email", "Kerja", "Perintah", "Pribadi"] : ["Kerja", "Rapat", "Santai", "Coding"]) : MiniPill {
+                        for tg in ["Kerja", "Rapat", "Santai", "Coding"] : MiniPill {
                             label: tg; active: root.draft-tag == tg;
                             clicked => { root.draft-tag = root.draft-tag == tg ? "" : tg; root.draft-edited(); }
                         }
                         Rectangle { horizontal-stretch: 1; }
                     }
-                    if root.edit-kind == 2 || root.edit-kind == 5 : HorizontalLayout {
+                    if root.edit-kind == 5 : HorizontalLayout {
                         cross-axis-alignment: center; alignment: start; height: 28px; spacing: 10px;
                         Btn {
                             height: 26px; glyph: @image-url("icons/star.svg");
-                            label: root.edit-kind == 5 ? (root.draft-star ? "Favorit" : "Jadikan favorit") : root.draft-star ? "Disematkan" : "Sematkan di atas";
+                            label: root.draft-star ? "Favorit" : "Jadikan favorit";
                             active: root.draft-star; quiet: !root.draft-star;
                             clicked => { root.draft-star = !root.draft-star; root.draft-edited(); }
                         }

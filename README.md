@@ -1,4 +1,4 @@
-# Sorela 0.8.0
+# Sorela 0.9.0
 
 *Sela tenang untuk fokus, jendela, dan suara.*
 
@@ -11,8 +11,6 @@ Pasang ke `%LOCALAPPDATA%\Programs\Sorela\Sorela.exe` dan buat shortcut Start Me
 - Di **Ringkasan**, tulis agenda cepat lalu tekan Enter, lihat catatan yang disematkan, pengingat aktif, dan **Fokus** (termasuk **Atur** untuk memilih 15/25/45/60 menit atau durasi bebas 5–120 menit, istirahat 5/15 menit, target sesi harian, *Awake*, auto-istirahat, suara latar *Hujan*/*Brown*/*Angin*, serta grafik riwayat 7 hari).
 - Di **Agenda**, tugas, catatan, dan pengingat digabung dalam satu daftar dengan filter **Semua**, **Perlu**, **Jadwal**, **Disematkan**, dan **Selesai**. Satu editor mendukung mode **Bisa dicentang**, **Pengingat** (Sekali/Harian/Hari kerja/Mingguan), **Sematkan**, pratinjau Markdown (`# Judul`, daftar, checklist `- [ ]` / `- [x]`), tenggat, label, **Salin**, dan **Ekspor `.md`**.
 - Di **Peluncur**, tekan **Daftar aplikasi** (atau **Pilih aplikasi** di form) untuk langsung memilih aplikasi terinstall dari Start Menu tanpa mengetik path `.exe`. Kamu juga tetap bisa menambahkan URL `https://…`, folder lokal, atau file `.exe` manual. Sematkan favorit, beri nama **Grup** (mis. `Kerja`), atur **Monitor & posisi jendela** saat dibuka (Penuh, Kiri, Kanan, Atas, Bawah, kuadran, atau Tengah), dan khusus **Google Chrome** pilih **Profil Chrome** yang ingin dibuka. Gunakan **Buka grup** atau mode **Pilih** untuk membuka beberapa aplikasi sekaligus. Tidak ada perintah shell atau argumen bebas.
-- Di **Clipboard**, tersedia dua tab terpisah: **Riwayat RAM** (opt-in, maks 20 teks sementara di memori, hilang saat dimatikan/keluar) dan **Snippet permanen** (tersimpan di SQLite dengan kategori, favorit, edit, dan salin 1 klik). Hindari menyimpan kata sandi atau rahasia di keduanya. Clipboard Windows memiliki pengaturan dan riwayatnya sendiri.
-- Di **Aktivitas**, aktifkan untuk melihat estimasi waktu per aplikasi dengan nama ramah. Gunakan tombol `‹`/`›` untuk menelusuri tanggal sebelumnya atau mode **7 hari** untuk grafik mingguan. Pencatatan memeriksa aplikasi aktif setiap 10 detik, lalu berhenti menghitung setelah 2 menit tanpa input. Hanya nama proses dan durasi per hari yang disimpan. **Bersihkan** menghapus seluruh riwayat aktivitas.
 - Di **Pengaturan**, tersedia sakelar **Mulai bersama Windows**, **Tema** (*Terang*, *Gelap*, atau *Otomatis sore 17:30–05:30*), **Jam tenang**, **Sorela Island** (kapsul tipis selalu tampil di tengah atas untuk timer Fokus, suara latar, pengingat, tambah tugas kilat, grup Peluncur, status Audio, dan kontrol media SMTC Windows dengan auto-hide saat fullscreen), **Pembaruan (GitHub Releases)** dengan pengecekan otomatis dan verifikasi SHA-256 sebelum memasang, fitur latar belakang, serta **Keluar dari aplikasi**.
 
 ## Jendela
@@ -46,7 +44,7 @@ Versi 0.3.0 menambahkan menu **Audio** untuk menggantikan routing sederhana Voic
 
 Tekan **Ctrl + Alt + Spasi** untuk menampilkan Sorela saat aktif. Jika bentrok dengan program lain, buka aplikasi lewat ikon tray atau jalankan EXE lagi. Secara bawaan, tombol X menyembunyikan jendela agar timer dan pengingat tetap berjalan. Klik kanan ikon tray untuk keluar. Sorela tidak diatur untuk mulai otomatis bersama Windows.
 
-Riwayat clipboard dan pencatatan aktivitas nonaktif saat pertama dijalankan. Pilihan disimpan lokal. Folder `%LOCALAPPDATA%\Sorela` berisi `sorela.sqlite3` dan `pengaturan.toml` (saat pertama dijalankan, data lama di `%LOCALAPPDATA%\RuangKerja` disalin otomatis tanpa menghapus folder lama). Data ini tidak dienkripsi oleh aplikasi. Untuk membuat cadangan, keluar dari aplikasi terlebih dahulu lalu salin folder tersebut. Folder proyek memiliki aturan `.htaccess` yang menolak akses web jika Apache mengizinkan aturan tersebut. Hindari menyimpan data pribadi di dalam direktori web.
+Folder `%LOCALAPPDATA%\Sorela` berisi `sorela.sqlite3` dan `pengaturan.toml` (saat pertama dijalankan, data lama di `%LOCALAPPDATA%\RuangKerja` disalin otomatis tanpa menghapus folder lama). Data ini tidak dienkripsi oleh aplikasi. Untuk membuat cadangan, keluar dari aplikasi terlebih dahulu lalu salin folder tersebut. Folder proyek memiliki aturan `.htaccess` yang menolak akses web jika Apache mengizinkan aturan tersebut. Hindari menyimpan data pribadi di dalam direktori web.
 
 ## Pengembangan
 
@@ -86,7 +84,7 @@ cargo run --release --locked --features ui-test
 | `src/store.rs` | Skema SQLite, pengaturan, validasi, dan pengujian data |
 | `src/focus.rs` | Timer fokus dan istirahat |
 | `src/ambient.rs` | Generator suara latar sintetis (Hujan, Brown, Angin) |
-| `src/native.rs` | Tray, pintasan, notifikasi, ekstraksi ikon, peluncur, aktivitas, dan clipboard Windows |
+| `src/native.rs` | Tray, pintasan, notifikasi, ekstraksi ikon, dan peluncur Windows |
 | `src/layout.rs` | Perhitungan area enam tata letak dan validasi pengaturan |
 | `src/windows.rs` | Sematan, pemulihan posisi, penanganan seret, dan pratinjau zona Win32 |
 | `src/audio.rs` | Router audio WASAPI loopback (1 sumber playback ke banyak output) & mixer per aplikasi |
