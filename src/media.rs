@@ -5,13 +5,45 @@ use std::sync::{
     mpsc::{self, Sender},
 };
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct MediaState {
     pub has_session: bool,
     pub playing: bool,
     pub title: String,
     pub artist: String,
     pub source: String,
+    pub has_timeline: bool,
+    pub progress: f32,
+    pub elapsed: String,
+    pub duration: String,
+}
+
+pub fn format_media_time(secs: i64) -> String {
+    let s = secs.max(0);
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, (s % 3600) / 60, s % 60)
+    } else {
+        format!("{:02}:{:02}", s / 60, s % 60)
+    }
+}
+
+pub fn compute_media_progress(
+    start_ticks: i64,
+    pos_ticks: i64,
+    end_ticks: i64,
+) -> (bool, f32, String, String) {
+    let dur_secs = (end_ticks.saturating_sub(start_ticks)) / 10_000_000;
+    if dur_secs <= 0 || dur_secs > 86_400 {
+        return (false, 0.0, String::new(), String::new());
+    }
+    let pos_secs = ((pos_ticks.saturating_sub(start_ticks)) / 10_000_000).clamp(0, dur_secs);
+    let ratio = (pos_secs as f32 / dur_secs as f32).clamp(0.0, 1.0);
+    (
+        true,
+        ratio,
+        format_media_time(pos_secs),
+        format_media_time(dur_secs),
+    )
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -63,9 +95,13 @@ impl MediaEngine {
         let state = Arc::new(Mutex::new(MediaState {
             has_session: true,
             playing: true,
-            title: "Lofi Sore".into(),
-            artist: "Sorela Studio".into(),
-            source: "Spotify".into(),
+            title: "Sleep Instantly Within 3 Minutes ♥ Sleep Music".into(),
+            artist: "Sleep Sounds 4k - HDR".into(),
+            source: "Chrome".into(),
+            has_timeline: true,
+            progress: 0.42,
+            elapsed: "01:16".into(),
+            duration: "03:00".into(),
         }));
         Self { tx: None, state }
     }
@@ -188,12 +224,26 @@ fn worker(rx: mpsc::Receiver<MediaCmd>, shared: Arc<Mutex<MediaState>>) {
         if title.is_empty() && artist.is_empty() && !playing {
             return MediaState::default();
         }
+        let (has_timeline, progress, elapsed, duration) = session
+            .GetTimelineProperties()
+            .ok()
+            .and_then(|tl| {
+                let s = tl.StartTime().ok()?.Duration;
+                let p = tl.Position().ok()?.Duration;
+                let e = tl.EndTime().ok()?.Duration;
+                Some(compute_media_progress(s, p, e))
+            })
+            .unwrap_or((false, 0.0, String::new(), String::new()));
         MediaState {
             has_session: true,
             playing,
             title: if title.is_empty() { "Media aktif".into() } else { title },
             artist,
             source,
+            has_timeline,
+            progress,
+            elapsed,
+            duration,
         }
     }
 }
@@ -209,5 +259,19 @@ mod tests {
         assert_eq!(friendly_media_source("Microsoft.MicrosoftEdge.Stable"), "Edge");
         assert_eq!(friendly_media_source(r"C:\Tools\vlc.exe"), "VLC");
         assert_eq!(friendly_media_source(""), "");
+    }
+
+    #[test]
+    fn timeline_formatting_and_bounds() {
+        assert_eq!(format_media_time(76), "01:16");
+        assert_eq!(format_media_time(3725), "1:02:05");
+        assert_eq!(format_media_time(-4), "00:00");
+        let (ok, ratio, el, dur) = compute_media_progress(0, 90 * 10_000_000, 180 * 10_000_000);
+        assert!(ok);
+        assert!((ratio - 0.5).abs() < 0.001);
+        assert_eq!(el, "01:30");
+        assert_eq!(dur, "03:00");
+        assert!(!compute_media_progress(0, 50, 0).0);
+        assert!(!compute_media_progress(0, 50, 90_000 * 10_000_000).0);
     }
 }

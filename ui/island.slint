@@ -3,6 +3,46 @@
 export struct IslandTask { id: int, title: string, done: bool }
 export struct IslandGroup { name: string, count: int }
 
+component EqBars inherits HorizontalLayout {
+    in property <float> b0: 0.35;
+    in property <float> b1: 0.85;
+    in property <float> b2: 0.55;
+    in property <float> b3: 0.72;
+    in property <color> bar-color: #6bd0ba;
+    in property <length> max-h: 12px;
+    in property <length> bar-w: 2.5px;
+    in property <length> bar-gap: 2px;
+    spacing: bar-gap;
+    height: max-h;
+    cross-axis-alignment: center;
+    alignment: center;
+
+    Rectangle {
+        width: root.bar-w;
+        height: max(3px, root.max-h * max(0.18, min(1.0, root.b0)));
+        border-radius: root.bar-w / 2;
+        background: root.bar-color;
+    }
+    Rectangle {
+        width: root.bar-w;
+        height: max(3px, root.max-h * max(0.18, min(1.0, root.b1)));
+        border-radius: root.bar-w / 2;
+        background: root.bar-color;
+    }
+    Rectangle {
+        width: root.bar-w;
+        height: max(3px, root.max-h * max(0.18, min(1.0, root.b2)));
+        border-radius: root.bar-w / 2;
+        background: root.bar-color;
+    }
+    Rectangle {
+        width: root.bar-w;
+        height: max(3px, root.max-h * max(0.18, min(1.0, root.b3)));
+        border-radius: root.bar-w / 2;
+        background: root.bar-color;
+    }
+}
+
 component IslandBtn inherits Rectangle {
     in property <string> label;
     in property <image> glyph;
@@ -10,32 +50,34 @@ component IslandBtn inherits Rectangle {
     in property <bool> accent;
     in property <bool> active;
     in property <bool> danger;
+    in property <bool> round;
+    in property <length> icon-size: 12px;
     in property <length> text-size: 11px;
     in property <bool> has-icon: glyph.width > 0;
     callback clicked();
-    height: 24px;
-    width: label == "" ? 24px : row.preferred-width + 14px;
+    height: 26px;
+    width: label == "" ? self.height : row.preferred-width + 18px;
     horizontal-stretch: 0;
-    border-radius: 7px;
-    background: primary ? (t.has-hover ? #288a7a : #1f6f62) :
-        accent ? (t.has-hover ? #f4bc76 : #eaa552) :
-        danger ? (t.has-hover ? #5a2b22 : #3e201a) :
-        active ? #203732 :
-        t.has-hover ? #262e2c : #171d1b;
+    border-radius: round || label == "" ? self.height / 2 : 9px;
+    background: primary ? (t.has-hover ? #2c9684 : #217869) :
+        accent ? (t.has-hover ? #f6c483 : #eda957) :
+        danger ? (t.has-hover ? #622d24 : #42211b) :
+        active ? #203934 :
+        t.has-hover ? #252f2c : #171e1c;
     border-width: primary || accent ? 0px : 1px;
-    border-color: active ? #61bba7 : #ffffff1a;
+    border-color: active ? #61bba799 : (danger ? #f1907855 : #ffffff18);
     row := HorizontalLayout {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
-        spacing: 4px; cross-axis-alignment: center; alignment: center;
+        spacing: 5px; cross-axis-alignment: center; alignment: center;
         if root.has-icon : Image {
-            width: 12px; height: 12px; source: root.glyph;
-            colorize: accent ? #1b1710 : (primary ? #fffefb : (active ? #7ad3bf : (danger ? #f19078 : #e6e3dc)));
+            width: root.icon-size; height: root.icon-size; source: root.glyph;
+            colorize: accent ? #1b160f : (primary ? #fffefb : (active ? #82dbc7 : (danger ? #f39a82 : #e8e5de)));
         }
         if root.label != "" : Text {
             text: root.label;
             font-size: root.text-size;
             font-weight: 600;
-            color: accent ? #1b1710 : (primary ? #fffefb : (active ? #7ad3bf : (danger ? #f19078 : #ebe8e1)));
+            color: accent ? #1b160f : (primary ? #fffefb : (active ? #82dbc7 : (danger ? #f39a82 : #edeae3)));
             vertical-alignment: center;
             overflow: elide;
         }
@@ -43,21 +85,47 @@ component IslandBtn inherits Rectangle {
     t := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
-component IslandChip inherits Rectangle {
+component SegTab inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    in property <bool> warm;
+    callback clicked();
+    height: 24px;
+    width: lbl.preferred-width + 18px;
+    border-radius: 12px;
+    background: active ? (warm ? #382a18 : #203833) : (t.has-hover ? #1f2725 : transparent);
+    border-width: active ? 1px : 0px;
+    border-color: warm ? #f0b36a66 : #61bba766;
+    lbl := Text {
+        x: 9px; width: parent.width - 18px; height: parent.height;
+        text: root.label;
+        font-size: 11px;
+        font-weight: active ? 650 : 500;
+        color: active ? (warm ? #f8d29c : #85e0cb) : (t.has-hover ? #dfe3dc : #9ba29b);
+        vertical-alignment: center;
+        horizontal-alignment: center;
+    }
+    t := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component AmbientPill inherits Rectangle {
     in property <string> label;
     in property <bool> active;
     callback clicked();
-    height: 23px;
+    height: 24px;
     width: lbl.preferred-width + 14px;
-    border-radius: 6px;
-    background: active ? #1f3934 : (t.has-hover ? #232a28 : #151a19);
-    border-width: 1px;
-    border-color: active ? #61bba7 : #ffffff18;
+    border-radius: 12px;
+    background: active ? #203833 : (t.has-hover ? #202826 : transparent);
+    border-width: active ? 1px : 0px;
+    border-color: #61bba766;
     lbl := Text {
         x: 7px; width: parent.width - 14px; height: parent.height;
-        text: root.label; font-size: 10.5px; font-weight: active ? 650 : 500;
-        color: active ? #7dd7c3 : #aeb3ac;
-        vertical-alignment: center; horizontal-alignment: center;
+        text: root.label;
+        font-size: 10.5px;
+        font-weight: active ? 650 : 500;
+        color: active ? #85e0cb : (t.has-hover ? #dfe3dc : #9ba29b);
+        vertical-alignment: center;
+        horizontal-alignment: center;
     }
     t := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
@@ -66,9 +134,9 @@ export component IslandWindow inherits Window {
     title: "Sorela Island";
     no-frame: true;
     always-on-top: true;
-    background: #0d1211;
-    width: root.mode == 2 ? 404px : root.mode == 1 ? 352px : (root.alert-active ? 250px : (root.focus-running ? 190px : (root.show-media && root.media-playing ? 236px : (root.audio-on ? 182px : 152px))));
-    height: root.mode == 2 ? 228px : root.mode == 1 ? 48px : 28px;
+    background: #0a0e0d;
+    width: root.mode == 2 ? 396px : root.mode == 1 ? 368px : (root.alert-active ? 264px : (root.focus-running ? 200px : (root.show-media && root.media-playing ? 254px : (root.audio-on ? 188px : 158px))));
+    height: root.mode == 2 ? 208px : root.mode == 1 ? 54px : 28px;
 
     in-out property <int> mode: 0;      // 0=Mini, 1=Peek, 2=Expanded
     in-out property <int> tab: 0;       // 0=Fokus, 1=Cepat, 2=Audio, 3=Media
@@ -76,6 +144,7 @@ export component IslandWindow inherits Window {
     in-out property <string> timer: "25:00";
     in-out property <bool> focus-running;
     in-out property <bool> focus-resting;
+    in-out property <float> focus-progress;
     in-out property <string> focus-task;
     in-out property <int> sessions;
     in-out property <int> goal: 4;
@@ -93,6 +162,14 @@ export component IslandWindow inherits Window {
     in-out property <string> media-title;
     in-out property <string> media-artist;
     in-out property <string> media-source;
+    in-out property <bool> media-has-timeline;
+    in-out property <float> media-progress;
+    in-out property <string> media-elapsed;
+    in-out property <string> media-duration;
+    in-out property <float> eq-0: 0.24;
+    in-out property <float> eq-1: 0.42;
+    in-out property <float> eq-2: 0.32;
+    in-out property <float> eq-3: 0.22;
     in-out property <string> quick-draft;
     in-out property <[IslandTask]> top-tasks;
     in-out property <[IslandGroup]> groups;
@@ -111,14 +188,38 @@ export component IslandWindow inherits Window {
     callback open-main(int);
     callback request-input-focus();
 
+    property <bool> warm-tint: root.alert-active || (root.mode == 2 && root.tab == 0) || (root.focus-running && !root.focus-resting);
+
     Rectangle {
         x: 0px; y: 0px;
         width: parent.width; height: parent.height;
-        border-radius: root.mode == 2 ? 18px : root.height / 2;
-        background: #0d1211;
+        border-radius: root.mode == 2 ? 22px : root.height / 2;
+        background: @linear-gradient(180deg, #141b1a 0%, #090d0c 100%);
         border-width: 1px;
-        border-color: root.alert-active ? #eaa55270 : #ffffff22;
+        border-color: root.alert-active ? #f0b36a88 :
+            @linear-gradient(180deg, #ffffff32 0%, #ffffff10 55%, #ffffff1a 100%);
         clip: true;
+
+        // Subtle contextual top ambient aura
+        Rectangle {
+            x: 0px; y: 0px;
+            width: parent.width;
+            height: root.mode == 2 ? 72px : parent.height;
+            background: @linear-gradient(
+                180deg,
+                root.warm-tint ? #eaa55220 : ((root.show-media && root.media-playing) || root.audio-on ? #61bba71c : #ffffff08) 0%,
+                #00000000 100%
+            );
+        }
+
+        // Soft faded specular sheen along the top rim on expanded card
+        if root.mode == 2 : Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: 2px;
+            width: 112px;
+            height: 1px;
+            background: @linear-gradient(90deg, #ffffff00 0%, #ffffff28 50%, #ffffff00 100%);
+        }
 
         // Global click/hover tracker for smooth Mini -> Peek -> Expanded
         area := TouchArea {
@@ -130,24 +231,23 @@ export component IslandWindow inherits Window {
             }
         }
 
-        // MODE 0: SLIM ALWAYS-VISIBLE MINI PILL
+        // MODE 0: SLIM ALWAYS-VISIBLE OBSIDIAN MINI PILL
         if root.mode == 0 : HorizontalLayout {
-            x: 10px; y: 0px; width: parent.width - 20px; height: parent.height;
+            x: 11px; y: 0px; width: parent.width - 22px; height: parent.height;
             spacing: 7px; cross-axis-alignment: center; alignment: center;
 
-            // Status beacon dot
             Rectangle {
                 width: 6px; height: 6px; border-radius: 3px;
-                background: root.alert-active ? #f0b36a :
-                    root.focus-running ? (root.focus-resting ? #61bba7 : #f0b36a) :
-                    (root.show-media && root.media-playing) ? #61bba7 :
-                    root.audio-on ? #61bba7 : #eaa552;
+                background: root.alert-active ? #f4bc76 :
+                    root.focus-running ? (root.focus-resting ? #6bd0ba : #f0b36a) :
+                    (root.show-media && root.media-playing) ? #6bd0ba :
+                    root.audio-on ? (root.audio-all-muted ? #ee886f : #6bd0ba) : #eaa552;
             }
 
             if root.alert-active : Text {
                 text: root.alert-text;
-                color: #f6dec1; font-size: 11px; font-weight: 600;
-                max-width: 206px; vertical-alignment: center; overflow: elide;
+                color: #f8e2c5; font-size: 11px; font-weight: 600;
+                max-width: 222px; vertical-alignment: center; overflow: elide;
             }
 
             if !root.alert-active && root.focus-running : Text {
@@ -155,64 +255,88 @@ export component IslandWindow inherits Window {
                 font-family: "Cascadia Mono"; font-size: 11.5px; font-weight: 650;
                 color: #fffaf2; vertical-alignment: center;
             }
-            if !root.alert-active && root.focus-running && root.ambient-mode > 0 : HorizontalLayout {
-                spacing: 2px; cross-axis-alignment: center; height: 12px;
-                Rectangle { width: 2px; height: 6px; border-radius: 1px; background: #f0b36a; }
-                Rectangle { width: 2px; height: 11px; border-radius: 1px; background: #f0b36a; }
-                Rectangle { width: 2px; height: 7px; border-radius: 1px; background: #f0b36a; }
+            if !root.alert-active && root.focus-running && root.ambient-mode > 0 : EqBars {
+                b0: root.eq-0; b1: root.eq-1; b2: root.eq-2; b3: root.eq-3;
+                bar-color: #f0b36a; max-h: 12px; bar-w: 2px;
             }
 
-            if !root.alert-active && !root.focus-running && root.show-media && root.media-playing : HorizontalLayout {
-                spacing: 2px; cross-axis-alignment: center; height: 12px;
-                Rectangle { width: 2px; height: 5px; border-radius: 1px; background: #61bba7; }
-                Rectangle { width: 2px; height: 11px; border-radius: 1px; background: #61bba7; }
-                Rectangle { width: 2px; height: 7px; border-radius: 1px; background: #61bba7; }
+            if !root.alert-active && !root.focus-running && root.show-media && root.media-playing : EqBars {
+                b0: root.eq-0; b1: root.eq-1; b2: root.eq-2; b3: root.eq-3;
+                bar-color: #6bd0ba; max-h: 12px; bar-w: 2px;
             }
             if !root.alert-active && !root.focus-running && root.show-media && root.media-playing : Text {
                 text: root.media-title;
-                font-size: 11px; font-weight: 550; color: #edeae3;
-                max-width: 165px; vertical-alignment: center; overflow: elide;
+                font-size: 11px; font-weight: 550; color: #f0ede6;
+                max-width: 176px; vertical-alignment: center; overflow: elide;
             }
 
             if !root.alert-active && !root.focus-running && !(root.show-media && root.media-playing) && root.audio-on : Rectangle {
-                width: 34px; height: 4px; border-radius: 2px; background: #ffffff20; clip: true;
+                width: 36px; height: 4px; border-radius: 2px; background: #ffffff20; clip: true;
                 Rectangle {
                     x: 0px; y: 0px; height: parent.height; border-radius: 2px;
                     width: parent.width * max(0.08, min(1.0, root.audio-level));
-                    background: root.audio-all-muted ? #ee886f : #61bba7;
+                    background: root.audio-all-muted ? #ee886f : #6bd0ba;
                 }
             }
             if !root.alert-active && !root.focus-running && !(root.show-media && root.media-playing) && root.audio-on : Text {
                 text: root.audio-all-muted ? "Bisu" : ("Audio · " + root.audio-count);
-                font-size: 10.5px; font-weight: 600; color: #d5dcd8; vertical-alignment: center;
+                font-size: 10.5px; font-weight: 600; color: #d8dfdb; vertical-alignment: center;
             }
 
             if !root.alert-active && !root.focus-running && !(root.show-media && root.media-playing) && !root.audio-on : Text {
-                text: "Sorela"; font-size: 10.5px; font-weight: 600; color: #c7ccc6; vertical-alignment: center;
+                text: "Sorela"; font-size: 10.5px; font-weight: 600; color: #cfd3cd; vertical-alignment: center;
             }
             if !root.alert-active && !root.focus-running && !(root.show-media && root.media-playing) && !root.audio-on : Text {
-                text: "·"; font-size: 10px; color: #69706b; vertical-alignment: center;
+                text: "·"; font-size: 10px; color: #6c746e; vertical-alignment: center;
             }
             if !root.alert-active && !root.focus-running && !(root.show-media && root.media-playing) && !root.audio-on : Text {
                 text: root.clock; font-family: "Cascadia Mono"; font-size: 10.5px; font-weight: 600;
-                color: #edeae3; vertical-alignment: center;
+                color: #f0ede6; vertical-alignment: center;
             }
         }
 
         // MODE 1: PEEK (Hover / Reminder / Update / Quick Controls)
         if root.mode == 1 : HorizontalLayout {
-            x: 12px; y: 0px; width: parent.width - 24px; height: parent.height;
-            spacing: 8px; cross-axis-alignment: center;
+            x: 11px; y: 0px; width: parent.width - 22px; height: parent.height;
+            spacing: 10px; cross-axis-alignment: center;
 
+            // Circular orb status badge
             Rectangle {
-                width: 8px; height: 8px; border-radius: 4px;
-                background: root.alert-active ? #f0b36a :
-                    root.focus-running ? (root.focus-resting ? #61bba7 : #f0b36a) :
-                    (root.show-media && root.media-has-session) ? #61bba7 : #eaa552;
+                width: 32px; height: 32px; border-radius: 16px;
+                background: root.alert-active ? #3a2a16 :
+                    root.focus-running ? (root.focus-resting ? #19352f : #3a2a16) :
+                    (root.show-media && root.media-has-session) ? #19352f :
+                    root.audio-on ? #19352f : #2a2216;
+                border-width: 1px;
+                border-color: root.alert-active ? #f0b36a66 :
+                    root.focus-running ? (root.focus-resting ? #61bba755 : #f0b36a55) :
+                    (root.show-media && root.media-has-session) ? #61bba755 : #ffffff1c;
+
+                if root.alert-active : Image {
+                    width: 15px; height: 15px; source: @image-url("icons/bell.svg");
+                    colorize: #f4bc76;
+                }
+                if !root.alert-active && root.focus-running : Image {
+                    width: 15px; height: 15px; source: @image-url("icons/focus.svg");
+                    colorize: root.focus-resting ? #78d8c3 : #f0b36a;
+                }
+                if !root.alert-active && !root.focus-running && root.show-media && root.media-playing : EqBars {
+                    b0: root.eq-0; b1: root.eq-1; b2: root.eq-2; b3: root.eq-3;
+                    bar-color: #78d8c3; max-h: 14px; bar-w: 2.2px; bar-gap: 2px;
+                }
+                if !root.alert-active && !root.focus-running && root.show-media && root.media-has-session && !root.media-playing : Image {
+                    width: 15px; height: 15px; source: @image-url("icons/music.svg");
+                    colorize: #9fb4ae;
+                }
+                if !root.alert-active && !root.focus-running && !(root.show-media && root.media-has-session) : Image {
+                    width: 15px; height: 15px;
+                    source: root.audio-on ? @image-url("icons/audio.svg") : @image-url("icons/home.svg");
+                    colorize: root.audio-on ? #78d8c3 : #eaa552;
+                }
             }
 
             VerticalLayout {
-                horizontal-stretch: 1; alignment: center; spacing: 0px;
+                horizontal-stretch: 1; alignment: center; spacing: 1px;
                 Text {
                     text: root.alert-active ? root.alert-text :
                         root.focus-running ? (root.timer + (root.focus-task == "" ? (root.focus-resting ? "  ·  Istirahat" : "  ·  Fokus") : ("  ·  " + root.focus-task))) :
@@ -225,97 +349,125 @@ export component IslandWindow inherits Window {
                 Text {
                     text: root.alert-active ? (root.alert-kind == 2 ? "Pembaruan siap dipasang" : "Pengingat jatuh tempo") :
                         root.focus-running ? "Klik untuk panel Fokus & Suara latar" :
-                        (root.show-media && root.media-has-session) ? (root.media-artist == "" ? root.media-source : (root.media-artist + " · " + root.media-source)) :
+                        (root.show-media && root.media-has-session) ? (root.media-artist == "" ? root.media-source : (root.media-artist + "  ·  " + root.media-source)) :
                         "Klik untuk membuka panel cepat";
-                    font-size: 10px; color: #9ea59e; overflow: elide; vertical-alignment: center;
+                    font-size: 10px; color: #9da49d; overflow: elide; vertical-alignment: center;
                 }
             }
 
             if root.alert-active && root.alert-kind == 1 : IslandBtn {
-                label: "+5m"; accent: true; clicked => { root.alert-action("snooze"); }
+                label: "+5m"; accent: true; round: true; clicked => { root.alert-action("snooze"); }
             }
             if root.alert-active && root.alert-kind == 2 : IslandBtn {
-                label: "Pasang"; primary: true; clicked => { root.alert-action("update"); }
+                label: "Pasang"; primary: true; round: true; clicked => { root.alert-action("update"); }
             }
             if root.alert-active : IslandBtn {
-                label: "OK"; clicked => { root.alert-action("dismiss"); }
+                label: "OK"; round: true; clicked => { root.alert-action("dismiss"); }
             }
 
             if !root.alert-active && root.focus-running : IslandBtn {
-                glyph: @image-url("icons/pause.svg"); accent: true;
+                glyph: @image-url("icons/pause.svg"); accent: true; icon-size: 11px;
                 clicked => { root.focus-cmd("play"); }
             }
             if !root.alert-active && !root.focus-running && root.show-media && root.media-has-session : HorizontalLayout {
-                spacing: 3px; cross-axis-alignment: center;
-                IslandBtn { label: "‹"; clicked => { root.media-cmd("prev"); } }
+                spacing: 4px; cross-axis-alignment: center;
+                IslandBtn {
+                    glyph: @image-url("icons/prev.svg"); icon-size: 11px; height: 26px;
+                    clicked => { root.media-cmd("prev"); }
+                }
                 IslandBtn {
                     glyph: root.media-playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
-                    primary: true;
+                    primary: true; icon-size: 11px; height: 26px;
                     clicked => { root.media-cmd("toggle"); }
                 }
-                IslandBtn { label: "›"; clicked => { root.media-cmd("next"); } }
+                IslandBtn {
+                    glyph: @image-url("icons/next.svg"); icon-size: 11px; height: 26px;
+                    clicked => { root.media-cmd("next"); }
+                }
             }
             if !root.alert-active && !root.focus-running && !(root.show-media && root.media-has-session) : IslandBtn {
-                label: "Fokus"; glyph: @image-url("icons/play.svg"); accent: true;
+                label: "Fokus"; glyph: @image-url("icons/play.svg"); accent: true; round: true; icon-size: 10px;
                 clicked => { root.focus-cmd("play"); }
             }
             if !root.alert-active : IslandBtn {
-                glyph: @image-url("icons/arrow.svg");
+                glyph: @image-url("icons/arrow.svg"); icon-size: 11px;
                 clicked => { root.set-mode(2); }
             }
         }
 
-        // MODE 2: EXPANDED MULTI-TAB CONTROL CARD
+        // MODE 2: EXPANDED OBSIDIAN MULTI-TAB CONTROL CARD
         if root.mode == 2 : VerticalLayout {
             x: 14px; y: 12px; width: parent.width - 28px; height: parent.height - 24px;
-            spacing: 10px;
+            spacing: 9px;
 
-            // Header tabs
+            // Segmented capsule header
             HorizontalLayout {
-                height: 26px; spacing: 5px; cross-axis-alignment: center;
-                IslandChip { label: "Fokus"; active: root.tab == 0; clicked => { root.set-tab(0); } }
-                IslandChip { label: "Cepat"; active: root.tab == 1; clicked => { root.set-tab(1); } }
-                IslandChip { label: "Audio"; active: root.tab == 2; clicked => { root.set-tab(2); } }
-                if root.show-media : IslandChip { label: "Media"; active: root.tab == 3; clicked => { root.set-tab(3); } }
-                Rectangle { horizontal-stretch: 1; }
-                IslandBtn {
-                    glyph: @image-url("icons/home.svg");
-                    clicked => { root.open-main(0); }
+                height: 30px; spacing: 8px; cross-axis-alignment: center;
+                Rectangle {
+                    height: 30px;
+                    border-radius: 15px;
+                    background: #121716;
+                    border-width: 1px;
+                    border-color: #ffffff12;
+                    width: tabs-row.preferred-width + 6px;
+                    tabs-row := HorizontalLayout {
+                        x: 3px; y: 3px; spacing: 2px; cross-axis-alignment: center;
+                        SegTab { label: "Fokus"; warm: true; active: root.tab == 0; clicked => { root.set-tab(0); } }
+                        SegTab { label: "Cepat"; active: root.tab == 1; clicked => { root.set-tab(1); } }
+                        SegTab { label: "Audio"; active: root.tab == 2; clicked => { root.set-tab(2); } }
+                        if root.show-media : SegTab { label: "Media"; active: root.tab == 3; clicked => { root.set-tab(3); } }
+                    }
                 }
-                IslandBtn {
-                    glyph: @image-url("icons/close.svg");
-                    clicked => { root.set-mode(0); }
+                Rectangle { horizontal-stretch: 1; }
+                HorizontalLayout {
+                    spacing: 5px; cross-axis-alignment: center;
+                    IslandBtn {
+                        glyph: @image-url("icons/home.svg"); height: 26px; icon-size: 12px;
+                        clicked => { root.open-main(0); }
+                    }
+                    IslandBtn {
+                        glyph: @image-url("icons/close.svg"); height: 26px; icon-size: 11px;
+                        clicked => { root.set-mode(0); }
+                    }
                 }
             }
-            Rectangle { height: 1px; background: #ffffff14; }
+            Rectangle { height: 1px; background: #ffffff10; }
 
             // TAB 0: FOKUS & SUARA LATAR
             if root.tab == 0 : VerticalLayout {
                 vertical-stretch: 1; spacing: 10px;
                 HorizontalLayout {
-                    height: 68px; cross-axis-alignment: center; spacing: 12px;
+                    height: 76px; cross-axis-alignment: center; spacing: 12px;
                     VerticalLayout {
-                        horizontal-stretch: 1; alignment: center; spacing: 2px;
+                        horizontal-stretch: 1; alignment: center; spacing: 3px;
                         HorizontalLayout {
                             spacing: 6px; cross-axis-alignment: center;
                             Text {
                                 text: root.focus-resting ? "ISTIRAHAT" : "SESI FOKUS";
-                                font-size: 9.5px; font-weight: 700; letter-spacing: 1.3px;
-                                color: #f0c993; vertical-alignment: center;
+                                font-size: 9.5px; font-weight: 700; letter-spacing: 1.4px;
+                                color: root.focus-resting ? #7dd7c3 : #f0c993; vertical-alignment: center;
                             }
                             for _[idx] in min(root.goal, 8) : Rectangle {
                                 width: 5px; height: 5px; border-radius: 2.5px;
-                                background: idx < root.sessions ? #f0b36a : #ffffff2b;
+                                background: idx < root.sessions ? (root.focus-resting ? #6bd0ba : #f0b36a) : #ffffff24;
                             }
                         }
                         Text {
                             text: root.timer;
-                            font-family: "Cascadia Mono"; font-size: 34px; font-weight: 600;
+                            font-family: "Cascadia Mono"; font-size: 36px; font-weight: 600;
                             color: #fffaf2; vertical-alignment: center;
+                        }
+                        Rectangle {
+                            height: 3.5px; border-radius: 2px; background: #ffffff16; clip: true;
+                            Rectangle {
+                                x: 0px; y: 0px; height: parent.height; border-radius: 2px;
+                                width: parent.width * max(root.focus-running ? 0.03 : 0.0, min(1.0, root.focus-progress));
+                                background: root.focus-resting ? #6bd0ba : @linear-gradient(90deg, #eaa552 0%, #f5cb8f 100%);
+                            }
                         }
                         Text {
                             text: root.focus-task == "" ? "Siap untuk sesi fokus tenang" : root.focus-task;
-                            font-size: 11px; color: #a7aea7; overflow: elide;
+                            font-size: 10.5px; color: #9ea59e; overflow: elide;
                         }
                     }
                     VerticalLayout {
@@ -323,43 +475,51 @@ export component IslandWindow inherits Window {
                         IslandBtn {
                             label: root.focus-running ? "Jeda" : "Mulai";
                             glyph: root.focus-running ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
-                            accent: true; height: 28px;
+                            accent: true; round: true; height: 30px;
                             clicked => { root.focus-cmd("play"); }
                         }
                         IslandBtn {
-                            label: "Reset"; glyph: @image-url("icons/reset.svg"); height: 26px;
+                            label: "Reset"; glyph: @image-url("icons/reset.svg"); round: true; height: 26px;
                             clicked => { root.focus-cmd("reset"); }
                         }
                     }
                 }
-                Rectangle { height: 1px; background: #ffffff12; }
+                Rectangle { height: 1px; background: #ffffff10; }
                 HorizontalLayout {
-                    height: 28px; spacing: 6px; cross-axis-alignment: center;
+                    height: 30px; spacing: 8px; cross-axis-alignment: center;
                     Text { text: "Suara latar"; font-size: 11px; font-weight: 600; color: #9fa69e; }
                     Rectangle { horizontal-stretch: 1; }
-                    for am in [{l: "Mati", id: 0}, {l: "Hujan", id: 1}, {l: "Brown", id: 2}, {l: "Angin", id: 3}] : IslandChip {
-                        label: am.l; active: root.ambient-mode == am.id;
-                        clicked => { root.set-ambient(am.id); }
+                    Rectangle {
+                        height: 30px; border-radius: 15px;
+                        background: #121716; border-width: 1px; border-color: #ffffff12;
+                        width: amb-row.preferred-width + 6px;
+                        amb-row := HorizontalLayout {
+                            x: 3px; y: 3px; spacing: 2px; cross-axis-alignment: center;
+                            for am in [{l: "Mati", id: 0}, {l: "Hujan", id: 1}, {l: "Brown", id: 2}, {l: "Angin", id: 3}] : AmbientPill {
+                                label: am.l; active: root.ambient-mode == am.id;
+                                clicked => { root.set-ambient(am.id); }
+                            }
+                        }
                     }
                 }
             }
 
-            // TAB 1: CEPAT (TAMBAH TUGAS + GRUP PELUNCUR)
+            // TAB 1: CEPAT (TAMBAH TUGAS + RUANG KERJA)
             if root.tab == 1 : VerticalLayout {
-                vertical-stretch: 1; spacing: 8px;
+                vertical-stretch: 1; spacing: 7px;
                 HorizontalLayout {
                     height: 30px; spacing: 6px; cross-axis-alignment: center;
                     Rectangle {
-                        horizontal-stretch: 1; height: 28px; border-radius: 7px;
-                        background: #171d1b; border-width: 1px;
-                        border-color: qi.has-focus ? #61bba7 : #ffffff1d;
+                        horizontal-stretch: 1; height: 30px; border-radius: 11px;
+                        background: #131918; border-width: 1px;
+                        border-color: qi.has-focus ? #61bba7 : #ffffff18;
                         if qi.text == "" : Text {
-                            x: 10px; width: parent.width - 20px; height: parent.height;
+                            x: 11px; width: parent.width - 22px; height: parent.height;
                             text: "Tambah tugas kilat…"; font-size: 11.5px; color: #7e857e;
                             vertical-alignment: center;
                         }
                         qi := TextInput {
-                            x: 10px; width: parent.width - 20px; height: parent.height;
+                            x: 11px; width: parent.width - 22px; height: parent.height;
                             text <=> root.quick-draft; font-size: 11.5px; color: #edeae3;
                             single-line: true; vertical-alignment: center;
                             accepted => { root.quick-add(); }
@@ -370,23 +530,23 @@ export component IslandWindow inherits Window {
                         }
                     }
                     IslandBtn {
-                        glyph: @image-url("icons/plus.svg"); primary: true; height: 28px; width: 28px;
+                        glyph: @image-url("icons/plus.svg"); primary: true; height: 30px; icon-size: 13px;
                         clicked => { root.quick-add(); }
                     }
                 }
                 VerticalLayout {
-                    vertical-stretch: 1; spacing: 4px;
+                    vertical-stretch: 1; spacing: 3px;
                     if root.top-tasks.length == 0 : Text {
                         text: "Tidak ada tugas tertunda."; font-size: 11.5px; color: #8b928b;
                         vertical-alignment: center; horizontal-alignment: center;
                     }
                     for tk in root.top-tasks : Rectangle {
-                        height: 26px; border-radius: 6px;
+                        height: 25px; border-radius: 8px;
                         background: tk-t.has-hover ? #1d2522 : transparent;
                         HorizontalLayout {
-                            padding-left: 4px; padding-right: 6px; spacing: 8px; cross-axis-alignment: center;
+                            padding-left: 6px; padding-right: 8px; spacing: 8px; cross-axis-alignment: center;
                             Rectangle {
-                                width: 14px; height: 14px; border-radius: 4px;
+                                width: 14px; height: 14px; border-radius: 5px;
                                 border-width: 1.5px; border-color: tk.done ? #61bba7 : #57625e;
                                 background: tk.done ? #1f6f62 : transparent;
                                 if tk.done : Image { width: 9px; height: 9px; source: @image-url("icons/check.svg"); colorize: #fffefb; }
@@ -399,7 +559,7 @@ export component IslandWindow inherits Window {
                         tk-t := TouchArea { mouse-cursor: pointer; clicked => { root.toggle-task(tk.id); } }
                     }
                 }
-                Rectangle { height: 1px; background: #ffffff12; }
+                Rectangle { height: 1px; background: #ffffff10; }
                 HorizontalLayout {
                     height: 26px; spacing: 5px; cross-axis-alignment: center; alignment: start;
                     Text { text: "Ruang:"; font-size: 10.5px; font-weight: 600; color: #9fa69e; }
@@ -407,7 +567,7 @@ export component IslandWindow inherits Window {
                         text: "Belum ada ruang kerja."; font-size: 10.5px; color: #788078;
                     }
                     for g in root.groups : IslandBtn {
-                        label: g.name + " (" + g.count + ")"; glyph: @image-url("icons/launch.svg");
+                        label: g.name + " (" + g.count + ")"; glyph: @image-url("icons/launch.svg"); round: true; height: 24px;
                         clicked => { root.launch-group(g.name); }
                     }
                 }
@@ -415,7 +575,7 @@ export component IslandWindow inherits Window {
 
             // TAB 2: AUDIO ROUTER
             if root.tab == 2 : VerticalLayout {
-                vertical-stretch: 1; spacing: 10px;
+                vertical-stretch: 1; spacing: 10px; alignment: center;
                 HorizontalLayout {
                     height: 36px; spacing: 10px; cross-axis-alignment: center;
                     VerticalLayout {
@@ -431,33 +591,41 @@ export component IslandWindow inherits Window {
                     }
                     IslandBtn {
                         label: root.audio-on ? "Matikan" : "Aktifkan";
-                        primary: !root.audio-on; active: root.audio-on; height: 28px;
+                        primary: !root.audio-on; active: root.audio-on; round: true; height: 28px;
                         clicked => { root.audio-cmd("toggle"); }
                     }
                 }
+                // 20-bar segmented VU level meter
                 Rectangle {
-                    height: 8px; border-radius: 4px; background: #1d2422; clip: true;
-                    Rectangle {
-                        x: 0px; y: 0px; height: parent.height; border-radius: 4px;
-                        width: root.audio-on ? parent.width * max(0.03, min(1.0, root.audio-level)) : 0px;
-                        background: root.audio-all-muted ? #ee886f : #61bba7;
+                    height: 22px; border-radius: 11px; background: #121716;
+                    border-width: 1px; border-color: #ffffff10;
+                    HorizontalLayout {
+                        x: 8px; y: 4px; width: parent.width - 16px; height: 14px;
+                        spacing: 4px; cross-axis-alignment: center;
+                        for _[i] in 20 : Rectangle {
+                            horizontal-stretch: 1;
+                            height: 12px; border-radius: 3px;
+                            background: root.audio-on && ((i + 1) / 20.0 <= max(0.06, root.audio-level))
+                                ? (root.audio-all-muted ? #ee886f88 : (i >= 16 ? #f0b36a : #6bd0ba))
+                                : #ffffff12;
+                        }
                     }
                 }
+                Rectangle { height: 1px; background: #ffffff10; }
                 HorizontalLayout {
                     height: 28px; spacing: 6px; cross-axis-alignment: center;
                     IslandBtn {
                         label: root.audio-all-muted ? "Bunyikan semua" : "Bisukan semua";
                         glyph: @image-url("icons/mute.svg");
-                        danger: root.audio-all-muted;
+                        danger: root.audio-all-muted; round: true;
                         clicked => { root.audio-cmd("mute-all"); }
                     }
                     Rectangle { horizontal-stretch: 1; }
                     IslandBtn {
-                        label: "Buka mixer"; glyph: @image-url("icons/audio.svg");
+                        label: "Buka mixer"; glyph: @image-url("icons/audio.svg"); round: true;
                         clicked => { root.open-main(10); }
                     }
                 }
-                Rectangle { vertical-stretch: 1; }
             }
 
             // TAB 3: MEDIA (WINDOWS SMTC)
@@ -465,7 +633,13 @@ export component IslandWindow inherits Window {
                 vertical-stretch: 1;
                 if !root.media-has-session : VerticalLayout {
                     x: 0px; y: 0px; width: parent.width; height: parent.height;
-                    alignment: center; spacing: 4px;
+                    alignment: center; spacing: 6px;
+                    Rectangle {
+                        x: (parent.width - self.width) / 2;
+                        width: 40px; height: 40px; border-radius: 14px;
+                        background: #161d1b; border-width: 1px; border-color: #ffffff14;
+                        Image { width: 18px; height: 18px; source: @image-url("icons/music.svg"); colorize: #7f8984; }
+                    }
                     Text {
                         text: "Belum ada media yang diputar";
                         font-size: 12.5px; font-weight: 600; color: #edeae3; horizontal-alignment: center;
@@ -477,37 +651,144 @@ export component IslandWindow inherits Window {
                 }
                 if root.media-has-session : VerticalLayout {
                     x: 0px; y: 0px; width: parent.width; height: parent.height;
-                    spacing: 14px; alignment: center;
-                    HorizontalLayout {
-                        spacing: 12px; cross-axis-alignment: center; alignment: center;
+                    spacing: 10px; alignment: center;
+
+                    // Hero row: Obsidian album disc + source chip + title/artist
+                    Rectangle {
+                        height: 54px; width: parent.width; clip: true;
                         Rectangle {
-                            width: 44px; height: 44px; border-radius: 11px;
-                            background: root.media-playing ? #1d3530 : #1d2321;
-                            border-width: 1px; border-color: root.media-playing ? #61bba755 : #ffffff18;
-                            Image { width: 18px; height: 18px; source: @image-url("icons/audio.svg"); colorize: root.media-playing ? #61bba7 : #9fa69e; }
+                            x: 0px; y: 0px;
+                            width: 54px; height: 54px; border-radius: 15px;
+                            background: root.media-playing
+                                ? @linear-gradient(135deg, #21453d 0%, #111917 100%)
+                                : @linear-gradient(135deg, #1d2422 0%, #111615 100%);
+                            border-width: 1px;
+                            border-color: root.media-playing ? #6bd0ba66 : #ffffff18;
+
+                            // Subtle inner vinyl ring
+                            Rectangle {
+                                x: 7px; y: 7px; width: 40px; height: 40px; border-radius: 20px;
+                                background: transparent;
+                                border-width: 1px;
+                                border-color: root.media-playing ? #6bd0ba2a : #ffffff10;
+                            }
+                            if root.media-playing : EqBars {
+                                b0: root.eq-0; b1: root.eq-1; b2: root.eq-2; b3: root.eq-3;
+                                bar-color: #7ee0cb; max-h: 20px; bar-w: 3px; bar-gap: 3px;
+                            }
+                            if !root.media-playing : Image {
+                                width: 20px; height: 20px; source: @image-url("icons/music.svg");
+                                colorize: #9ea8a4;
+                            }
                         }
                         VerticalLayout {
-                            horizontal-stretch: 1; alignment: center; spacing: 2px;
+                            x: 66px; y: 0px;
+                            width: 298px; height: 54px;
+                            alignment: center; spacing: 2px;
+                            HorizontalLayout {
+                                height: 16px; spacing: 6px; cross-axis-alignment: center; alignment: start;
+                                Rectangle {
+                                    height: 16px; border-radius: 8px;
+                                    background: root.media-playing ? #1a332d : #1c2220;
+                                    border-width: 1px;
+                                    border-color: root.media-playing ? #61bba755 : #ffffff14;
+                                    width: src-row.preferred-width + 12px;
+                                    src-row := HorizontalLayout {
+                                        x: 6px; y: 0px; height: parent.height; spacing: 4px; cross-axis-alignment: center;
+                                        Rectangle {
+                                            width: 5px; height: 5px; border-radius: 2.5px;
+                                            background: root.media-playing ? #6bd0ba : #8e9691;
+                                        }
+                                        Text {
+                                            text: root.media-source == "" ? "Media" : root.media-source;
+                                            font-size: 9.5px; font-weight: 650;
+                                            color: root.media-playing ? #86e0cc : #b4bbb5;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                                Text {
+                                    text: root.media-playing ? "Memutar" : "Dijeda";
+                                    font-size: 9.5px; color: #8c948e; vertical-alignment: center;
+                                }
+                            }
                             Text {
-                                text: root.media-title; font-size: 14px; font-weight: 650;
+                                text: root.media-title;
+                                width: 298px;
+                                font-size: 13.5px; font-weight: 650;
                                 color: #fffaf2; overflow: elide;
                             }
                             Text {
-                                text: root.media-artist == "" ? root.media-source : (root.media-artist + "  ·  " + root.media-source);
-                                font-size: 11px; color: #9fa69e; overflow: elide;
+                                text: root.media-artist == "" ? "Sumber audio aktif" : root.media-artist;
+                                width: 298px;
+                                font-size: 11px; color: #9ea59e; overflow: elide;
                             }
                         }
                     }
-                    HorizontalLayout {
-                        height: 30px; spacing: 10px; alignment: center; cross-axis-alignment: center;
-                        IslandBtn { label: "‹"; text-size: 16px; height: 28px; width: 38px; clicked => { root.media-cmd("prev"); } }
-                        IslandBtn {
-                            label: root.media-playing ? "Jeda" : "Putar";
-                            glyph: root.media-playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
-                            accent: true; height: 30px;
-                            clicked => { root.media-cmd("toggle"); }
+
+                    // Timeline progress strip
+                    if root.media-has-timeline : HorizontalLayout {
+                        height: 16px; spacing: 8px; cross-axis-alignment: center;
+                        Text {
+                            text: root.media-elapsed;
+                            font-family: "Cascadia Mono"; font-size: 9.5px; color: #959d97;
+                            vertical-alignment: center;
                         }
-                        IslandBtn { label: "›"; text-size: 16px; height: 28px; width: 38px; clicked => { root.media-cmd("next"); } }
+                        Rectangle {
+                            horizontal-stretch: 1; height: 4px; border-radius: 2px;
+                            background: #ffffff1c;
+                            Rectangle {
+                                x: 0px; y: 0px; height: parent.height; border-radius: 2px;
+                                width: parent.width * max(0.02, min(1.0, root.media-progress));
+                                background: @linear-gradient(90deg, #61bba7 0%, #f0b36a 100%);
+                            }
+                            Rectangle {
+                                x: max(0px, min(parent.width - 8px, parent.width * max(0.0, min(1.0, root.media-progress)) - 4px));
+                                y: -2px;
+                                width: 8px; height: 8px; border-radius: 4px;
+                                background: #fffaf2;
+                            }
+                        }
+                        Text {
+                            text: root.media-duration;
+                            font-family: "Cascadia Mono"; font-size: 9.5px; color: #959d97;
+                            vertical-alignment: center;
+                        }
+                    }
+                    if !root.media-has-timeline : Rectangle {
+                        height: 16px;
+                        Rectangle {
+                            x: 0px; y: 7px; width: parent.width; height: 2px; border-radius: 1px;
+                            background: root.media-playing ? @linear-gradient(90deg, #61bba722 0%, #6bd0ba99 50%, #61bba722 100%) : #ffffff14;
+                        }
+                    }
+
+                    // Centered capsule transport dock
+                    HorizontalLayout {
+                        height: 38px; alignment: center; cross-axis-alignment: center;
+                        Rectangle {
+                            height: 38px; border-radius: 19px;
+                            background: #121716; border-width: 1px; border-color: #ffffff12;
+                            width: dock.preferred-width + 10px;
+                            dock := HorizontalLayout {
+                                x: 0px; y: 0px; width: parent.width; height: parent.height; spacing: 8px;
+                                cross-axis-alignment: center; alignment: center;
+                                IslandBtn {
+                                    glyph: @image-url("icons/prev.svg"); height: 30px; icon-size: 12px;
+                                    clicked => { root.media-cmd("prev"); }
+                                }
+                                IslandBtn {
+                                    label: root.media-playing ? "Jeda" : "Putar";
+                                    glyph: root.media-playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
+                                    accent: true; round: true; height: 32px; icon-size: 11px;
+                                    clicked => { root.media-cmd("toggle"); }
+                                }
+                                IslandBtn {
+                                    glyph: @image-url("icons/next.svg"); height: 30px; icon-size: 12px;
+                                    clicked => { root.media-cmd("next"); }
+                                }
+                            }
+                        }
                     }
                 }
             }

@@ -323,6 +323,7 @@ struct App {
     island_alert_alarm_id: Option<i32>,
     island_alert_kind: i32,
     island_input_focus: bool,
+    island_eq_step: u32,
     island_last_geom: (i32, i32, i32, bool, bool),
     audio_sources: Vec<String>,
     audio_devices: Vec<audio::DeviceInfo>,
@@ -474,6 +475,7 @@ impl App {
         isl.set_timer(ui.get_timer());
         isl.set_focus_running(focus_running);
         isl.set_focus_resting(self.focus.rest);
+        isl.set_focus_progress(self.focus.display(now).1);
         isl.set_focus_task(self.focus.task_title.as_str().into());
         isl.set_sessions(ui.get_sessions());
         isl.set_goal(self.prefs.focus_goal);
@@ -487,6 +489,27 @@ impl App {
         isl.set_media_title(media_snap.title.as_str().into());
         isl.set_media_artist(media_snap.artist.as_str().into());
         isl.set_media_source(media_snap.source.as_str().into());
+        isl.set_media_has_timeline(media_snap.has_timeline);
+        isl.set_media_progress(media_snap.progress);
+        isl.set_media_elapsed(media_snap.elapsed.as_str().into());
+        isl.set_media_duration(media_snap.duration.as_str().into());
+
+        let animate_eq = (self.prefs.island_show_media && media_snap.playing)
+            || (focus_running && self.prefs.ambient_mode > 0);
+        if animate_eq {
+            self.island_eq_step = self.island_eq_step.wrapping_add(1);
+            let t = self.island_eq_step as f32 * 0.85;
+            let bar = |phase: f32| 0.28 + 0.68 * (0.5 + 0.5 * (t + phase).sin());
+            isl.set_eq_0(bar(0.0));
+            isl.set_eq_1(bar(1.35));
+            isl.set_eq_2(bar(2.7));
+            isl.set_eq_3(bar(4.1));
+        } else {
+            isl.set_eq_0(0.24);
+            isl.set_eq_1(0.42);
+            isl.set_eq_2(0.32);
+            isl.set_eq_3(0.22);
+        }
 
         if self.prefs.audio.enabled {
             let snap = self.audio.snapshot(&self.prefs.audio, &self.audio_devices);
@@ -519,13 +542,13 @@ impl App {
             self.island_input_focus = false;
         }
         let (lw, lh, lr) = match mode {
-            2 => (404.0f32, 228.0f32, 18.0f32),
-            1 => (352.0, 48.0, 24.0),
-            _ if alert_active => (250.0, 28.0, 14.0),
-            _ if focus_running => (190.0, 28.0, 14.0),
-            _ if self.prefs.island_show_media && media_snap.playing => (236.0, 28.0, 14.0),
-            _ if self.prefs.audio.enabled => (182.0, 28.0, 14.0),
-            _ => (152.0, 28.0, 14.0),
+            2 => (396.0f32, 208.0f32, 22.0f32),
+            1 => (368.0, 54.0, 27.0),
+            _ if alert_active => (264.0, 28.0, 14.0),
+            _ if focus_running => (200.0, 28.0, 14.0),
+            _ if self.prefs.island_show_media && media_snap.playing => (254.0, 28.0, 14.0),
+            _ if self.prefs.audio.enabled => (188.0, 28.0, 14.0),
+            _ => (158.0, 28.0, 14.0),
         };
         let key = (
             lw as i32,
@@ -1999,6 +2022,7 @@ fn start() -> Result<()> {
         island_alert_alarm_id: None,
         island_alert_kind: 0,
         island_input_focus: false,
+        island_eq_step: 0,
         island_last_geom: (0, 0, -1, false, false),
         audio_sources: Vec::new(),
         audio_devices: Vec::new(),

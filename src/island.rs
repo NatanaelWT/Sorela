@@ -70,12 +70,15 @@ mod win {
             UI::{
                 HiDpi::GetDpiForWindow,
                 WindowsAndMessaging::{
-                    FindWindowW, GWL_EXSTYLE, GetClassNameW, GetCursorPos, GetForegroundWindow,
-                    GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, HWND_TOPMOST,
-                    MONITORINFOF_PRIMARY, SW_HIDE,
-                    SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-                    SetForegroundWindow, SetWindowLongW, SetWindowPos, ShowWindow, WS_EX_NOACTIVATE,
-                    WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+                    FindWindowW, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorPos,
+                    GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
+                    HWND_TOPMOST, MONITORINFOF_PRIMARY, SW_HIDE, SW_SHOWNOACTIVATE,
+                    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+                    SetForegroundWindow, SetWindowLongW, SetWindowPos, ShowWindow, WS_BORDER,
+                    WS_CAPTION, WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE,
+                    WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+                    WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
+                    WS_THICKFRAME,
                 },
             },
         },
@@ -186,15 +189,53 @@ mod win {
         }
     }
 
+    const STRIP_STYLE: u32 = WS_CAPTION
+        | WS_THICKFRAME
+        | WS_MINIMIZEBOX
+        | WS_MAXIMIZEBOX
+        | WS_SYSMENU
+        | WS_BORDER
+        | WS_DLGFRAME;
+    const STRIP_EXSTYLE: u32 =
+        WS_EX_APPWINDOW | WS_EX_WINDOWEDGE | WS_EX_DLGMODALFRAME | WS_EX_CLIENTEDGE;
+
+    pub(super) fn sanitize_island_styles(style: u32, ex_style: u32, allow_focus: bool) -> (u32, u32) {
+        // Strip caption/frame chrome so SetWindowRgn never triggers legacy white titlebars.
+        let clean_style = (style & !STRIP_STYLE) | WS_POPUP;
+        let mut clean_ex = (ex_style & !STRIP_EXSTYLE) | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
+        if allow_focus {
+            clean_ex &= !WS_EX_NOACTIVATE;
+        } else {
+            clean_ex |= WS_EX_NOACTIVATE;
+        }
+        (clean_style, clean_ex)
+    }
+
+    fn ensure_island_styles(hwnd: HWND, allow_focus: bool) -> bool {
+        unsafe {
+            let cur_style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+            let cur_ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            let (new_style, new_ex) = sanitize_island_styles(cur_style, cur_ex, allow_focus);
+            let mut changed = false;
+            if cur_style != new_style {
+                SetWindowLongW(hwnd, GWL_STYLE, new_style as i32);
+                changed = true;
+            }
+            if cur_ex != new_ex {
+                SetWindowLongW(hwnd, GWL_EXSTYLE, new_ex as i32);
+                changed = true;
+            }
+            changed
+        }
+    }
+
     pub fn focus_island_window() {
         let hwnd = island_hwnd();
         if hwnd.is_null() {
             return;
         }
         unsafe {
-            let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-            if ex & WS_EX_NOACTIVATE != 0 {
-                SetWindowLongW(hwnd, GWL_EXSTYLE, (ex & !WS_EX_NOACTIVATE) as i32);
+            if ensure_island_styles(hwnd, true) {
                 SetWindowPos(
                     hwnd,
                     HWND_TOPMOST,
@@ -227,17 +268,7 @@ mod win {
                 ShowWindow(hwnd, SW_HIDE);
                 return;
             }
-            let mut desired = (GetWindowLongW(hwnd, GWL_EXSTYLE) as u32) | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
-            if allow_focus {
-                desired &= !WS_EX_NOACTIVATE;
-            } else {
-                desired |= WS_EX_NOACTIVATE;
-            }
-            let current = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-            let style_changed = current != desired;
-            if style_changed {
-                SetWindowLongW(hwnd, GWL_EXSTYLE, desired as i32);
-            }
+            let style_changed = ensure_island_styles(hwnd, allow_focus);
             let Some((work, _)) = monitor_areas(monitor_index) else {
                 return;
             };
@@ -283,5 +314,28 @@ mod tests {
         assert!(is_rect_fullscreen(Area::new(-8, -8, 1936, 1096), mon));
         assert!(!is_rect_fullscreen(Area::new(0, 0, 1920, 1040), mon));
         assert!(!is_rect_fullscreen(Area::new(100, 100, 1280, 720), mon));
+    }
+
+    #[cfg(not(feature = "ui-test"))]
+    #[test]
+    fn strip_caption_styles_keeps_visible() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            WS_CAPTION, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+            WS_EX_WINDOWEDGE, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
+        };
+        let (st, ex) = win::sanitize_island_styles(
+            WS_VISIBLE | WS_CAPTION | WS_THICKFRAME | WS_SYSMENU,
+            WS_EX_APPWINDOW | WS_EX_WINDOWEDGE,
+            false,
+        );
+        assert_ne!(st & WS_VISIBLE, 0);
+        assert_ne!(st & WS_POPUP, 0);
+        assert_eq!(st & (WS_CAPTION | WS_THICKFRAME | WS_SYSMENU), 0);
+        assert_ne!(ex & WS_EX_TOOLWINDOW, 0);
+        assert_ne!(ex & WS_EX_TOPMOST, 0);
+        assert_ne!(ex & WS_EX_NOACTIVATE, 0);
+        assert_eq!(ex & (WS_EX_APPWINDOW | WS_EX_WINDOWEDGE), 0);
+        let (_, ex_focus) = win::sanitize_island_styles(st, ex, true);
+        assert_eq!(ex_focus & WS_EX_NOACTIVATE, 0);
     }
 }
