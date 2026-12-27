@@ -1157,6 +1157,9 @@ impl App {
             .map(|m| WsMonitorItem {
                 index: m.index,
                 label: m.label.as_str().into(),
+                res_label: format!("{}×{}", m.work.w.max(0), m.work.h.max(0)).into(),
+                portrait: m.work.h > m.work.w,
+                primary: m.primary,
                 slot_count: all_slots.iter().filter(|s| s.monitor_index == m.index).count() as i32,
                 active: m.index == active_mon,
             })
