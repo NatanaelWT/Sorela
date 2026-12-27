@@ -32,10 +32,10 @@ pub fn sync_island_window(
     _monitor_index: i32,
     _logical_w: f32,
     _logical_h: f32,
-    _radius_logical: f32,
     _top_offset: i32,
     _visible: bool,
     _allow_focus: bool,
+    _alert_active: bool,
 ) {
 }
 
@@ -63,9 +63,12 @@ mod win {
     use windows_sys::{
         Win32::{
             Foundation::{HWND, LPARAM, POINT, RECT},
-            Graphics::Gdi::{
-                CreateRoundRectRgn, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR,
-                MONITORINFO, SetWindowRgn,
+            Graphics::{
+                Dwm::{
+                    DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
+                    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+                },
+                Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO},
             },
             UI::{
                 HiDpi::GetDpiForWindow,
@@ -250,14 +253,41 @@ mod win {
         }
     }
 
+    fn apply_dwm_frame(hwnd: HWND, alert_active: bool) {
+        unsafe {
+            let dark: i32 = 1;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+                (&dark as *const i32).cast(),
+                size_of::<i32>() as u32,
+            );
+            let corner: i32 = DWMWCP_ROUND;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                (&corner as *const i32).cast(),
+                size_of::<i32>() as u32,
+            );
+            // COLORREF is 0x00BBGGRR: subtle obsidian rim (#262928) or soft amber (#7c582b) on alert.
+            let border: u32 = if alert_active { 0x002B_587C } else { 0x0028_2926 };
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR as u32,
+                (&border as *const u32).cast(),
+                size_of::<u32>() as u32,
+            );
+        }
+    }
+
     pub fn sync_island_window(
         monitor_index: i32,
         logical_w: f32,
         logical_h: f32,
-        radius_logical: f32,
         top_offset: i32,
         visible: bool,
         allow_focus: bool,
+        alert_active: bool,
     ) {
         let hwnd = island_hwnd();
         if hwnd.is_null() {
@@ -269,6 +299,7 @@ mod win {
                 return;
             }
             let style_changed = ensure_island_styles(hwnd, allow_focus);
+            apply_dwm_frame(hwnd, alert_active);
             let Some((work, _)) = monitor_areas(monitor_index) else {
                 return;
             };
@@ -280,11 +311,6 @@ mod win {
                 flags |= SWP_FRAMECHANGED;
             }
             SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, flags);
-            let diam = (radius_logical * 2.0 * scale).round().clamp(4.0, h as f32) as i32;
-            let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, diam, diam);
-            if !rgn.is_null() {
-                SetWindowRgn(hwnd, rgn, 1);
-            }
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         }
     }

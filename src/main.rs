@@ -324,7 +324,7 @@ struct App {
     island_alert_kind: i32,
     island_input_focus: bool,
     island_eq_step: u32,
-    island_last_geom: (i32, i32, i32, bool, bool),
+    island_last_geom: (i32, i32, i32, bool, bool, bool),
     audio_sources: Vec<String>,
     audio_devices: Vec<audio::DeviceInfo>,
     installed_apps: Vec<native::InstalledApp>,
@@ -541,14 +541,14 @@ impl App {
         if mode != 2 || isl.get_tab() != 1 {
             self.island_input_focus = false;
         }
-        let (lw, lh, lr) = match mode {
-            2 => (396.0f32, 208.0f32, 22.0f32),
-            1 => (368.0, 54.0, 27.0),
-            _ if alert_active => (264.0, 28.0, 14.0),
-            _ if focus_running => (200.0, 28.0, 14.0),
-            _ if self.prefs.island_show_media && media_snap.playing => (254.0, 28.0, 14.0),
-            _ if self.prefs.audio.enabled => (188.0, 28.0, 14.0),
-            _ => (158.0, 28.0, 14.0),
+        let (lw, lh) = match mode {
+            2 => (380.0f32, 190.0f32),
+            1 => (360.0, 52.0),
+            _ if alert_active => (258.0, 28.0),
+            _ if focus_running => (196.0, 28.0),
+            _ if self.prefs.island_show_media && media_snap.playing => (248.0, 28.0),
+            _ if self.prefs.audio.enabled => (182.0, 28.0),
+            _ => (152.0, 28.0),
         };
         let key = (
             lw as i32,
@@ -556,6 +556,7 @@ impl App {
             self.prefs.island_monitor,
             visible,
             self.island_input_focus,
+            alert_active,
         );
         if force_geom || self.island_last_geom != key {
             self.island_last_geom = key;
@@ -563,10 +564,10 @@ impl App {
                 self.prefs.island_monitor,
                 lw,
                 lh,
-                lr,
                 self.prefs.island_top_offset,
                 visible,
                 self.island_input_focus,
+                alert_active,
             );
         }
     }
@@ -2026,7 +2027,7 @@ fn start() -> Result<()> {
         island_alert_kind: 0,
         island_input_focus: false,
         island_eq_step: 0,
-        island_last_geom: (0, 0, -1, false, false),
+        island_last_geom: (0, 0, -1, false, false, false),
         audio_sources: Vec::new(),
         audio_devices: Vec::new(),
         installed_apps: Vec::new(),
