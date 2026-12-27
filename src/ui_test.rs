@@ -108,6 +108,9 @@ pub fn exercise(ui: &MainWindow, state: &Rc<RefCell<App>>) -> Timer {
                     .find(|r| r.title == "Ide untuk minggu depan")
                     .unwrap();
                 ui.invoke_action("edit".into(), note_row);
+                ui.invoke_note_insert("task".into());
+                assert_eq!(ui.get_note_check_total(), 2);
+                snapshot(&ui, "composer-edit");
                 ui.invoke_note_preview_toggle();
             }
             5 => {
@@ -116,6 +119,7 @@ pub fn exercise(ui: &MainWindow, state: &Rc<RefCell<App>>) -> Timer {
                 ui.invoke_create(4);
                 ui.set_draft_title("Evaluasi mingguan".into());
                 ui.set_draft_body("Cek progres proyek dan kirim ringkasan.".into());
+                ui.invoke_draft_edited();
                 ui.set_draft_repeat(2);
             }
             6 => {
@@ -233,10 +237,21 @@ pub fn exercise(ui: &MainWindow, state: &Rc<RefCell<App>>) -> Timer {
             }
             20 => {
                 snapshot(&ui, "home-dark");
+                ui.invoke_create(NOTE);
+                ui.set_draft_title("Persiapan rapat Senin".into());
+                ui.invoke_note_insert("task".into());
+                let b = ui.get_draft_body();
+                ui.set_draft_body(format!("{b}Tinjau progres mingguan").into());
+                ui.invoke_note_insert("task".into());
+                ui.set_draft_dirty(false);
+            }
+            21 => {
+                snapshot(&ui, "composer-dark");
+                ui.set_popup(0);
                 ui.invoke_navigate(8);
                 ui.set_popup(4);
             }
-            21 => {
+            22 => {
                 snapshot(&ui, "autostart-dark");
                 ui.invoke_autostart_answer(false);
                 ui.invoke_set_theme_mode(0);

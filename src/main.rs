@@ -65,65 +65,71 @@ fn line(s: &str) -> SharedString {
         .collect::<String>()
         .into()
 }
+fn strip_md_prefix(line: &str) -> &str {
+    let t = line.trim_start();
+    for p in ["- [x] ", "- [X] ", "- [ ] ", "### ", "## ", "# ", "- ", "* "] {
+        if let Some(rest) = t.strip_prefix(p) {
+            return rest;
+        }
+    }
+    t
+}
 fn count_words(s: &str) -> i32 {
-    s.split_whitespace().count() as i32
+    s.lines()
+        .map(strip_md_prefix)
+        .flat_map(str::split_whitespace)
+        .count() as i32
 }
 fn parse_note_lines(body: &str) -> Vec<NoteLine> {
     body.lines()
         .enumerate()
-        .map(|(i, raw)| {
+        .filter_map(|(i, raw)| {
             let trimmed = raw.trim_start();
-            if let Some(rest) = trimmed.strip_prefix("# ") {
-                NoteLine {
-                    index: i as i32,
-                    kind: 1,
-                    text: rest.into(),
-                    checked: false,
-                }
-            } else if let Some(rest) = trimmed
-                .strip_prefix("## ")
+            if let Some(rest) = trimmed
+                .strip_prefix("# ")
+                .or_else(|| trimmed.strip_prefix("## "))
                 .or_else(|| trimmed.strip_prefix("### "))
             {
-                NoteLine {
+                Some(NoteLine {
                     index: i as i32,
                     kind: 1,
                     text: rest.into(),
                     checked: false,
-                }
+                })
             } else if let Some(rest) = trimmed
                 .strip_prefix("- [x] ")
                 .or_else(|| trimmed.strip_prefix("- [X] "))
             {
-                NoteLine {
+                (!rest.trim().is_empty()).then(|| NoteLine {
                     index: i as i32,
                     kind: 3,
                     text: rest.into(),
                     checked: true,
-                }
+                })
             } else if let Some(rest) = trimmed.strip_prefix("- [ ] ") {
-                NoteLine {
+                (!rest.trim().is_empty()).then(|| NoteLine {
                     index: i as i32,
                     kind: 3,
                     text: rest.into(),
                     checked: false,
-                }
+                })
             } else if let Some(rest) = trimmed
                 .strip_prefix("- ")
                 .or_else(|| trimmed.strip_prefix("* "))
             {
-                NoteLine {
+                Some(NoteLine {
                     index: i as i32,
                     kind: 2,
                     text: rest.into(),
                     checked: false,
-                }
+                })
             } else {
-                NoteLine {
+                Some(NoteLine {
                     index: i as i32,
                     kind: 0,
                     text: raw.into(),
                     checked: false,
-                }
+                })
             }
         })
         .collect()
@@ -143,6 +149,36 @@ fn toggle_note_checkbox(body: &str, line_idx: usize) -> String {
         }
     }
     lines.join("\n")
+}
+fn note_checklist_counts(body: &str) -> (i32, i32) {
+    let (mut done, mut total) = (0i32, 0i32);
+    for raw in body.lines() {
+        let t = raw.trim_start();
+        if let Some(rest) = t.strip_prefix("- [x] ").or_else(|| t.strip_prefix("- [X] ")) {
+            if !rest.trim().is_empty() {
+                done += 1;
+                total += 1;
+            }
+        } else if let Some(rest) = t.strip_prefix("- [ ] ") {
+            if !rest.trim().is_empty() {
+                total += 1;
+            }
+        }
+    }
+    (done, total)
+}
+fn insert_note_snippet(body: &str, kind: &str) -> String {
+    let prefix = match kind {
+        "task" => "- [ ] ",
+        "bullet" => "- ",
+        "heading" => "# ",
+        _ => return body.to_string(),
+    };
+    if body.is_empty() || body.ends_with('\n') {
+        format!("{body}{prefix}")
+    } else {
+        format!("{body}\n{prefix}")
+    }
 }
 fn item(e: Entry, today_iso: &str) -> Item {
     let checkable = e.kind == TASK;
@@ -648,7 +684,10 @@ impl App {
     }
     fn sync_note_meta(&self, ui: &MainWindow) {
         let body = ui.get_draft_body();
+        let (done, total) = note_checklist_counts(&body);
         ui.set_note_word_count(count_words(&body));
+        ui.set_note_check_done(done);
+        ui.set_note_check_total(total);
         if ui.get_note_preview() {
             ui.set_note_lines(model(parse_note_lines(&body)));
         }
@@ -2082,6 +2121,20 @@ fn start() -> Result<()> {
     {
         let state = state.clone();
         let weak = ui.as_weak();
+        ui.on_note_insert(move |kind| {
+            if let (Some(ui), Ok(app)) = (weak.upgrade(), state.try_borrow()) {
+                let updated = insert_note_snippet(ui.get_draft_body().as_str(), kind.as_str());
+                ui.set_draft_body(updated.into());
+                ui.set_note_preview(false);
+                ui.set_draft_dirty(true);
+                ui.set_confirm_discard(false);
+                app.sync_note_meta(&ui);
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
         ui.on_note_toggle_check(move |idx| {
             if let (Some(ui), Ok(app)) = (weak.upgrade(), state.try_borrow()) {
                 let updated = toggle_note_checkbox(ui.get_draft_body().as_str(), idx.max(0) as usize);
@@ -2164,3 +2217,21 @@ fn main() {
 
 #[cfg(feature = "ui-test")]
 mod ui_test;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn note_snippet_and_checklist_counts() {
+        let b = insert_note_snippet("", "task");
+        assert_eq!(b, "- [ ] ");
+        let b = insert_note_snippet("Catatan awal", "task");
+        assert_eq!(b, "Catatan awal\n- [ ] ");
+        let b = insert_note_snippet(&format!("{b}Satu\n- [x] Dua"), "heading");
+        assert_eq!(b, "Catatan awal\n- [ ] Satu\n- [x] Dua\n# ");
+        assert_eq!(note_checklist_counts(&b), (1, 2));
+        assert_eq!(count_words("# Agenda\n- [ ] Satu dua\n- [x] Tiga\n- [ ] "), 4);
+        assert_eq!(insert_note_snippet("ok\n", "bullet"), "ok\n- ");
+    }
+}

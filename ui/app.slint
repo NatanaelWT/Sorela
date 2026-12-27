@@ -5,6 +5,38 @@ import { C, Item, DayBar, NoteLine, Chip, T, Mono, Panel, Btn, Nav, Field, Switc
 export struct AppPick { name: string, target: string, icon: image }
 export { Item, DayBar, NoteLine, AudioOutput, AudioPresetItem, AppSessionItem, PinnedItem, PresetItem }
 
+component MiniPill inherits Rectangle {
+    in property <string> label;
+    in property <image> glyph;
+    in property <bool> active;
+    in property <bool> has-icon: glyph.width > 0;
+    callback clicked();
+    height: 25px;
+    width: pill-row.preferred-width + 16px;
+    horizontal-stretch: 0;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.active ? C.teal : C.line;
+    background: root.active ? C.pale : (pill-t.has-hover ? C.hover : C.surface);
+    accessible-role: button;
+    accessible-label: label;
+    pill-row := HorizontalLayout {
+        x: 8px; y: 0px;
+        width: parent.width - 16px; height: parent.height;
+        spacing: 4px; cross-axis-alignment: center; alignment: center;
+        if root.has-icon : Image {
+            width: 12px; height: 12px; source: root.glyph;
+            colorize: root.active ? C.teal : C.muted;
+        }
+        T {
+            text: root.label; font-size: 11.5px;
+            font-weight: root.active ? 600 : 500;
+            color: root.active ? C.teal : C.ink;
+        }
+    }
+    pill-t := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
 component FocusCard inherits Rectangle {
     in property <string> timer;
     in property <string> task-label;
@@ -189,6 +221,8 @@ export component MainWindow inherits Window {
     in-out property <bool> confirm-discard;
     in-out property <bool> note-preview;
     in-out property <int> note-word-count;
+    in-out property <int> note-check-done;
+    in-out property <int> note-check-total;
     in-out property <[NoteLine]> note-lines;
     in-out property <string> quick;
     in-out property <string> warning;
@@ -264,6 +298,7 @@ export component MainWindow inherits Window {
     callback reminder-shift(int, int);
     callback task-due-preset(string);
     callback note-toggle-check(int);
+    callback note-insert(string);
     callback note-preview-toggle();
     callback note-attempt-close();
     callback toggle-draft-remind();
@@ -1045,16 +1080,36 @@ export component MainWindow inherits Window {
         background: #0d121177;
         TouchArea { }
         Panel {
-            width: root.agenda-edit && root.popup == 1 ? 610px : root.edit-kind == 5 && root.popup == 1 ? 560px : 500px;
-            height: root.popup == 2 ? 212px : root.agenda-edit ? (root.draft-remind ? 592px : 540px) : root.edit-kind == 2 ? 420px : 384px;
+            width: root.agenda-edit && root.popup == 1 ? 630px : root.edit-kind == 5 && root.popup == 1 ? 560px : 500px;
+            height: root.popup == 2 ? 212px : root.agenda-edit ? (root.draft-remind ? 626px : 578px) : root.edit-kind == 2 ? 420px : 384px;
             VerticalLayout {
                 padding: 20px; spacing: 10px;
                 HorizontalLayout {
-                    cross-axis-alignment: center; height: 32px; spacing: 6px;
-                    T { font-size: 18px; font-weight: 650; text: root.popup == 2 ? "Konfirmasi" : root.agenda-edit ? (root.edit-id == 0 ? "Tambah item" : "Ubah item") : (root.edit-id == 0 ? "Tambah " : "Ubah ") + root.singular[root.edit-kind]; }
-                    if root.popup == 1 && root.agenda-edit : Btn { height: 28px; quiet: true; label: root.note-preview ? "Sunting" : "Pratinjau"; clicked => { root.note-preview-toggle(); } }
-                    if root.popup == 1 && root.agenda-edit : Btn { height: 28px; quiet: true; label: "Salin"; glyph: @image-url("icons/copy.svg"); clicked => { root.command("copy-note"); } }
-                    if root.popup == 1 && root.agenda-edit : Btn { height: 28px; quiet: true; label: "Ekspor .md"; clicked => { root.command("export-note"); } }
+                    cross-axis-alignment: center; height: 34px; spacing: 8px;
+                    T {
+                        font-size: 18px; font-weight: 650; horizontal-stretch: 1;
+                        text: root.popup == 2 ? "Konfirmasi" : root.agenda-edit ? (root.edit-id == 0 ? "Catatan baru" : "Ubah catatan") : (root.edit-id == 0 ? "Tambah " : "Ubah ") + root.singular[root.edit-kind];
+                    }
+                    if root.popup == 1 && root.agenda-edit : SegTrack {
+                        SegBtn { label: "Tulis"; active: !root.note-preview; clicked => { if (root.note-preview) { root.note-preview-toggle(); } } }
+                        SegBtn { label: "Pratinjau"; active: root.note-preview; clicked => { if (!root.note-preview) { root.note-preview-toggle(); } } }
+                    }
+                    if root.popup == 1 && root.agenda-edit : Rectangle {
+                        width: 28px; height: 28px; border-radius: 7px;
+                        border-width: root.draft-star ? 1px : 0px;
+                        border-color: C.amber;
+                        background: root.draft-star ? C.amber-bg : (pin-t.has-hover ? C.hover : transparent);
+                        Image {
+                            width: 15px; height: 15px; source: @image-url("icons/star.svg");
+                            colorize: root.draft-star ? C.amber-fg : C.muted;
+                        }
+                        accessible-role: button;
+                        accessible-label: root.draft-star ? "Lepas sematan" : "Sematkan";
+                        pin-t := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.draft-star = !root.draft-star; root.draft-edited(); }
+                        }
+                    }
                     Btn { quiet: true; width: 28px; height: 28px; glyph: @image-url("icons/close.svg"); accessible-label: "Batal"; clicked => { root.note-attempt-close(); } }
                 }
                 Rectangle { height: 1px; background: C.line; }
@@ -1067,118 +1122,182 @@ export component MainWindow inherits Window {
                         Btn { height: 24px; label: "Buang"; danger: true; clicked => { root.confirm-discard = false; root.draft-dirty = false; root.popup = 0; } }
                     }
                 }
-                if root.popup == 1 : VerticalLayout {
+                if root.popup == 1 && root.agenda-edit : VerticalLayout {
+                    spacing: 10px; vertical-stretch: 1;
+                    // Calm editorial title input (bottom hairline only)
+                    Rectangle {
+                        height: 38px;
+                        if title-entry.text == "" : T {
+                            x: 2px; width: parent.width - 4px; height: parent.height - 2px;
+                            text: "Judul catatan…"; color: C.muted; font-size: 17.5px; font-weight: 600;
+                        }
+                        title-entry := TextInput {
+                            x: 2px; width: parent.width - 4px; height: parent.height - 2px;
+                            text <=> root.draft-title; color: C.ink; font-size: 17.5px; font-weight: 650;
+                            single-line: true; vertical-alignment: center;
+                            init => { self.focus(); }
+                            edited => { root.draft-edited(); }
+                            accepted => { if (!root.draft-remind) { root.command("save"); } }
+                        }
+                        Rectangle {
+                            x: 0px; y: parent.height - 1px; width: parent.width;
+                            height: title-entry.has-focus ? 1.5px : 1px;
+                            background: title-entry.has-focus ? C.teal : C.line;
+                        }
+                    }
+                    // Unified note canvas: quick-insert toolbar + body/checklist preview
+                    Rectangle {
+                        vertical-stretch: 1; border-radius: 10px;
+                        border-width: 1px; border-color: C.line;
+                        background: C.subtle; clip: true;
+                        VerticalLayout {
+                            x: 0px; y: 0px; width: parent.width; height: parent.height;
+                            spacing: 0px;
+                            Rectangle {
+                                height: 38px; background: C.soft;
+                                HorizontalLayout {
+                                    padding-left: 10px; padding-right: 12px; spacing: 6px; cross-axis-alignment: center;
+                                    MiniPill { label: "+ Tugas"; glyph: @image-url("icons/check.svg"); opacity: root.note-preview ? 0.65 : 1.0; clicked => { root.note-insert("task"); } }
+                                    MiniPill { label: "+ Poin"; opacity: root.note-preview ? 0.65 : 1.0; clicked => { root.note-insert("bullet"); } }
+                                    MiniPill { label: "Judul"; opacity: root.note-preview ? 0.65 : 1.0; clicked => { root.note-insert("heading"); } }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    if root.note-check-total > 0 : Mono {
+                                        text: root.note-check-done + "/" + root.note-check-total + " selesai";
+                                        font-size: 11px; font-weight: 600;
+                                        color: root.note-check-done == root.note-check-total ? C.teal : C.amber-fg;
+                                    }
+                                    if root.note-check-total > 0 : T { text: "·"; font-size: 11px; color: C.muted; }
+                                    Mono {
+                                        text: root.note-word-count + " kata" + (root.draft-dirty ? " · *" : "");
+                                        font-size: 11px; color: root.draft-dirty ? C.amber-fg : C.muted;
+                                    }
+                                }
+                            }
+                            Rectangle { height: 1px; background: C.line; }
+                            if !root.note-preview : VerticalLayout {
+                                vertical-stretch: 1; padding: 6px;
+                                TextEdit {
+                                    text <=> root.draft-body;
+                                    placeholder-text: "Tulis catatan atau rincian di sini.\nGunakan tombol + Tugas di atas untuk menambah checklist di dalam catatan.";
+                                    wrap: word-wrap; vertical-stretch: 1;
+                                    edited => { root.draft-edited(); }
+                                }
+                            }
+                            if root.note-preview && root.note-lines.length == 0 : Empty {
+                                vertical-stretch: 1;
+                                glyph: @image-url("icons/note.svg");
+                                title: "Belum ada isi catatan";
+                                detail: "Pilih Tulis atau klik + Tugas di atas untuk mulai mencatat.";
+                            }
+                            if root.note-preview && root.note-lines.length > 0 : ListView {
+                                vertical-stretch: 1;
+                                for nl in root.note-lines : Rectangle {
+                                    height: nl.kind == 1 ? 34px : nl.kind == 3 ? 28px : 23px;
+                                    HorizontalLayout {
+                                        x: 14px; y: 0px; width: parent.width - 28px; height: parent.height;
+                                        padding-top: nl.kind == 1 ? 4px : 2px;
+                                        padding-bottom: nl.kind == 1 ? 4px : 2px;
+                                        spacing: 9px; cross-axis-alignment: center;
+                                        if nl.kind == 3 : Rectangle {
+                                            width: 16px; height: 16px; border-radius: 4px;
+                                            border-color: nl.checked ? C.teal : (C.dark ? #4c5753 : #b8b0a1); border-width: 1.5px;
+                                            background: nl.checked ? C.teal-btn : transparent;
+                                            if nl.checked : Image { width: 10px; height: 10px; source: @image-url("icons/check.svg"); colorize: #fffefb; }
+                                            TouchArea { mouse-cursor: pointer; clicked => { root.note-toggle-check(nl.index); } }
+                                        }
+                                        T {
+                                            text: nl.kind == 2 ? "•  " + nl.text : nl.text;
+                                            font-size: nl.kind == 1 ? 15px : 13.5px;
+                                            font-weight: nl.kind == 1 ? 700 : 400;
+                                            color: nl.kind == 3 && nl.checked ? C.muted : C.ink;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    // Unified options card below the note (task status, reminder, label)
+                    Rectangle {
+                        border-radius: 10px; background: C.subtle;
+                        border-width: 1px; border-color: C.line;
+                        VerticalLayout {
+                            padding-left: 14px; padding-right: 14px; padding-top: 9px; padding-bottom: 9px;
+                            spacing: 7px;
+                            HorizontalLayout {
+                                height: 28px; cross-axis-alignment: center; spacing: 8px;
+                                T { text: "Centang sebagai tugas"; font-size: 12.5px; font-weight: 600; }
+                                T { text: "·  Tampil dengan kotak centang di daftar utama"; font-size: 11.5px; color: C.muted; horizontal-stretch: 1; }
+                                Toggle { on: root.draft-checkable; toggle => { root.draft-checkable = !root.draft-checkable; root.draft-edited(); } }
+                            }
+                            Rectangle { height: 1px; background: C.line; opacity: 0.7; }
+                            HorizontalLayout {
+                                height: 28px; cross-axis-alignment: center; spacing: 6px;
+                                T { text: "Pengingat"; width: 68px; font-size: 12.5px; font-weight: 600; }
+                                if !root.draft-remind : Field {
+                                    height: 26px; width: 108px; value <=> root.draft-due-text;
+                                    hint: "Tgl opsional"; edited => { root.draft-edited(); }
+                                }
+                                if !root.draft-remind : MiniPill { label: "Tanpa"; active: root.draft-due-text == ""; clicked => { root.task-due-preset("none"); } }
+                                if !root.draft-remind : MiniPill { label: "Hari ini"; clicked => { root.task-due-preset("today"); } }
+                                if !root.draft-remind : MiniPill { label: "Besok"; clicked => { root.task-due-preset("tomorrow"); } }
+                                if !root.draft-remind : MiniPill { label: "+3 hr"; clicked => { root.task-due-preset("+3"); } }
+                                if root.draft-remind : T { text: "Notifikasi terjadwal aktif"; font-size: 11.5px; color: C.teal; }
+                                Rectangle { horizontal-stretch: 1; }
+                                Toggle { on: root.draft-remind; toggle => { root.toggle-draft-remind(); } }
+                            }
+                            if root.draft-remind : VerticalLayout {
+                                spacing: 6px;
+                                HorizontalLayout {
+                                    cross-axis-alignment: center; spacing: 6px; height: 28px;
+                                    T { text: "Waktu"; width: 68px; font-size: 12px; font-weight: 600; color: C.muted; }
+                                    Field { height: 26px; width: 146px; value <=> root.draft-due-text; hint: "YYYY-MM-DD HH:MM"; edited => { root.draft-edited(); } }
+                                    for pr in [{l: "+5m", k: "5"}, {l: "+15m", k: "15"}, {l: "+1j", k: "60"}, {l: "Besok 09:00", k: "tomorrow9"}] : MiniPill {
+                                        label: pr.l; clicked => { root.reminder-preset(pr.k); }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                                HorizontalLayout {
+                                    cross-axis-alignment: center; height: 28px; spacing: 8px;
+                                    T { text: "Geser"; width: 68px; font-size: 12px; font-weight: 600; color: C.muted; }
+                                    Stepper { label: "Hari"; value-width: 36px; dec => { root.reminder-shift(-1, 0); } inc => { root.reminder-shift(1, 0); } }
+                                    Stepper { label: "Jam"; value-width: 36px; dec => { root.reminder-shift(0, -60); } inc => { root.reminder-shift(0, 60); } }
+                                    Stepper { label: "Menit"; value-width: 40px; dec => { root.reminder-shift(0, -5); } inc => { root.reminder-shift(0, 5); } }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                                HorizontalLayout {
+                                    cross-axis-alignment: center; height: 28px; spacing: 8px;
+                                    T { text: "Ulangi"; width: 68px; font-size: 12px; font-weight: 600; color: C.muted; }
+                                    SegTrack {
+                                        for rep[ri] in ["Sekali", "Harian", "Hari kerja", "Mingguan"] : SegBtn {
+                                            label: rep; active: root.draft-repeat == ri;
+                                            clicked => { root.draft-repeat = ri; root.draft-edited(); }
+                                        }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                            }
+                            Rectangle { height: 1px; background: C.line; opacity: 0.7; }
+                            HorizontalLayout {
+                                spacing: 6px; cross-axis-alignment: center; height: 28px;
+                                T { text: "Label"; width: 68px; font-size: 12.5px; font-weight: 600; }
+                                Field { height: 26px; width: 102px; value <=> root.draft-tag; hint: "Bebas…"; edited => { root.draft-edited(); } }
+                                for tg in ["Kerja", "Pribadi", "Ide", "Rapat", "Belajar"] : MiniPill {
+                                    label: tg; active: root.draft-tag == tg;
+                                    clicked => { root.draft-tag = root.draft-tag == tg ? "" : tg; root.draft-edited(); }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                        }
+                    }
+                }
+                if root.popup == 1 && !root.agenda-edit : VerticalLayout {
                     spacing: 8px; vertical-stretch: 1;
                     T { text: root.edit-kind == 5 ? "Nama pintasan" : "Judul"; height: 16px; font-weight: 600; font-size: 12px; color: C.muted; }
                     Field {
                         height: 36px; value <=> root.draft-title;
-                        hint: root.agenda-edit ? "Judul tugas, catatan, atau pengingat…" : "Masukkan judul…";
+                        hint: "Masukkan judul…";
                         init => { self.focus(); } edited => { root.draft-edited(); }
-                        accepted => { if (root.agenda-edit && !root.draft-remind) { root.command("save"); } }
-                    }
-                    // Unified flexible item attribute toggles (task / reminder / pinned)
-                    if root.agenda-edit : HorizontalLayout {
-                        cross-axis-alignment: center; height: 30px; spacing: 6px;
-                        Btn {
-                            height: 27px; glyph: @image-url("icons/check.svg"); label: "Bisa dicentang";
-                            active: root.draft-checkable;
-                            clicked => { root.draft-checkable = !root.draft-checkable; root.draft-edited(); }
-                        }
-                        Btn {
-                            height: 27px; glyph: @image-url("icons/bell.svg"); label: "Pengingat";
-                            active: root.draft-remind;
-                            clicked => { root.toggle-draft-remind(); }
-                        }
-                        Btn {
-                            height: 27px; glyph: @image-url("icons/star.svg"); label: root.draft-star ? "Disematkan" : "Sematkan";
-                            active: root.draft-star;
-                            clicked => { root.draft-star = !root.draft-star; root.draft-edited(); }
-                        }
-                        Rectangle { horizontal-stretch: 1; }
-                        Mono {
-                            text: root.note-word-count + " kata" + (root.draft-dirty ? " · *" : "");
-                            font-size: 11px; color: root.draft-dirty ? C.amber-fg : C.muted;
-                        }
-                    }
-                    if root.agenda-edit && !root.note-preview : TextEdit {
-                        text <=> root.draft-body;
-                        placeholder-text: "Isi catatan atau rincian (opsional). Mendukung # Judul, - daftar, dan - [ ] checklist.";
-                        wrap: word-wrap; vertical-stretch: 1;
-                        edited => { root.draft-edited(); }
-                    }
-                    if root.agenda-edit && root.note-preview : Rectangle {
-                        vertical-stretch: 1; border-radius: 8px; border-width: 1px; border-color: C.line; background: C.subtle;
-                        ListView {
-                            x: 14px; y: 12px; width: parent.width - 28px; height: parent.height - 24px;
-                            for nl in root.note-lines : Rectangle {
-                                height: nl.kind == 1 ? 34px : nl.kind == 3 ? 28px : 23px;
-                                HorizontalLayout {
-                                    x: 0px; y: 0px; width: parent.width; height: parent.height;
-                                    padding-top: nl.kind == 1 ? 4px : 2px;
-                                    padding-bottom: nl.kind == 1 ? 4px : 2px;
-                                    spacing: 9px; cross-axis-alignment: center;
-                                    if nl.kind == 3 : Rectangle {
-                                        width: 16px; height: 16px; border-radius: 4px;
-                                        border-color: nl.checked ? C.teal : (C.dark ? #4c5753 : #b8b0a1); border-width: 1.5px;
-                                        background: nl.checked ? C.teal-btn : transparent;
-                                        if nl.checked : Image { width: 10px; height: 10px; source: @image-url("icons/check.svg"); colorize: #fffefb; }
-                                        TouchArea { mouse-cursor: pointer; clicked => { root.note-toggle-check(nl.index); } }
-                                    }
-                                    T {
-                                        text: nl.kind == 2 ? "•  " + nl.text : nl.text;
-                                        font-size: nl.kind == 1 ? 15px : 13.5px;
-                                        font-weight: nl.kind == 1 ? 700 : 400;
-                                        color: nl.kind == 3 && nl.checked ? C.muted : C.ink;
-                                        wrap: word-wrap;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    // Optional reminder schedule strip inside unified Agenda editor
-                    if root.agenda-edit && root.draft-remind : Rectangle {
-                        height: 112px; border-radius: 9px; background: C.subtle; border-width: 1px; border-color: C.line;
-                        VerticalLayout {
-                            padding: 10px; spacing: 7px;
-                            HorizontalLayout {
-                                cross-axis-alignment: center; spacing: 6px; height: 28px;
-                                T { text: "Waktu"; width: 42px; font-size: 12px; font-weight: 600; color: C.muted; }
-                                Field { height: 28px; width: 146px; value <=> root.draft-due-text; hint: "YYYY-MM-DD HH:MM"; edited => { root.draft-edited(); } }
-                                for pr in [{l: "+5m", k: "5"}, {l: "+15m", k: "15"}, {l: "+1j", k: "60"}, {l: "Besok 09:00", k: "tomorrow9"}] : Btn {
-                                    height: 25px; quiet: true; label: pr.l; clicked => { root.reminder-preset(pr.k); }
-                                }
-                                Rectangle { horizontal-stretch: 1; }
-                            }
-                            HorizontalLayout {
-                                cross-axis-alignment: center; height: 28px; spacing: 8px;
-                                Stepper { label: "Hari"; value-width: 36px; dec => { root.reminder-shift(-1, 0); } inc => { root.reminder-shift(1, 0); } }
-                                Stepper { label: "Jam"; value-width: 36px; dec => { root.reminder-shift(0, -60); } inc => { root.reminder-shift(0, 60); } }
-                                Stepper { label: "Menit"; value-width: 40px; dec => { root.reminder-shift(0, -5); } inc => { root.reminder-shift(0, 5); } }
-                                Rectangle { horizontal-stretch: 1; }
-                            }
-                            HorizontalLayout {
-                                cross-axis-alignment: center; height: 28px; spacing: 8px;
-                                T { text: "Ulangi"; width: 42px; font-size: 12px; font-weight: 600; color: C.muted; }
-                                SegTrack {
-                                    for rep[ri] in ["Sekali", "Harian", "Hari kerja", "Mingguan"] : SegBtn {
-                                        label: rep; active: root.draft-repeat == ri;
-                                        clicked => { root.draft-repeat = ri; root.draft-edited(); }
-                                    }
-                                }
-                                Rectangle { horizontal-stretch: 1; }
-                            }
-                        }
-                    }
-                    // Optional date-only due row when reminder alarm is off
-                    if root.agenda-edit && !root.draft-remind : HorizontalLayout {
-                        spacing: 6px; cross-axis-alignment: center; height: 30px;
-                        T { text: "Tenggat"; width: 52px; font-size: 12px; font-weight: 600; color: C.muted; }
-                        Field { height: 28px; width: 120px; value <=> root.draft-due-text; hint: "YYYY-MM-DD"; edited => { root.draft-edited(); } }
-                        Btn { height: 26px; label: "Tanpa"; quiet: root.draft-due-text != ""; active: root.draft-due-text == ""; clicked => { root.task-due-preset("none"); } }
-                        Btn { height: 26px; label: "Hari ini"; quiet: true; clicked => { root.task-due-preset("today"); } }
-                        Btn { height: 26px; label: "Besok"; quiet: true; clicked => { root.task-due-preset("tomorrow"); } }
-                        Btn { height: 26px; label: "+3 hr"; quiet: true; clicked => { root.task-due-preset("+3"); } }
-                        Rectangle { horizontal-stretch: 1; }
                     }
                     if root.edit-kind == 2 : T { text: "Isi snippet (tersimpan permanen)"; height: 17px; font-weight: 600; font-size: 12px; color: C.muted; }
                     if root.edit-kind == 2 : TextEdit {
@@ -1201,9 +1320,9 @@ export component MainWindow inherits Window {
                         spacing: 6px; cross-axis-alignment: center; height: 30px;
                         T { text: root.edit-kind == 5 ? "Grup" : "Label"; width: 40px; font-size: 12px; font-weight: 600; color: C.muted; }
                         Field { height: 28px; width: 112px; value <=> root.draft-tag; hint: root.edit-kind == 5 ? "Mis. Kerja…" : "Bebas…"; edited => { root.draft-edited(); } }
-                        for tg in (root.agenda-edit ? ["Kerja", "Pribadi", "Ide", "Rapat", "Belajar"] : root.edit-kind == 2 ? ["Email", "Kerja", "Perintah", "Pribadi"] : ["Kerja", "Rapat", "Santai"]) : Btn {
-                            height: 26px; label: tg; active: root.draft-tag == tg; quiet: root.draft-tag != tg;
-                            clicked => { root.draft-tag = tg; root.draft-edited(); }
+                        for tg in (root.edit-kind == 2 ? ["Email", "Kerja", "Perintah", "Pribadi"] : ["Kerja", "Rapat", "Santai"]) : MiniPill {
+                            label: tg; active: root.draft-tag == tg;
+                            clicked => { root.draft-tag = root.draft-tag == tg ? "" : tg; root.draft-edited(); }
                         }
                         Rectangle { horizontal-stretch: 1; }
                     }
@@ -1220,7 +1339,10 @@ export component MainWindow inherits Window {
                 }
                 if root.popup == 2 : T { text: root.warning; wrap: word-wrap; font-size: 14px; vertical-stretch: 1; }
                 HorizontalLayout {
-                    cross-axis-alignment: center; alignment: end; height: 36px; spacing: 8px;
+                    cross-axis-alignment: center; height: 36px; spacing: 8px;
+                    if root.popup == 1 && root.agenda-edit : Btn { height: 30px; quiet: true; label: "Salin"; glyph: @image-url("icons/copy.svg"); clicked => { root.command("copy-note"); } }
+                    if root.popup == 1 && root.agenda-edit : Btn { height: 30px; quiet: true; label: "Ekspor .md"; clicked => { root.command("export-note"); } }
+                    Rectangle { horizontal-stretch: 1; }
                     Btn { height: 34px; label: "Batal"; clicked => { root.note-attempt-close(); } }
                     Btn {
                         height: 34px; primary: root.popup == 1; danger: root.popup == 2;
