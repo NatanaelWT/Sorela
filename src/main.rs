@@ -325,7 +325,12 @@ struct App {
     island_alert_alarm_id: Option<i32>,
     island_alert_kind: i32,
     island_eq_step: u32,
+    island_pulse_step: u32,
     island_topmost_step: u32,
+    island_anim_from: (f32, f32),
+    island_anim_cur: (f32, f32),
+    island_anim_target: (f32, f32),
+    island_anim_start: Option<Instant>,
     island_last_geom: (i32, i32, i32, bool, bool),
     audio_sources: Vec<String>,
     audio_devices: Vec<audio::DeviceInfo>,
@@ -502,6 +507,9 @@ impl App {
         isl.set_media_elapsed(media_snap.elapsed.as_str().into());
         isl.set_media_duration(media_snap.duration.as_str().into());
 
+        self.island_pulse_step = self.island_pulse_step.wrapping_add(1);
+        isl.set_pulse_on((self.island_pulse_step / 4).is_multiple_of(2));
+
         let animate_eq = (self.prefs.island_show_media && media_snap.playing)
             || (focus_running && self.prefs.ambient_mode > 0);
         if animate_eq {
@@ -544,27 +552,59 @@ impl App {
 
         let mode = isl.get_mode();
         let (lw, lh) = match mode {
-            2 => (396.0f32, 236.0f32),
-            1 => (364.0, 52.0),
-            _ if alert_active => (264.0, 26.0),
-            _ if focus_running => (216.0, 26.0),
-            _ if self.prefs.island_show_media && media_snap.playing => (256.0, 26.0),
-            _ => (374.0, 26.0),
+            2 => (396.0f32, 242.0f32),
+            1 => (396.0, 54.0),
+            _ if alert_active => (276.0, 28.0),
+            _ if focus_running => (238.0, 28.0),
+            _ if self.prefs.island_show_media && media_snap.playing => (274.0, 28.0),
+            _ => (396.0, 28.0),
         };
         let key = (lw as i32, lh as i32, island_mon, visible, alert_active);
         if force_geom || self.island_last_geom != key {
-            if island::sync_island_window(island_mon, lw, lh, 0, visible, false, alert_active) {
+            let prev_visible = self.island_last_geom.3;
+            let same_vis = visible && prev_visible;
+            let target = (lw, lh);
+            if same_vis && !cfg!(feature = "ui-test") && (self.island_anim_cur.0 - lw).abs() + (self.island_anim_cur.1 - lh).abs() > 1.5 {
+                self.island_anim_from = self.island_anim_cur;
+                self.island_anim_target = target;
+                self.island_anim_start = Some(now);
+                self.island_last_geom = key;
+                self.island_topmost_step = 0;
+            } else if island::sync_island_window(island_mon, lw, lh, 0, visible, false, alert_active) {
+                self.island_anim_from = target;
+                self.island_anim_cur = target;
+                self.island_anim_target = target;
+                self.island_anim_start = None;
                 self.island_last_geom = key;
                 self.island_topmost_step = 0;
                 isl.window().request_redraw();
             }
-        } else if visible {
+        } else if visible && self.island_anim_start.is_none() {
             self.island_topmost_step = self.island_topmost_step.wrapping_add(1);
             if (self.island_topmost_step <= 8 || self.island_topmost_step.is_multiple_of(4))
                 && island::verify_island_window(island_mon, lw, lh, 0, false, alert_active)
             {
                 isl.window().request_redraw();
             }
+        }
+    }
+    fn step_island_anim(&mut self) {
+        let Some(started) = self.island_anim_start else {
+            return;
+        };
+        let Some(isl) = self.island_ui.upgrade() else {
+            self.island_anim_start = None;
+            return;
+        };
+        let t = (started.elapsed().as_secs_f32() / 0.22).clamp(0.0, 1.0);
+        let (cw, ch) = island::lerp_size(self.island_anim_from, self.island_anim_target, t);
+        self.island_anim_cur = (cw, ch);
+        let alert_active = isl.get_alert_active();
+        let _ = island::sync_island_window(0, cw, ch, 0, true, false, alert_active);
+        isl.window().request_redraw();
+        if t >= 1.0 {
+            self.island_anim_start = None;
+            self.island_anim_cur = self.island_anim_target;
         }
     }
     fn sync_island_lists(&self) {
@@ -2015,7 +2055,12 @@ fn start() -> Result<()> {
         island_alert_alarm_id: None,
         island_alert_kind: 0,
         island_eq_step: 0,
+        island_pulse_step: 0,
         island_topmost_step: 0,
+        island_anim_from: (396.0, 28.0),
+        island_anim_cur: (396.0, 28.0),
+        island_anim_target: (396.0, 28.0),
+        island_anim_start: None,
         island_last_geom: (0, 0, -1, false, false),
         audio_sources: Vec::new(),
         audio_devices: Vec::new(),
@@ -3178,6 +3223,15 @@ fn start() -> Result<()> {
     timer.start(TimerMode::Repeated, Duration::from_millis(250), move || {
         with_app(&tick_state, &weak, App::tick)
     });
+    let morph_timer = Timer::default();
+    let morph_state = state.clone();
+    morph_timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
+        if let Ok(mut app) = morph_state.try_borrow_mut()
+            && app.island_anim_start.is_some()
+        {
+            app.step_island_anim();
+        }
+    });
     if std::env::args_os().any(|arg| arg == "--jendela") {
         ui.set_ws_tab(2);
         ui.invoke_navigate(5);
@@ -3187,7 +3241,7 @@ fn start() -> Result<()> {
     ui.show()?;
     state.borrow().sync_suasana(&ui);
     if state.borrow().prefs.island_enabled || cfg!(feature = "ui-test") {
-        if let Some((ix, iy)) = island::initial_island_pos(0, 374.0, 26.0, 0) {
+        if let Some((ix, iy)) = island::initial_island_pos(0, 396.0, 28.0, 0) {
             island_ui
                 .window()
                 .set_position(slint::WindowPosition::Physical(slint::PhysicalPosition::new(

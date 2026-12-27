@@ -1,6 +1,16 @@
 // Win32 floating top-center capsule overlay helper for Sorela Island.
 use crate::layout::Area;
 
+pub fn ease_out_cubic(t: f32) -> f32 {
+    let x = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - x).powi(3)
+}
+
+pub fn lerp_size(from: (f32, f32), to: (f32, f32), t: f32) -> (f32, f32) {
+    let e = ease_out_cubic(t);
+    (from.0 + (to.0 - from.0) * e, from.1 + (to.1 - from.1) * e)
+}
+
 pub fn compute_island_rect(
     work: Area,
     logical_w: f32,
@@ -520,6 +530,16 @@ mod tests {
         assert!(is_true_fullscreen(Area::new(0, 0, 1920, 1080), mon, true, false, false));
         // Fullscreen on another monitor must NOT hide Monitor 1 notch.
         assert!(!is_true_fullscreen(Area::new(0, 0, 1920, 1080), mon, false, false, false));
+    }
+
+    #[test]
+    fn morph_easing_endpoints_and_monotonic() {
+        assert_eq!(ease_out_cubic(0.0), 0.0);
+        assert_eq!(ease_out_cubic(1.0), 1.0);
+        let mid = ease_out_cubic(0.5);
+        assert!(mid > 0.8 && mid < 0.95);
+        assert_eq!(lerp_size((396.0, 28.0), (396.0, 242.0), 0.0), (396.0, 28.0));
+        assert_eq!(lerp_size((396.0, 28.0), (396.0, 242.0), 1.0), (396.0, 242.0));
     }
 
     #[cfg(not(feature = "ui-test"))]
