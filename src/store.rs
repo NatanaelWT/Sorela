@@ -133,6 +133,36 @@ pub const NOTE: i32 = 3;
 pub const ALARM: i32 = 4;
 pub const LINK: i32 = 5;
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Workspace {
+    pub id: i32,
+    pub name: String,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkspaceMonitor {
+    pub layout: i32,
+    pub gap: i32,
+    pub split: i32,
+}
+impl Default for WorkspaceMonitor {
+    fn default() -> Self {
+        Self {
+            layout: 4,
+            gap: 8,
+            split: 60,
+        }
+    }
+}
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkspaceSlot {
+    pub workspace_id: i32,
+    pub monitor_index: i32,
+    pub zone_index: i32,
+    pub title: String,
+    pub target: String,
+    pub chrome_profile: String,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Entry {
     pub id: i32,
@@ -168,7 +198,30 @@ impl Store {
                 remind INTEGER NOT NULL DEFAULT 0,launch_monitor INTEGER NOT NULL DEFAULT 0,
                 launch_zone INTEGER NOT NULL DEFAULT 0,launch_profile TEXT NOT NULL DEFAULT '');
             CREATE INDEX IF NOT EXISTS alarm_index ON entries(kind,done,due);
-            CREATE TABLE IF NOT EXISTS focus(day TEXT PRIMARY KEY, minutes INTEGER NOT NULL, sessions INTEGER NOT NULL);",
+            CREATE TABLE IF NOT EXISTS focus(day TEXT PRIMARY KEY, minutes INTEGER NOT NULL, sessions INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS workspaces(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                changed INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS workspace_monitors(
+                workspace_id INTEGER NOT NULL,
+                monitor_index INTEGER NOT NULL,
+                layout INTEGER NOT NULL DEFAULT 4,
+                gap INTEGER NOT NULL DEFAULT 8,
+                split INTEGER NOT NULL DEFAULT 60,
+                PRIMARY KEY(workspace_id, monitor_index)
+            );
+            CREATE TABLE IF NOT EXISTS workspace_slots(
+                workspace_id INTEGER NOT NULL,
+                monitor_index INTEGER NOT NULL,
+                zone_index INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                target TEXT NOT NULL,
+                chrome_profile TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY(workspace_id, monitor_index, zone_index)
+            );",
         )?;
         // Non-destructive column migration for pre-v0.4 and pre-unified-agenda databases.
         let mut cols = Vec::new();
@@ -224,7 +277,260 @@ impl Store {
         if had_usage || deleted_snippets > 0 {
             let _ = db.execute_batch("VACUUM;");
         }
-        Ok(Self(db))
+        let store = Self(db);
+        store.migrate_links_to_workspaces()?;
+        Ok(store)
+    }
+    fn migrate_links_to_workspaces(&self) -> Result<()> {
+        let count: i32 = self
+            .0
+            .query_row("SELECT COUNT(*) FROM workspaces", [], |r| r.get(0))?;
+        if count > 0 {
+            return Ok(());
+        }
+        let links = self.entries(LINK)?;
+        if links.is_empty() {
+            let _ = self.create_workspace("Kerja")?;
+            return Ok(());
+        }
+        let mut grouped: std::collections::BTreeMap<String, Vec<Entry>> =
+            std::collections::BTreeMap::new();
+        for e in links {
+            let g = if e.tag.trim().is_empty() {
+                "Utama".to_string()
+            } else {
+                e.tag.trim().to_string()
+            };
+            grouped.entry(g).or_default().push(e);
+        }
+        for (name, items) in grouped {
+            let ws_id = self.create_workspace(&name)?;
+            let mut per_mon: std::collections::BTreeMap<i32, Vec<Entry>> =
+                std::collections::BTreeMap::new();
+            for it in items {
+                let mon = if it.launch_monitor > 0 {
+                    it.launch_monitor
+                } else {
+                    1
+                };
+                per_mon.entry(mon).or_default().push(it);
+            }
+            for (mon, list) in per_mon {
+                let layout = match list.len() {
+                    1 => 6,
+                    2 => 0,
+                    3 => 3,
+                    _ => 4,
+                };
+                self.save_workspace_monitor(ws_id, mon, layout, 8, 60)?;
+                for (idx, it) in list.into_iter().take(4).enumerate() {
+                    let _ = self.set_workspace_slot(
+                        ws_id,
+                        mon,
+                        idx as i32,
+                        &it.title,
+                        &it.body,
+                        &it.launch_profile,
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+    pub fn workspaces(&self) -> Result<Vec<Workspace>> {
+        let mut stmt = self
+            .0
+            .prepare("SELECT id,name FROM workspaces ORDER BY sort_order,id")?;
+        let rows = stmt.query_map([], |r| {
+            Ok(Workspace {
+                id: r.get(0)?,
+                name: r.get(1)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+    pub fn create_workspace(&self, name: &str) -> Result<i32> {
+        let clean: String = name.trim().chars().take(36).collect();
+        if clean.is_empty() {
+            return Err("Nama ruang kerja belum diisi.".into());
+        }
+        let max_order: i32 = self
+            .0
+            .query_row("SELECT COALESCE(MAX(sort_order),0) FROM workspaces", [], |r| {
+                r.get(0)
+            })?;
+        let now = Local::now().timestamp_millis();
+        self.0.execute(
+            "INSERT INTO workspaces(name,sort_order,changed) VALUES(?,?,?)",
+            params![clean, max_order + 1, now],
+        )?;
+        Ok(self.0.last_insert_rowid() as i32)
+    }
+    pub fn rename_workspace(&self, id: i32, name: &str) -> Result<()> {
+        let clean: String = name.trim().chars().take(36).collect();
+        if clean.is_empty() {
+            return Err("Nama ruang kerja belum diisi.".into());
+        }
+        let now = Local::now().timestamp_millis();
+        self.0.execute(
+            "UPDATE workspaces SET name=?,changed=? WHERE id=?",
+            params![clean, now, id],
+        )?;
+        Ok(())
+    }
+    pub fn duplicate_workspace(&self, id: i32) -> Result<i32> {
+        let orig_name: String = self
+            .0
+            .query_row("SELECT name FROM workspaces WHERE id=?", [id], |r| r.get(0))?;
+        let new_id = self.create_workspace(&format!("{orig_name} (salinan)"))?;
+        self.0.execute(
+            "INSERT INTO workspace_monitors(workspace_id,monitor_index,layout,gap,split)
+             SELECT ?,monitor_index,layout,gap,split FROM workspace_monitors WHERE workspace_id=?",
+            params![new_id, id],
+        )?;
+        self.0.execute(
+            "INSERT INTO workspace_slots(workspace_id,monitor_index,zone_index,title,target,chrome_profile)
+             SELECT ?,monitor_index,zone_index,title,target,chrome_profile FROM workspace_slots WHERE workspace_id=?",
+            params![new_id, id],
+        )?;
+        Ok(new_id)
+    }
+    pub fn delete_workspace(&self, id: i32) -> Result<()> {
+        self.0
+            .execute("DELETE FROM workspace_slots WHERE workspace_id=?", [id])?;
+        self.0
+            .execute("DELETE FROM workspace_monitors WHERE workspace_id=?", [id])?;
+        self.0.execute("DELETE FROM workspaces WHERE id=?", [id])?;
+        Ok(())
+    }
+    pub fn workspace_monitor(&self, ws_id: i32, mon_idx: i32) -> Result<WorkspaceMonitor> {
+        let mut stmt = self.0.prepare(
+            "SELECT layout,gap,split FROM workspace_monitors WHERE workspace_id=? AND monitor_index=?",
+        )?;
+        let res = stmt
+            .query_row(params![ws_id, mon_idx], |r| {
+                Ok(WorkspaceMonitor {
+                    layout: r.get::<_, i32>(0)?.clamp(0, 6),
+                    gap: r.get::<_, i32>(1)?.clamp(0, 32),
+                    split: r.get::<_, i32>(2)?.clamp(30, 70),
+                })
+            })
+            .ok();
+        Ok(res.unwrap_or_default())
+    }
+    pub fn save_workspace_monitor(
+        &self,
+        ws_id: i32,
+        mon_idx: i32,
+        layout: i32,
+        gap: i32,
+        split: i32,
+    ) -> Result<()> {
+        let mon_idx = mon_idx.max(1);
+        let layout = layout.clamp(0, 6);
+        let gap = gap.clamp(0, 32);
+        let split = split.clamp(30, 70);
+        self.0.execute(
+            "INSERT INTO workspace_monitors(workspace_id,monitor_index,layout,gap,split) VALUES(?,?,?,?,?)
+             ON CONFLICT(workspace_id,monitor_index) DO UPDATE SET layout=excluded.layout,gap=excluded.gap,split=excluded.split",
+            params![ws_id, mon_idx, layout, gap, split],
+        )?;
+        Ok(())
+    }
+    pub fn workspace_slots(&self, ws_id: i32) -> Result<Vec<WorkspaceSlot>> {
+        let mut stmt = self.0.prepare(
+            "SELECT workspace_id,monitor_index,zone_index,title,target,chrome_profile
+             FROM workspace_slots WHERE workspace_id=? ORDER BY monitor_index,zone_index",
+        )?;
+        let rows = stmt.query_map([ws_id], |r| {
+            Ok(WorkspaceSlot {
+                workspace_id: r.get(0)?,
+                monitor_index: r.get(1)?,
+                zone_index: r.get(2)?,
+                title: r.get(3)?,
+                target: r.get(4)?,
+                chrome_profile: r.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+    pub fn workspace_slot_count(&self, ws_id: i32) -> Result<i32> {
+        Ok(self.0.query_row(
+            "SELECT COUNT(*) FROM workspace_slots WHERE workspace_id=?",
+            [ws_id],
+            |r| r.get(0),
+        )?)
+    }
+    pub fn set_workspace_slot(
+        &self,
+        ws_id: i32,
+        mon_idx: i32,
+        zone_idx: i32,
+        title: &str,
+        target: &str,
+        chrome_profile: &str,
+    ) -> Result<()> {
+        let target = target.trim();
+        validate_link(target)?;
+        let profile = chrome_profile.trim();
+        if !valid_chrome_profile(profile) {
+            return Err("Nama profil Chrome tidak valid.".into());
+        }
+        let title = if title.trim().is_empty() {
+            target
+                .rsplit(['\\', '/'])
+                .next()
+                .unwrap_or(target)
+                .trim_end_matches(".exe")
+                .trim_end_matches(".lnk")
+                .to_string()
+        } else {
+            title.trim().chars().take(48).collect()
+        };
+        self.0.execute(
+            "INSERT INTO workspace_slots(workspace_id,monitor_index,zone_index,title,target,chrome_profile)
+             VALUES(?,?,?,?,?,?)
+             ON CONFLICT(workspace_id,monitor_index,zone_index) DO UPDATE SET
+               title=excluded.title,target=excluded.target,chrome_profile=excluded.chrome_profile",
+            params![ws_id, mon_idx.max(1), zone_idx.max(0), title, target, profile],
+        )?;
+        Ok(())
+    }
+    pub fn clear_workspace_slot(&self, ws_id: i32, mon_idx: i32, zone_idx: i32) -> Result<()> {
+        self.0.execute(
+            "DELETE FROM workspace_slots WHERE workspace_id=? AND monitor_index=? AND zone_index=?",
+            params![ws_id, mon_idx, zone_idx],
+        )?;
+        Ok(())
+    }
+    pub fn swap_workspace_slots(
+        &self,
+        ws_id: i32,
+        mon_idx: i32,
+        zone_a: i32,
+        zone_b: i32,
+    ) -> Result<()> {
+        if zone_a == zone_b {
+            return Ok(());
+        }
+        let slots = self.workspace_slots(ws_id)?;
+        let a = slots
+            .iter()
+            .find(|s| s.monitor_index == mon_idx && s.zone_index == zone_a)
+            .cloned();
+        let b = slots
+            .iter()
+            .find(|s| s.monitor_index == mon_idx && s.zone_index == zone_b)
+            .cloned();
+        self.clear_workspace_slot(ws_id, mon_idx, zone_a)?;
+        self.clear_workspace_slot(ws_id, mon_idx, zone_b)?;
+        if let Some(sa) = a {
+            self.set_workspace_slot(ws_id, mon_idx, zone_b, &sa.title, &sa.target, &sa.chrome_profile)?;
+        }
+        if let Some(sb) = b {
+            self.set_workspace_slot(ws_id, mon_idx, zone_a, &sb.title, &sb.target, &sb.chrome_profile)?;
+        }
+        Ok(())
     }
     #[allow(clippy::too_many_arguments)]
     pub fn save_entry(
@@ -1094,6 +1400,68 @@ mod tests {
         assert_eq!(e.launch_zone, 3);
         assert_eq!(e.launch_profile, "Profile 1");
         assert!(db.save_link(0, "Bad", "https://example.com", false, "", 1, 1, "bad\"arg").is_err());
+        Ok(())
+    }
+    #[test]
+    fn workspace_crud_swap_duplicate_and_link_migration() -> Result<()> {
+        let path = std::env::temp_dir().join(format!(
+            "sorela-ws-{}-{}.sqlite3",
+            std::process::id(),
+            Local::now().timestamp_micros()
+        ));
+        {
+            let db = Store::open(&path)?;
+            // Fresh DB seeds 1 starter workspace named Kerja.
+            assert_eq!(db.workspaces()?[0].name, "Kerja");
+            let ws_id = db.workspaces()?[0].id;
+            db.save_workspace_monitor(ws_id, 1, 4, 10, 60)?;
+            db.set_workspace_slot(ws_id, 1, 0, "Chrome", "https://example.com", "Profile 11")?;
+            db.set_workspace_slot(ws_id, 1, 2, "Docs", "https://rust-lang.org", "")?;
+            db.swap_workspace_slots(ws_id, 1, 0, 2)?;
+            let slots = db.workspace_slots(ws_id)?;
+            assert_eq!(slots.len(), 2);
+            assert_eq!(slots[0].zone_index, 0);
+            assert_eq!(slots[0].title, "Docs");
+            assert_eq!(slots[1].zone_index, 2);
+            assert_eq!(slots[1].chrome_profile, "Profile 11");
+            let dup = db.duplicate_workspace(ws_id)?;
+            assert_eq!(db.workspace_slot_count(dup)?, 2);
+            db.rename_workspace(dup, "Coding")?;
+            assert_eq!(db.workspace_monitor(dup, 1)?.gap, 10);
+            db.delete_workspace(dup)?;
+            assert_eq!(db.workspaces()?.len(), 1);
+        }
+        let _ = fs::remove_file(&path);
+        // Verify automatic migration of legacy LINK rows into workspaces.
+        let path2 = std::env::temp_dir().join(format!(
+            "sorela-ws-mig-{}-{}.sqlite3",
+            std::process::id(),
+            Local::now().timestamp_micros()
+        ));
+        {
+            let raw = Connection::open(&path2)?;
+            raw.execute_batch(
+                "CREATE TABLE entries(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,kind INTEGER NOT NULL,title TEXT NOT NULL,
+                    body TEXT NOT NULL DEFAULT '',done INTEGER NOT NULL DEFAULT 0,
+                    star INTEGER NOT NULL DEFAULT 0,due INTEGER NOT NULL DEFAULT 0,changed INTEGER NOT NULL,
+                    finished TEXT NOT NULL DEFAULT '',tag TEXT NOT NULL DEFAULT '',
+                    repeat INTEGER NOT NULL DEFAULT 0,sessions INTEGER NOT NULL DEFAULT 0,
+                    remind INTEGER NOT NULL DEFAULT 0,launch_monitor INTEGER NOT NULL DEFAULT 0,
+                    launch_zone INTEGER NOT NULL DEFAULT 0,launch_profile TEXT NOT NULL DEFAULT '');
+                 INSERT INTO entries(kind,title,body,changed,tag,launch_monitor,launch_profile)
+                   VALUES(5,'Chrome','https://example.com',1,'Rapat',2,'Profile 3');",
+            )?;
+        }
+        let db2 = Store::open(&path2)?;
+        let wss = db2.workspaces()?;
+        assert_eq!(wss.len(), 1);
+        assert_eq!(wss[0].name, "Rapat");
+        let s = db2.workspace_slots(wss[0].id)?;
+        assert_eq!(s[0].monitor_index, 2);
+        assert_eq!(s[0].chrome_profile, "Profile 3");
+        drop(db2);
+        let _ = fs::remove_file(&path2);
         Ok(())
     }
 }

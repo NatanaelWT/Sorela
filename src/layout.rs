@@ -23,9 +23,18 @@ impl Default for LayoutPreset {
 impl LayoutPreset {
     pub fn normalize(&mut self) {
         self.name = self.name.trim().chars().take(32).collect();
-        self.layout = self.layout.clamp(0, 5);
+        self.layout = self.layout.clamp(0, 6);
         self.gap = self.gap.clamp(0, 32);
         self.split = self.split.clamp(30, 70);
+    }
+}
+pub fn zone_count(layout: i32) -> usize {
+    match layout {
+        0 | 1 => 2,
+        2 | 3 | 5 => 3,
+        4 => 4,
+        6 => 1,
+        _ => 3,
     }
 }
 pub fn layout_name(layout: i32) -> &'static str {
@@ -35,7 +44,9 @@ pub fn layout_name(layout: i32) -> &'static str {
         2 => "Tiga kolom",
         3 => "Utama kiri",
         4 => "Empat bidang",
-        _ => "Utama tengah",
+        5 => "Utama tengah",
+        6 => "Penuh",
+        _ => "Utama kiri",
     }
 }
 
@@ -63,7 +74,7 @@ impl Default for Options {
 }
 impl Options {
     pub fn normalize(&mut self) {
-        self.layout = self.layout.clamp(0, 5);
+        self.layout = self.layout.clamp(0, 6);
         self.gap = self.gap.clamp(0, 32);
         self.split = self.split.clamp(30, 70);
     }
@@ -88,6 +99,7 @@ impl Options {
                 .into_iter()
                 .flat_map(|r| r.parts(&[1, 1], true, gap))
                 .collect(),
+            6 => vec![space],
             _ => space.parts(&[100 - split, 2 * split, 100 - split], true, gap),
         }
     }
@@ -173,5 +185,14 @@ mod tests {
         assert_eq!(a[1].h, 350);
         assert_eq!(a.iter().position(|z| z.contains(600, 350)), Some(2));
         assert_eq!(a.iter().position(|z| z.contains(1000, 350)), None);
+        let full = Options {
+            layout: 6,
+            gap: 0,
+            ..Default::default()
+        }
+        .areas(Area::new(0, 0, 1000, 700));
+        assert_eq!(full, vec![Area::new(0, 0, 1000, 700)]);
+        assert_eq!(zone_count(4), 4);
+        assert_eq!(zone_count(6), 1);
     }
 }

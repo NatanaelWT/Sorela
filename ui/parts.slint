@@ -151,9 +151,9 @@ export component SegBtn inherits Rectangle {
     width: label == "" ? 28px : seg-row.preferred-width + 18px;
     border-radius: 6px;
     opacity: enabled ? 1 : 0.45;
-    background: active ? C.surface : (touch.has-hover ? C.hover : transparent);
+    background: active ? (C.dark ? #2b3532 : C.surface) : (touch.has-hover ? C.hover : transparent);
     border-width: active ? 1px : 0px;
-    border-color: C.line;
+    border-color: C.dark ? #44534e : C.line;
     accessible-role: button;
     accessible-label: label;
     seg-row := HorizontalLayout {

@@ -1,4 +1,4 @@
-# Sorela 0.9.1
+# Sorela 0.10.0
 
 *Sela tenang untuk fokus, jendela, dan suara.*
 
@@ -10,7 +10,7 @@ Pasang ke `%LOCALAPPDATA%\Programs\Sorela\Sorela.exe` dan buat shortcut Start Me
 
 - Di **Ringkasan**, tulis agenda cepat lalu tekan Enter, lihat catatan yang disematkan, pengingat aktif, dan **Fokus** (termasuk **Atur** untuk memilih 15/25/45/60 menit atau durasi bebas 5–120 menit, istirahat 5/15 menit, target sesi harian, *Awake*, auto-istirahat, suara latar *Hujan*/*Brown*/*Angin*, serta grafik riwayat 7 hari).
 - Di **Agenda**, tugas, catatan, dan pengingat digabung dalam satu daftar dengan filter **Semua**, **Perlu**, **Jadwal**, **Disematkan**, dan **Selesai**. Satu editor mendukung mode **Bisa dicentang**, **Pengingat** (Sekali/Harian/Hari kerja/Mingguan), **Sematkan**, pratinjau Markdown (`# Judul`, daftar, checklist `- [ ]` / `- [x]`), tenggat, label, **Salin**, dan **Ekspor `.md`**.
-- Di **Peluncur**, tekan **Daftar aplikasi** (atau **Pilih aplikasi** di form) untuk langsung memilih aplikasi terinstall dari Start Menu tanpa mengetik path `.exe`. Kamu juga tetap bisa menambahkan URL `https://…`, folder lokal, atau file `.exe` manual. Sematkan favorit, beri nama **Grup** (mis. `Kerja`), atur **Monitor & posisi jendela** saat dibuka (Penuh, Kiri, Kanan, Atas, Bawah, kuadran, atau Tengah), dan khusus **Google Chrome** pilih **Profil Chrome** yang ingin dibuka. Gunakan **Buka grup** atau mode **Pilih** untuk membuka beberapa aplikasi sekaligus. Tidak ada perintah shell atau argumen bebas.
+- Di **Ruang Kerja** (gabungan **Peluncur** dan **Jendela**), susun aplikasi ke bidang tata letak per monitor (**Penuh**, **Dua kolom**, **Dua baris**, **Tiga kolom**, **Utama kiri**, **Empat bidang**, **Utama tengah**) dengan **drag-and-drop** dari rak aplikasi ke bidang, **tukar posisi antar bidang**, **geser garis pemisah (*splitter*)** pada pola berbobot, dropdown **Profil Google Chrome**, **Tangkap jendela terbuka**, serta tombol **Luncurkan** untuk membuka seluruh aplikasi lintas monitor sekaligus ke koordinat masing-masing. Tab **Pintasan** menyimpan daftar pintasan lama dan tab **Sematan & Zona** mengelola Always on Top (`Win + T`), preset tata letak, dan pintasan `Ctrl + Alt + 1–4`.
 - Di **Pengaturan**, tersedia sakelar **Mulai bersama Windows**, **Tema** (*Terang*, *Gelap*, atau *Otomatis sore 17:30–05:30*), **Jam tenang**, **Sorela Island** (kapsul tipis selalu tampil di tengah atas untuk timer Fokus, suara latar, pengingat, tambah tugas kilat, grup Peluncur, status Audio, dan kontrol media SMTC Windows dengan auto-hide saat fullscreen), **Pembaruan (GitHub Releases)** dengan pengecekan otomatis dan verifikasi SHA-256 sebelum memasang, fitur latar belakang, serta **Keluar dari aplikasi**.
 
 ## Jendela

@@ -253,69 +253,84 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
             21 => {
                 snapshot(&ui, "composer-dark");
                 ui.set_popup(0);
+                ui.set_ws_tab(0);
                 ui.invoke_navigate(5);
+                let ws_id = ui.get_ws_active_id();
+                ui.invoke_ws_set_layout(4);
+                ui.invoke_ws_assign_slot(0, "Google Chrome".into(), "https://example.com".into(), "".into());
+                {
+                    let a = state.borrow();
+                    let _ = a.db.set_workspace_slot(
+                        ws_id,
+                        1,
+                        0,
+                        "Google Chrome",
+                        &native::find_chrome_exe().unwrap_or_else(|| "https://example.com".into()),
+                        "Profile 11",
+                    );
+                    let _ = a.db.set_workspace_slot(ws_id, 1, 1, "VS Code", "https://example.com", "");
+                    let _ = a.db.set_workspace_slot(ws_id, 1, 2, "Terminal", "https://example.com", "");
+                }
+                ui.invoke_ws_select(ws_id);
                 ui.set_toast("".into());
             }
             22 => {
-                snapshot(&ui, "launcher-page");
-                ui.invoke_create(5);
-                ui.set_draft_title("Chrome Kerja".into());
-                ui.set_draft_body("C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Google Chrome.lnk".into());
-                ui.set_draft_is_chrome(true);
-                ui.set_monitor_choices(model(vec![
-                    MonitorChoice { index: 1, label: "Monitor 1 (Utama)".into() },
-                    MonitorChoice { index: 2, label: "Monitor 2".into() },
-                    MonitorChoice { index: 3, label: "Monitor 3".into() },
-                    MonitorChoice { index: 4, label: "Monitor 4".into() },
-                ]));
-                ui.set_chrome_profile_names(model(vec![
-                    "Otomatis (profil terakhir)".into(),
-                    "Personal Long Name (Default)".into(),
-                    "Student Account (student.example.ac.id) (Profile 1)".into(),
-                    "にき (Profile 11)".into(),
-                    "Work Profile 23 (Profile 23)".into(),
-                    "Secondary (Profile 3)".into(),
-                    "Extra (Profile 35)".into(),
-                ]));
-                ui.set_chrome_profile_index(3);
-                ui.set_draft_launch_profile("Profile 11".into());
-                ui.set_draft_launch_monitor(2);
-                ui.set_draft_launch_zone(2);
-                ui.set_draft_tag("Kerja".into());
+                snapshot(&ui, "workspace-canvas");
+                ui.invoke_ws_set_layout(3);
+                ui.invoke_ws_set_split(62);
             }
             23 => {
-                snapshot(&ui, "launcher-edit");
-                ui.set_popup(0);
+                snapshot(&ui, "workspace-splitter");
+                ui.invoke_ws_open_slot_editor(0);
+                ui.set_ws_slot_is_chrome(true);
+                ui.set_chrome_profile_names(model(vec![
+                    "Otomatis (profil terakhir)".into(),
+                    "Personal (Default)".into(),
+                    "Student Account (Profile 1)".into(),
+                    "にき (Profile 11)".into(),
+                ]));
+                ui.set_ws_chrome_profile_index(3);
+                ui.set_ws_slot_profile("Profile 11".into());
+            }
+            24 => {
+                snapshot(&ui, "workspace-slot-edit");
+                ui.set_ws_slot_modal(false);
+                ui.set_ws_tab(1);
+                ui.invoke_refresh();
+            }
+            25 => {
+                snapshot(&ui, "launcher-page");
+                ui.set_ws_tab(2);
                 ui.invoke_navigate(8);
                 island_ui.set_mode(0);
                 island_ui.set_alert_active(false);
             }
-            24 => {
+            26 => {
                 snapshot_win(island_ui.window(), "island-mini");
                 island_ui.set_mode(1);
                 island_ui.set_alert_active(true);
                 island_ui.set_alert_kind(1);
                 island_ui.set_alert_text("Kirim ringkasan rapat".into());
             }
-            25 => {
+            27 => {
                 snapshot_win(island_ui.window(), "island-peek");
                 island_ui.set_alert_active(false);
                 island_ui.set_mode(2);
                 island_ui.set_tab(0);
             }
-            26 => {
+            28 => {
                 snapshot_win(island_ui.window(), "island-expanded-focus");
                 island_ui.set_tab(1);
             }
-            27 => {
+            29 => {
                 snapshot_win(island_ui.window(), "island-expanded-quick");
                 island_ui.set_tab(3);
             }
-            28 => {
+            30 => {
                 snapshot_win(island_ui.window(), "island-expanded-media");
                 ui.set_popup(4);
             }
-            29 => {
+            31 => {
                 snapshot(&ui, "autostart-dark");
                 ui.invoke_autostart_answer(false);
                 ui.invoke_set_theme_mode(0);

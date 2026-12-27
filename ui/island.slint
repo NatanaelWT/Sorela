@@ -402,9 +402,9 @@ export component IslandWindow inherits Window {
                 Rectangle { height: 1px; background: #ffffff12; }
                 HorizontalLayout {
                     height: 26px; spacing: 5px; cross-axis-alignment: center; alignment: start;
-                    Text { text: "Grup:"; font-size: 10.5px; font-weight: 600; color: #9fa69e; }
+                    Text { text: "Ruang:"; font-size: 10.5px; font-weight: 600; color: #9fa69e; }
                     if root.groups.length == 0 : Text {
-                        text: "Belum ada grup Peluncur."; font-size: 10.5px; color: #788078;
+                        text: "Belum ada ruang kerja."; font-size: 10.5px; color: #788078;
                     }
                     for g in root.groups : IslandBtn {
                         label: g.name + " (" + g.count + ")"; glyph: @image-url("icons/launch.svg");

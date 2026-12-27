@@ -1,4 +1,5 @@
 import { WindowsPanel, PinnedItem, PresetItem } from "zones.slint";
+import { WorkspacePanel, WsItem, WsMonitorItem, WsZone, RackApp } from "workspace.slint";
 import { AudioPanel, AudioOutput, AudioPresetItem, AppSessionItem } from "audio.slint";
 import { IslandWindow, IslandTask, IslandGroup } from "island.slint";
 import { ComboBox, TextEdit, ListView, ScrollView, Palette } from "std-widgets.slint";
@@ -7,7 +8,7 @@ export struct AppPick { name: string, target: string, icon: image }
 export struct MonitorChoice { index: int, label: string }
 export struct ChromeProfileChoice { dir: string, label: string }
 export struct GroupLaunch { name: string, count: int }
-export { Item, DayBar, NoteLine, AudioOutput, AudioPresetItem, AppSessionItem, PinnedItem, PresetItem, IslandWindow, IslandTask, IslandGroup }
+export { Item, DayBar, NoteLine, AudioOutput, AudioPresetItem, AppSessionItem, PinnedItem, PresetItem, IslandWindow, IslandTask, IslandGroup, WsItem, WsMonitorItem, WsZone, RackApp }
 
 component MiniPill inherits Rectangle {
     in property <string> label;
@@ -251,6 +252,28 @@ export component MainWindow inherits Window {
     in-out property <[GroupLaunch]> group-launches;
     in-out property <bool> launcher-select-mode;
     in-out property <int> launcher-selected-count;
+    // Ruang Kerja merged workspace properties
+    in-out property <int> ws-tab: 0; // 0=Tata Ruang, 1=Pintasan, 2=Sematan & Zona
+    in-out property <[WsItem]> ws-list;
+    in-out property <int> ws-active-id;
+    in-out property <string> ws-active-name;
+    in-out property <int> ws-total-slots;
+    in-out property <[WsMonitorItem]> ws-monitors;
+    in-out property <int> ws-active-monitor: 1;
+    in-out property <int> ws-layout: 4;
+    in-out property <int> ws-gap: 8;
+    in-out property <int> ws-split: 60;
+    in-out property <[WsZone]> ws-zones;
+    in-out property <[RackApp]> ws-rack-apps;
+    in-out property <string> ws-rack-query;
+    in-out property <bool> ws-slot-modal;
+    in-out property <int> ws-edit-zone-index;
+    in-out property <bool> ws-edit-zone-filled;
+    in-out property <string> ws-slot-title;
+    in-out property <string> ws-slot-target;
+    in-out property <string> ws-slot-profile;
+    in-out property <bool> ws-slot-is-chrome;
+    in-out property <int> ws-chrome-profile-index;
     in-out property <[AppPick]> app-picks;
     in-out property <string> app-query;
     in-out property <int> app-return-popup: 0;
@@ -302,6 +325,27 @@ export component MainWindow inherits Window {
     callback select-chrome-profile(int);
     callback toggle-launcher-select();
     callback launch-selected();
+    callback ws-select(int);
+    callback ws-create(string);
+    callback ws-rename(string);
+    callback ws-duplicate();
+    callback ws-delete();
+    callback ws-launch();
+    callback ws-capture();
+    callback ws-select-monitor(int);
+    callback ws-set-layout(int);
+    callback ws-set-gap(int);
+    callback ws-set-split(int);
+    callback ws-filter-rack();
+    callback ws-assign-slot(int, string, string, string);
+    callback ws-swap-slots(int, int);
+    callback ws-clear-slot(int);
+    callback ws-open-slot-editor(int);
+    callback ws-slot-target-changed();
+    callback ws-select-slot-profile(int);
+    callback ws-save-slot();
+    callback ws-browse-slot-exe();
+    callback ws-open-app-picker-for-slot();
     callback action(string, Item);
     callback command(string);
     callback refresh();
@@ -321,10 +365,10 @@ export component MainWindow inherits Window {
     callback draft-edited();
     callback toast-action();
 
-    property <[string]> names: ["Ringkasan", "Tugas", "Fokus", "Catatan", "Pengingat", "Peluncur", "", "", "Pengaturan", "Jendela", "Audio"];
+    property <[string]> names: ["Ringkasan", "Tugas", "Fokus", "Catatan", "Pengingat", "Ruang Kerja", "", "", "Pengaturan", "Ruang Kerja", "Audio"];
     property <[image]> icons: [
         @image-url("icons/home.svg"), @image-url("icons/tasks.svg"), @image-url("icons/focus.svg"),
-        @image-url("icons/note.svg"), @image-url("icons/bell.svg"), @image-url("icons/launch.svg"),
+        @image-url("icons/note.svg"), @image-url("icons/bell.svg"), @image-url("icons/windows.svg"),
         @image-url("icons/settings.svg"), @image-url("icons/settings.svg"), @image-url("icons/settings.svg"),
         @image-url("icons/windows.svg"), @image-url("icons/audio.svg")
     ];
@@ -335,18 +379,19 @@ export component MainWindow inherits Window {
         "Satu sesi, satu pekerjaan — tenang dan terukur.",
         "Ide, checklist, dan catatan lokal dengan ekspor Markdown.",
         "Pengingat sekali jalan atau berulang dengan tunda cepat.",
-        "Aplikasi terinstall, folder, atau situs favorit — buka satu grup sekaligus.",
+        "Tata ruang, pintasan, dan zona jendela.",
         "",
         "",
         "Privasi, suasana visual, pintasan, dan data lokal.",
         "Sematkan jendela dengan Win + T dan simpan preset tata letak.",
         "Arahkan 1 sumber playback Windows ke beberapa output sekaligus."
     ];
-    property <bool> list-page: page == 1 || page == 3 || page == 4 || page == 5;
+    property <bool> list-page: page == 1 || page == 3 || page == 4 || (page == 5 && ws-tab == 1);
     property <bool> agenda-page: page == 1 || page == 3 || page == 4;
     property <bool> agenda-edit: edit-kind == 1 || edit-kind == 3 || edit-kind == 4;
     public function navigate(n: int) {
-        let target = n == 2 ? 0 : (n == 3 || n == 4) ? 1 : n;
+        let target = n == 2 ? 0 : (n == 3 || n == 4) ? 1 : n == 9 ? 5 : n;
+        if (n == 9) { root.ws-tab = 2; }
         root.query = ""; root.filter = 0; root.tag-filter = ""; root.page = target; root.refresh();
     }
     public function open-agenda(f: int) {
@@ -399,10 +444,9 @@ export component MainWindow inherits Window {
                         T { text: "ALAT"; font-weight: 650; font-size: 10px; color: C.muted; letter-spacing: 1.3px; }
                     }
                     Nav {
-                        page: 5; label: "Peluncur"; selected: root.page; glyph: root.icons[5];
-                        compact: root.height < 690px; clicked(n) => { root.navigate(n); }
+                        page: 5; label: "Ruang Kerja"; selected: root.page; glyph: root.icons[5];
+                        compact: root.height < 690px; clicked(n) => { root.ws-tab = 0; root.navigate(n); }
                     }
-                    Nav { page: 9; selected: root.page; label: "Jendela"; glyph: root.icons[9]; compact: root.height < 690px; clicked(n) => { root.navigate(n); } }
                     Nav { page: 10; selected: root.page; label: "Audio"; glyph: root.icons[10]; compact: root.height < 690px; clicked(n) => { root.navigate(n); } }
                     Rectangle { vertical-stretch: 1; }
                     if root.running && root.page != 0 : Rectangle {
@@ -537,7 +581,7 @@ export component MainWindow inherits Window {
                         Image {
                             width: 16px; height: 16px;
                             source: root.agenda-page ? root.icons[1] : root.icons[root.page];
-                            colorize: root.agenda-page ? C.teal : (root.page == 9 || root.page == 10) ? C.teal : C.ink;
+                            colorize: root.agenda-page ? C.teal : (root.page == 5 || root.page == 9 || root.page == 10) ? C.teal : C.ink;
                         }
                     }
                     VerticalLayout {
@@ -552,19 +596,15 @@ export component MainWindow inherits Window {
                             color: C.muted; height: 16px; font-size: 12px;
                         }
                     }
-                    if root.page == 5 : Btn {
-                        height: 34px; label: "Daftar aplikasi"; glyph: @image-url("icons/search.svg");
-                        clicked => { root.open-app-picker(0); }
+                    if root.page == 5 : SegTrack {
+                        SegBtn { label: "Tata Ruang"; active: root.ws-tab == 0; clicked => { root.ws-tab = 0; root.refresh(); } }
+                        SegBtn { label: "Pintasan"; active: root.ws-tab == 1; clicked => { root.ws-tab = 1; root.refresh(); } }
+                        SegBtn { label: "Sematan & Zona"; active: root.ws-tab == 2; clicked => { root.ws-tab = 2; root.refresh(); } }
                     }
                     if root.agenda-page : Btn {
                         primary: true; height: 34px; glyph: @image-url("icons/plus.svg");
                         label: "Tambah";
                         clicked => { root.create(1); }
-                    }
-                    if root.page == 5 : Btn {
-                        primary: true; height: 34px; glyph: @image-url("icons/plus.svg");
-                        label: "Tambah pintasan";
-                        clicked => { root.create(5); }
                     }
                     if root.page == 8 : HorizontalLayout {
                         spacing: 8px; cross-axis-alignment: center;
@@ -724,10 +764,19 @@ export component MainWindow inherits Window {
                     height: 30px; quiet: true; label: "Hapus selesai";
                     clicked => { root.command("clear-done"); }
                 }
+                if root.page == 5 && root.ws-tab == 1 : Btn {
+                    height: 34px; label: "Daftar aplikasi"; glyph: @image-url("icons/search.svg");
+                    clicked => { root.open-app-picker(0); }
+                }
+                if root.page == 5 && root.ws-tab == 1 : Btn {
+                    primary: true; height: 34px; glyph: @image-url("icons/plus.svg");
+                    label: "Tambah pintasan";
+                    clicked => { root.create(5); }
+                }
             }
 
             // Subtle dot-prefixed tag filters
-            if (root.agenda-page || root.page == 5) && root.tag-options.length > 0 : HorizontalLayout {
+            if (root.agenda-page || (root.page == 5 && root.ws-tab == 1)) && root.tag-options.length > 0 : HorizontalLayout {
                 height: 28px; spacing: 5px; alignment: start; cross-axis-alignment: center;
                 Btn {
                     height: 26px; label: root.page == 5 ? "Semua grup" : "Semua label";
@@ -739,25 +788,25 @@ export component MainWindow inherits Window {
                     active: root.tag-filter == tg; quiet: root.tag-filter != tg;
                     clicked => { root.tag-filter = tg; root.refresh(); }
                 }
-                if root.page == 5 && root.tag-filter != "" && root.items.length > 0 && !root.launcher-select-mode : Btn {
+                if root.page == 5 && root.ws-tab == 1 && root.tag-filter != "" && root.items.length > 0 && !root.launcher-select-mode : Btn {
                     height: 26px; primary: true; glyph: @image-url("icons/launch.svg");
                     label: "Buka grup (" + root.items.length + ")";
                     clicked => { root.launch-group(root.tag-filter); }
                 }
-                if root.page == 5 && root.items.length > 0 : Rectangle { horizontal-stretch: 1; }
-                if root.page == 5 && root.launcher-select-mode && root.launcher-selected-count > 0 : Btn {
+                if root.page == 5 && root.ws-tab == 1 && root.items.length > 0 : Rectangle { horizontal-stretch: 1; }
+                if root.page == 5 && root.ws-tab == 1 && root.launcher-select-mode && root.launcher-selected-count > 0 : Btn {
                     height: 26px; primary: true; glyph: @image-url("icons/launch.svg");
                     label: "Buka terpilih (" + root.launcher-selected-count + ")";
                     clicked => { root.launch-selected(); }
                 }
-                if root.page == 5 && root.items.length > 0 : Btn {
+                if root.page == 5 && root.ws-tab == 1 && root.items.length > 0 : Btn {
                     height: 26px;
                     active: root.launcher-select-mode;
                     label: root.launcher-select-mode ? "Selesai pilih" : "Pilih beberapa";
                     clicked => { root.toggle-launcher-select(); }
                 }
             }
-            if root.page == 5 && !root.launcher-select-mode && root.tag-filter == "" && root.group-launches.length > 0 : HorizontalLayout {
+            if root.page == 5 && root.ws-tab == 1 && !root.launcher-select-mode && root.tag-filter == "" && root.group-launches.length > 0 : HorizontalLayout {
                 height: 28px; spacing: 6px; alignment: start; cross-axis-alignment: center;
                 T { text: "Buka grup:"; font-size: 11.5px; font-weight: 600; color: C.muted; }
                 for gl in root.group-launches : MiniPill {
@@ -787,7 +836,53 @@ export component MainWindow inherits Window {
                 }
             }
 
-            if root.page == 9 : WindowsPanel {
+            if root.page == 5 && root.ws-tab == 0 : WorkspacePanel {
+                vertical-stretch: 1;
+                workspaces: root.ws-list;
+                active-ws-id: root.ws-active-id;
+                active-ws-name: root.ws-active-name;
+                total-slots: root.ws-total-slots;
+                monitors: root.ws-monitors;
+                active-monitor: root.ws-active-monitor;
+                ws-layout: root.ws-layout;
+                ws-gap: root.ws-gap;
+                ws-split: root.ws-split;
+                zones: root.ws-zones;
+                rack-apps: root.ws-rack-apps;
+                rack-query <=> root.ws-rack-query;
+                slot-modal <=> root.ws-slot-modal;
+                edit-zone-index <=> root.ws-edit-zone-index;
+                edit-zone-filled <=> root.ws-edit-zone-filled;
+                slot-title <=> root.ws-slot-title;
+                slot-target <=> root.ws-slot-target;
+                slot-profile <=> root.ws-slot-profile;
+                slot-is-chrome <=> root.ws-slot-is-chrome;
+                chrome-profile-names: root.chrome-profile-names;
+                chrome-profile-index <=> root.ws-chrome-profile-index;
+                select-ws(id) => { root.ws-select(id); }
+                create-ws(n) => { root.ws-create(n); }
+                rename-ws(n) => { root.ws-rename(n); }
+                duplicate-ws => { root.ws-duplicate(); }
+                delete-ws => { root.ws-delete(); }
+                launch-ws => { root.ws-launch(); }
+                capture-open-windows => { root.ws-capture(); }
+                select-monitor(m) => { root.ws-select-monitor(m); }
+                set-layout(l) => { root.ws-set-layout(l); }
+                set-gap(g) => { root.ws-set-gap(g); }
+                set-split(s) => { root.ws-set-split(s); }
+                filter-rack => { root.ws-filter-rack(); }
+                assign-slot(z, t, p, cp) => { root.ws-assign-slot(z, t, p, cp); }
+                swap-slots(a, b) => { root.ws-swap-slots(a, b); }
+                clear-slot(z) => { root.ws-clear-slot(z); }
+                open-slot-editor(z) => { root.ws-open-slot-editor(z); }
+                slot-target-changed => { root.ws-slot-target-changed(); }
+                select-slot-profile(i) => { root.ws-select-slot-profile(i); }
+                save-slot => { root.ws-save-slot(); }
+                browse-slot-exe => { root.ws-browse-slot-exe(); }
+                open-app-picker-for-slot => { root.ws-open-app-picker-for-slot(); }
+            }
+
+            if root.page == 9 || (root.page == 5 && root.ws-tab == 2) : WindowsPanel {
                 pin: root.pin-on; zones: root.zones-on; shift: root.use-shift;
                 pin-key: root.pin-key; drag-ok: root.drag-ok; keys-ok: root.keys-ok; pinned: root.pin-count;
                 current: root.active-layout; gap: root.layout-gap; ratio: root.layout-split;

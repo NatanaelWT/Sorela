@@ -66,6 +66,83 @@ pub struct LaunchSpec {
     pub exe_hint: String,
     pub monitor: i32,
     pub zone: i32,
+    pub exact_area: Option<Area>,
+    pub maximize: bool,
+}
+#[derive(Clone, Debug)]
+pub struct CapturedWindow {
+    pub title: String,
+    pub target: String,
+    pub monitor_index: i32,
+}
+
+#[cfg(feature = "ui-test")]
+pub fn capture_open_windows() -> Vec<CapturedWindow> {
+    Vec::new()
+}
+
+#[cfg(not(feature = "ui-test"))]
+pub fn capture_open_windows() -> Vec<CapturedWindow> {
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    };
+    let monitors = list_monitors();
+    if monitors.is_empty() {
+        return Vec::new();
+    }
+    let raw = visible_windows_snapshot();
+    let mut out = Vec::new();
+    for (hwnd_raw, _) in raw {
+        let h = hwnd_raw as HWND;
+        let Some(bounds) = frame(h) else {
+            continue;
+        };
+        let cx = bounds.x + bounds.w / 2;
+        let cy = bounds.y + bounds.h / 2;
+        let mon = monitors
+            .iter()
+            .find(|m| m.work.contains(cx, cy))
+            .unwrap_or(&monitors[0]);
+        let path = unsafe {
+            let mut pid = 0u32;
+            if GetWindowThreadProcessId(h, &mut pid) == 0 || pid == 0 {
+                continue;
+            }
+            let ph = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if ph.is_null() {
+                continue;
+            }
+            let mut buf = [0u16; 1024];
+            let mut len = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(ph, 0, buf.as_mut_ptr(), &mut len);
+            CloseHandle(ph);
+            if ok == 0 {
+                continue;
+            }
+            String::from_utf16_lossy(&buf[..len as usize])
+        };
+        if crate::store::validate_link(&path).is_err() {
+            continue;
+        }
+        let title_raw = window_title(h);
+        let short_title = if path.to_ascii_lowercase().ends_with("chrome.exe") {
+            "Google Chrome".to_string()
+        } else {
+            let exe = path.rsplit('\\').next().unwrap_or(&path);
+            let friendly = crate::store::friendly_app_name(exe);
+            if friendly.eq_ignore_ascii_case(exe.trim_end_matches(".exe")) && !title_raw.is_empty() {
+                friendly
+            } else {
+                friendly
+            }
+        };
+        out.push(CapturedWindow {
+            title: short_title,
+            target: path,
+            monitor_index: mon.index,
+        });
+    }
+    out
 }
 
 #[cfg(feature = "ui-test")]
@@ -238,7 +315,7 @@ pub fn spawn_launch_sequence(specs: Vec<LaunchSpec>) {
             .map(|(h, _)| h)
             .collect();
         for (idx, spec) in specs.iter().enumerate() {
-            let needs_place = spec.monitor > 0 || spec.zone > 0;
+            let needs_place = spec.exact_area.is_some() || spec.monitor > 0 || spec.zone > 0;
             if crate::native::open_link(&spec.target, &spec.chrome_profile).is_err() {
                 continue;
             }
@@ -282,7 +359,25 @@ pub fn spawn_launch_sequence(specs: Vec<LaunchSpec>) {
             if let Some(h) = found {
                 seen.insert(h);
                 std::thread::sleep(std::time::Duration::from_millis(220));
-                place_window_by_zone(h, spec.monitor, spec.zone);
+                if let Some(area) = spec.exact_area {
+                    let hwnd = h as HWND;
+                    if spec.maximize {
+                        let mid = Area::new(
+                            area.x + area.w / 8,
+                            area.y + area.h / 8,
+                            (area.w * 3) / 4,
+                            (area.h * 3) / 4,
+                        );
+                        position(hwnd, mid);
+                        unsafe {
+                            ShowWindow(hwnd, SW_MAXIMIZE);
+                        }
+                    } else {
+                        position(hwnd, area);
+                    }
+                } else {
+                    place_window_by_zone(h, spec.monitor, spec.zone);
+                }
             }
             for (h, _) in visible_windows_snapshot() {
                 seen.insert(h);

@@ -561,21 +561,13 @@ impl App {
                 .collect();
             isl.set_top_tasks(model(tasks));
         }
-        if let Ok(links) = self.db.entries(LINK) {
-            let mut counts: std::collections::BTreeMap<String, i32> =
-                std::collections::BTreeMap::new();
-            for e in links {
-                let g = e.tag.trim();
-                if !g.is_empty() {
-                    *counts.entry(g.to_string()).or_insert(0) += 1;
-                }
-            }
-            let groups: Vec<IslandGroup> = counts
+        if let Ok(wss) = self.db.workspaces() {
+            let groups: Vec<IslandGroup> = wss
                 .into_iter()
                 .take(3)
-                .map(|(name, count)| IslandGroup {
-                    name: name.into(),
-                    count,
+                .map(|w| IslandGroup {
+                    count: self.db.workspace_slot_count(w.id).unwrap_or(0),
+                    name: w.name.into(),
                 })
                 .collect();
             isl.set_groups(model(groups));
@@ -1050,7 +1042,259 @@ impl App {
         let tf = ui.get_tag_filter();
         rows.retain(|r| matches_query(r, page, ui.get_filter(), &q, tf.as_str()));
         ui.set_items(model(rows));
+        if page == LINK && ui.get_ws_tab() == 0 {
+            self.sync_workspace(ui)?;
+        }
         self.sync_island_lists();
+        Ok(())
+    }
+    fn ensure_active_ws(&self, ui: &MainWindow) -> Result<i32> {
+        let list = self.db.workspaces()?;
+        if list.is_empty() {
+            let id = self.db.create_workspace("Kerja")?;
+            ui.set_ws_active_id(id);
+            return Ok(id);
+        }
+        let cur = ui.get_ws_active_id();
+        if list.iter().any(|w| w.id == cur) {
+            Ok(cur)
+        } else {
+            let id = list[0].id;
+            ui.set_ws_active_id(id);
+            Ok(id)
+        }
+    }
+    fn sync_ws_chrome_profiles(&self, ui: &MainWindow, current_profile: &str) {
+        let profs_raw = native::chrome_profiles();
+        let mut names: Vec<SharedString> = Vec::with_capacity(profs_raw.len() + 1);
+        names.push("Otomatis (profil terakhir)".into());
+        let mut selected_idx = 0i32;
+        for (i, p) in profs_raw.iter().enumerate() {
+            names.push(p.label.as_str().into());
+            if !current_profile.is_empty() && p.dir == current_profile {
+                selected_idx = i as i32 + 1;
+            }
+        }
+        let profs: Vec<ChromeProfileChoice> = profs_raw
+            .into_iter()
+            .map(|p| ChromeProfileChoice {
+                dir: p.dir.into(),
+                label: p.label.into(),
+            })
+            .collect();
+        ui.set_chrome_profiles(model(profs));
+        ui.set_chrome_profile_names(model(names));
+        ui.set_ws_chrome_profile_index(selected_idx);
+    }
+    fn sync_workspace(&mut self, ui: &MainWindow) -> Result<()> {
+        let ws_id = self.ensure_active_ws(ui)?;
+        let ws_raw = self.db.workspaces()?;
+        let mut active_name = String::new();
+        let ws_items: Vec<WsItem> = ws_raw
+            .into_iter()
+            .map(|w| {
+                let active = w.id == ws_id;
+                if active {
+                    active_name = w.name.clone();
+                }
+                WsItem {
+                    id: w.id,
+                    slot_count: self.db.workspace_slot_count(w.id).unwrap_or(0),
+                    name: w.name.into(),
+                    active,
+                }
+            })
+            .collect();
+        ui.set_ws_list(model(ws_items));
+        ui.set_ws_active_id(ws_id);
+        ui.set_ws_active_name(active_name.into());
+
+        let all_slots = self.db.workspace_slots(ws_id)?;
+        ui.set_ws_total_slots(all_slots.len() as i32);
+
+        let mut mons_raw = windows::list_monitors();
+        if mons_raw.is_empty() {
+            mons_raw.push(windows::MonitorInfo {
+                index: 1,
+                label: "Monitor 1 (Utama)".into(),
+                work: layout::Area::new(0, 0, 1920, 1040),
+                primary: true,
+            });
+        }
+        let mut active_mon = ui.get_ws_active_monitor().max(1);
+        if !mons_raw.iter().any(|m| m.index == active_mon) {
+            active_mon = mons_raw[0].index;
+            ui.set_ws_active_monitor(active_mon);
+        }
+        let mon_items: Vec<WsMonitorItem> = mons_raw
+            .iter()
+            .map(|m| WsMonitorItem {
+                index: m.index,
+                label: m.label.as_str().into(),
+                slot_count: all_slots.iter().filter(|s| s.monitor_index == m.index).count() as i32,
+                active: m.index == active_mon,
+            })
+            .collect();
+        ui.set_ws_monitors(model(mon_items));
+
+        let mon_cfg = self.db.workspace_monitor(ws_id, active_mon)?;
+        ui.set_ws_layout(mon_cfg.layout);
+        ui.set_ws_gap(mon_cfg.gap);
+        ui.set_ws_split(mon_cfg.split);
+
+        let canvas_w = 1000i32;
+        let canvas_h = 562i32;
+        let areas = layout::Options {
+            layout: mon_cfg.layout,
+            gap: mon_cfg.gap,
+            split: mon_cfg.split,
+            ..Default::default()
+        }
+        .areas(layout::Area::new(0, 0, canvas_w, canvas_h));
+
+        let zones: Vec<WsZone> = areas
+            .into_iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let slot = all_slots
+                    .iter()
+                    .find(|s| s.monitor_index == active_mon && s.zone_index == i as i32);
+                if let Some(s) = slot {
+                    let subtitle = if !s.chrome_profile.is_empty() {
+                        format!("Chrome · {}", s.chrome_profile)
+                    } else {
+                        s.target
+                            .rsplit(['\\', '/'])
+                            .next()
+                            .unwrap_or(&s.target)
+                            .to_string()
+                    };
+                    WsZone {
+                        index: i as i32,
+                        fx: r.x as f32 / canvas_w as f32,
+                        fy: r.y as f32 / canvas_h as f32,
+                        fw: r.w as f32 / canvas_w as f32,
+                        fh: r.h as f32 / canvas_h as f32,
+                        filled: true,
+                        title: s.title.as_str().into(),
+                        target: s.target.as_str().into(),
+                        chrome_profile: s.chrome_profile.as_str().into(),
+                        subtitle: subtitle.into(),
+                        icon: self.app_icon(&s.target),
+                    }
+                } else {
+                    WsZone {
+                        index: i as i32,
+                        fx: r.x as f32 / canvas_w as f32,
+                        fy: r.y as f32 / canvas_h as f32,
+                        fw: r.w as f32 / canvas_w as f32,
+                        fh: r.h as f32 / canvas_h as f32,
+                        filled: false,
+                        title: "".into(),
+                        target: "".into(),
+                        chrome_profile: "".into(),
+                        subtitle: "".into(),
+                        icon: slint::Image::default(),
+                    }
+                }
+            })
+            .collect();
+        ui.set_ws_zones(model(zones));
+        self.sync_rack(ui)?;
+        Ok(())
+    }
+    fn sync_rack(&mut self, ui: &MainWindow) -> Result<()> {
+        if self.installed_apps.is_empty() {
+            self.installed_apps = native::installed_apps();
+        }
+        let q = ui.get_ws_rack_query().trim().to_lowercase();
+        let mut combined: Vec<(String, String, String)> = Vec::new();
+        // Saved custom shortcuts (including URLs & Chrome profiles) appear first in rack.
+        for e in self.db.entries(LINK)? {
+            if q.is_empty()
+                || e.title.to_lowercase().contains(&q)
+                || e.launch_profile.to_lowercase().contains(&q)
+            {
+                combined.push((e.title, e.body, e.launch_profile));
+            }
+        }
+        for a in &self.installed_apps {
+            if q.is_empty() || a.name.to_lowercase().contains(&q) {
+                if !combined
+                    .iter()
+                    .any(|(_, t, p)| t.eq_ignore_ascii_case(&a.target) && p.is_empty())
+                {
+                    combined.push((a.name.clone(), a.target.clone(), String::new()));
+                }
+            }
+        }
+        let rack: Vec<RackApp> = combined
+            .into_iter()
+            .take(60)
+            .map(|(title, target, chrome_profile)| {
+                let icon = self.app_icon(&target);
+                RackApp {
+                    title: title.into(),
+                    target: target.into(),
+                    chrome_profile: chrome_profile.into(),
+                    icon,
+                }
+            })
+            .collect();
+        ui.set_ws_rack_apps(model(rack));
+        Ok(())
+    }
+    fn launch_workspace_id(&mut self, ui: &MainWindow, ws_id: i32, ws_name: &str) -> Result<()> {
+        let slots = self.db.workspace_slots(ws_id)?;
+        if slots.is_empty() {
+            self.info(ui, "Ruang kerja ini masih kosong.", true);
+            return Ok(());
+        }
+        let monitors = windows::list_monitors();
+        let mut specs = Vec::new();
+        for s in slots {
+            if store::validate_link(&s.target).is_err() {
+                continue;
+            }
+            let cfg = self.db.workspace_monitor(ws_id, s.monitor_index)?;
+            let mon = monitors
+                .iter()
+                .find(|m| m.index == s.monitor_index)
+                .or_else(|| monitors.iter().find(|m| m.primary))
+                .or_else(|| monitors.first());
+            let (exact_area, maximize) = if let Some(m) = mon {
+                if cfg.layout == 6 {
+                    (Some(m.work), true)
+                } else {
+                    let areas = layout::Options {
+                        layout: cfg.layout,
+                        gap: cfg.gap,
+                        split: cfg.split,
+                        ..Default::default()
+                    }
+                    .areas(m.work);
+                    (areas.get(s.zone_index as usize).copied(), false)
+                }
+            } else {
+                (None, false)
+            };
+            specs.push(windows::LaunchSpec {
+                exe_hint: native::exe_name_hint(&s.target),
+                target: s.target,
+                chrome_profile: s.chrome_profile,
+                monitor: s.monitor_index,
+                zone: 0,
+                exact_area,
+                maximize,
+            });
+        }
+        let count = specs.len();
+        windows::spawn_launch_sequence(specs);
+        self.info(
+            ui,
+            &format!("Meluncurkan {count} aplikasi di ruang “{ws_name}”…"),
+            false,
+        );
         Ok(())
     }
     fn sync_launcher_choices(&self, ui: &MainWindow) {
@@ -1101,6 +1345,8 @@ impl App {
                     chrome_profile: e.launch_profile,
                     monitor: e.launch_monitor,
                     zone: e.launch_zone,
+                    exact_area: None,
+                    maximize: e.launch_zone == 1,
                 });
             } else {
                 failed += 1;
@@ -1900,6 +2146,22 @@ fn start() -> Result<()> {
         });
     }
     bind!(on_pick_installed_app, |pick| |app, ui| {
+        if ui.get_app_return_popup() == 2 {
+            if ui.get_ws_slot_title().is_empty() {
+                ui.set_ws_slot_title(pick.name);
+            }
+            ui.set_ws_slot_target(pick.target.clone());
+            let is_ch = native::is_chrome_target(pick.target.as_str());
+            ui.set_ws_slot_is_chrome(is_ch);
+            if is_ch {
+                app.sync_ws_chrome_profiles(ui, ui.get_ws_slot_profile().as_str());
+            } else {
+                ui.set_ws_slot_profile("".into());
+                ui.set_ws_chrome_profile_index(0);
+            }
+            ui.set_popup(0);
+            return Ok(());
+        }
         if ui.get_app_return_popup() == 0 {
             app.create(ui, LINK);
         }
@@ -2424,6 +2686,303 @@ fn start() -> Result<()> {
             }
         });
     }
+    // Ruang Kerja callbacks
+    bind!(on_ws_select, |id| |app, ui| {
+        ui.set_ws_active_id(id);
+        app.sync_workspace(ui)
+    });
+    bind!(on_ws_create, |name| |app, ui| {
+        let id = app.db.create_workspace(name.as_str())?;
+        ui.set_ws_active_id(id);
+        app.sync_workspace(ui)?;
+        app.sync_island_lists();
+        Ok(())
+    });
+    bind!(on_ws_rename, |name| |app, ui| {
+        let id = app.ensure_active_ws(ui)?;
+        app.db.rename_workspace(id, name.as_str())?;
+        app.sync_workspace(ui)?;
+        app.sync_island_lists();
+        Ok(())
+    });
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        ui.on_ws_duplicate(move || {
+            with_app(&state, &weak, |app, ui| {
+                let id = app.ensure_active_ws(ui)?;
+                let new_id = app.db.duplicate_workspace(id)?;
+                ui.set_ws_active_id(new_id);
+                app.sync_workspace(ui)?;
+                app.sync_island_lists();
+                app.info(ui, "Ruang kerja diduplikasi.", false);
+                Ok(())
+            })
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        ui.on_ws_delete(move || {
+            with_app(&state, &weak, |app, ui| {
+                let id = app.ensure_active_ws(ui)?;
+                if app.db.workspaces()?.len() > 1 {
+                    app.db.delete_workspace(id)?;
+                    ui.set_ws_active_id(0);
+                    app.sync_workspace(ui)?;
+                    app.sync_island_lists();
+                    app.info(ui, "Ruang kerja dihapus.", false);
+                }
+                Ok(())
+            })
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        ui.on_ws_launch(move || {
+            with_app(&state, &weak, |app, ui| {
+                let id = app.ensure_active_ws(ui)?;
+                let name = ui.get_ws_active_name().to_string();
+                app.launch_workspace_id(ui, id, &name)
+            })
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        ui.on_ws_capture(move || {
+            with_app(&state, &weak, |app, ui| {
+                let ws_id = app.ensure_active_ws(ui)?;
+                let captured = windows::capture_open_windows();
+                if captured.is_empty() {
+                    app.info(ui, "Tidak ada jendela aplikasi lain yang terbaca.", true);
+                    return Ok(());
+                }
+                let monitors = windows::list_monitors();
+                let mut saved = 0usize;
+                for m in monitors {
+                    let on_mon: Vec<&windows::CapturedWindow> = captured
+                        .iter()
+                        .filter(|c| c.monitor_index == m.index)
+                        .take(4)
+                        .collect();
+                    if on_mon.is_empty() {
+                        continue;
+                    }
+                    let lay = match on_mon.len() {
+                        1 => 6,
+                        2 => 0,
+                        3 => 3,
+                        _ => 4,
+                    };
+                    app.db.save_workspace_monitor(ws_id, m.index, lay, 8, 60)?;
+                    for z in 0..4 {
+                        let _ = app.db.clear_workspace_slot(ws_id, m.index, z);
+                    }
+                    for (idx, w) in on_mon.iter().enumerate() {
+                        if app
+                            .db
+                            .set_workspace_slot(ws_id, m.index, idx as i32, &w.title, &w.target, "")
+                            .is_ok()
+                        {
+                            saved += 1;
+                        }
+                    }
+                }
+                app.sync_workspace(ui)?;
+                app.sync_island_lists();
+                app.info(ui, &format!("{saved} jendela terbuka disimpan ke ruang ini."), false);
+                Ok(())
+            })
+        });
+    }
+    bind!(on_ws_select_monitor, |mon| |app, ui| {
+        ui.set_ws_active_monitor(mon.max(1));
+        app.sync_workspace(ui)
+    });
+    bind!(on_ws_set_layout, |lay| |app, ui| {
+        let ws_id = app.ensure_active_ws(ui)?;
+        let mon = ui.get_ws_active_monitor().max(1);
+        let cur = app.db.workspace_monitor(ws_id, mon)?;
+        app.db
+            .save_workspace_monitor(ws_id, mon, lay, cur.gap, cur.split)?;
+        app.sync_workspace(ui)
+    });
+    bind!(on_ws_set_gap, |gap| |app, ui| {
+        let ws_id = app.ensure_active_ws(ui)?;
+        let mon = ui.get_ws_active_monitor().max(1);
+        let cur = app.db.workspace_monitor(ws_id, mon)?;
+        app.db
+            .save_workspace_monitor(ws_id, mon, cur.layout, gap, cur.split)?;
+        app.sync_workspace(ui)
+    });
+    bind!(on_ws_set_split, |split| |app, ui| {
+        let ws_id = app.ensure_active_ws(ui)?;
+        let mon = ui.get_ws_active_monitor().max(1);
+        let cur = app.db.workspace_monitor(ws_id, mon)?;
+        app.db
+            .save_workspace_monitor(ws_id, mon, cur.layout, cur.gap, split)?;
+        app.sync_workspace(ui)
+    });
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        ui.on_ws_filter_rack(move || {
+            with_app(&state, &weak, |app, ui| app.sync_rack(ui))
+        });
+    }
+    bind!(on_ws_assign_slot, |zone, title, target, profile| |app, ui| {
+        let ws_id = app.ensure_active_ws(ui)?;
+        let mon = ui.get_ws_active_monitor().max(1);
+        let prof = if native::is_chrome_target(target.as_str()) {
+            profile.as_str()
+        } else {
+            ""
+        };
+        app.db
+            .set_workspace_slot(ws_id, mon, zone, title.as_str(), target.as_str(), prof)?;
+        app.sync_workspace(ui)?;
+        app.sync_island_lists();
+        Ok(())
+    });
+    bind!(on_ws_swap_slots, |a, b| |app, ui| {
+        let ws_id = app.ensure_active_ws(ui)?;
+        let mon = ui.get_ws_active_monitor().max(1);
+        app.db.swap_workspace_slots(ws_id, mon, a, b)?;
+        app.sync_workspace(ui)
+    });
+    bind!(on_ws_clear_slot, |zone| |app, ui| {
+        let ws_id = app.ensure_active_ws(ui)?;
+        let mon = ui.get_ws_active_monitor().max(1);
+        app.db.clear_workspace_slot(ws_id, mon, zone)?;
+        app.sync_workspace(ui)?;
+        app.sync_island_lists();
+        Ok(())
+    });
+    bind!(on_ws_open_slot_editor, |zone| |app, ui| {
+        let ws_id = app.ensure_active_ws(ui)?;
+        let mon = ui.get_ws_active_monitor().max(1);
+        let existing = app
+            .db
+            .workspace_slots(ws_id)?
+            .into_iter()
+            .find(|s| s.monitor_index == mon && s.zone_index == zone);
+        ui.set_ws_edit_zone_index(zone);
+        if let Some(s) = existing {
+            let is_ch = native::is_chrome_target(&s.target);
+            ui.set_ws_edit_zone_filled(true);
+            ui.set_ws_slot_title(s.title.into());
+            ui.set_ws_slot_target(s.target.into());
+            ui.set_ws_slot_profile(s.chrome_profile.clone().into());
+            ui.set_ws_slot_is_chrome(is_ch);
+            if is_ch {
+                app.sync_ws_chrome_profiles(ui, &s.chrome_profile);
+            }
+        } else {
+            ui.set_ws_edit_zone_filled(false);
+            ui.set_ws_slot_title("".into());
+            ui.set_ws_slot_target("".into());
+            ui.set_ws_slot_profile("".into());
+            ui.set_ws_slot_is_chrome(false);
+            app.sync_ws_chrome_profiles(ui, "");
+        }
+        ui.set_ws_slot_modal(true);
+        Ok(())
+    });
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        ui.on_ws_slot_target_changed(move || {
+            with_app(&state, &weak, |app, ui| {
+                let is_ch = native::is_chrome_target(ui.get_ws_slot_target().as_str());
+                ui.set_ws_slot_is_chrome(is_ch);
+                if is_ch {
+                    app.sync_ws_chrome_profiles(ui, ui.get_ws_slot_profile().as_str());
+                }
+                Ok(())
+            })
+        });
+    }
+    bind!(on_ws_select_slot_profile, |idx| |_app, ui| {
+        if idx <= 0 {
+            ui.set_ws_slot_profile("".into());
+            ui.set_ws_chrome_profile_index(0);
+        } else if let Some(cp) = ui.get_chrome_profiles().row_data((idx - 1) as usize) {
+            ui.set_ws_slot_profile(cp.dir);
+            ui.set_ws_chrome_profile_index(idx);
+        }
+        Ok(())
+    });
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        ui.on_ws_save_slot(move || {
+            with_app(&state, &weak, |app, ui| {
+                let ws_id = app.ensure_active_ws(ui)?;
+                let mon = ui.get_ws_active_monitor().max(1);
+                let zone = ui.get_ws_edit_zone_index();
+                let target = ui.get_ws_slot_target().to_string();
+                let prof = if native::is_chrome_target(&target) {
+                    ui.get_ws_slot_profile().to_string()
+                } else {
+                    String::new()
+                };
+                app.db.set_workspace_slot(
+                    ws_id,
+                    mon,
+                    zone,
+                    ui.get_ws_slot_title().as_str(),
+                    &target,
+                    &prof,
+                )?;
+                ui.set_ws_slot_modal(false);
+                app.sync_workspace(ui)?;
+                app.sync_island_lists();
+                Ok(())
+            })
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        ui.on_ws_browse_slot_exe(move || {
+            with_app(&state, &weak, |app, ui| {
+                if let Some(path) = native::browse() {
+                    if ui.get_ws_slot_title().is_empty() {
+                        let name = std::path::Path::new(&path)
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("");
+                        ui.set_ws_slot_title(name.into());
+                    }
+                    let is_ch = native::is_chrome_target(&path);
+                    ui.set_ws_slot_target(path.into());
+                    ui.set_ws_slot_is_chrome(is_ch);
+                    if is_ch {
+                        app.sync_ws_chrome_profiles(ui, ui.get_ws_slot_profile().as_str());
+                    }
+                }
+                Ok(())
+            })
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        ui.on_ws_open_app_picker_for_slot(move || {
+            with_app(&state, &weak, |app, ui| {
+                if app.installed_apps.is_empty() {
+                    app.installed_apps = native::installed_apps();
+                }
+                ui.set_app_query("".into());
+                ui.set_app_return_popup(2);
+                app.filter_apps(ui);
+                ui.set_popup(3);
+                Ok(())
+            })
+        });
+    }
     bind!(on_set_island_monitor, |mon| |app, ui| {
         let mut next = app.prefs.clone();
         next.island_monitor = mon.clamp(0, 8);
@@ -2627,13 +3186,22 @@ fn start() -> Result<()> {
         let isl_w = island_ui.as_weak();
         island_ui.on_launch_group(move |group| {
             with_app(&state, &weak, |app, ui| {
-                let links: Vec<Entry> = app
+                if let Some(ws) = app
                     .db
-                    .entries(LINK)?
+                    .workspaces()?
                     .into_iter()
-                    .filter(|e| e.tag.trim() == group.as_str())
-                    .collect();
-                app.launch_entries(ui, links, &format!("grup “{group}”"));
+                    .find(|w| w.name == group.as_str())
+                {
+                    app.launch_workspace_id(ui, ws.id, &ws.name)?;
+                } else {
+                    let links: Vec<Entry> = app
+                        .db
+                        .entries(LINK)?
+                        .into_iter()
+                        .filter(|e| e.tag.trim() == group.as_str())
+                        .collect();
+                    app.launch_entries(ui, links, &format!("grup “{group}”"));
+                }
                 if let Some(isl) = isl_w.upgrade() {
                     isl.set_mode(0);
                     app.island_input_focus = false;
@@ -2688,7 +3256,8 @@ fn start() -> Result<()> {
         with_app(&tick_state, &weak, App::tick)
     });
     if std::env::args_os().any(|arg| arg == "--jendela") {
-        ui.invoke_navigate(9);
+        ui.set_ws_tab(2);
+        ui.invoke_navigate(5);
     } else if std::env::args_os().any(|arg| arg == "--audio") {
         ui.invoke_navigate(10);
     }
