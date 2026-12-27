@@ -1,0 +1,2166 @@
+#![windows_subsystem = "windows"]
+mod ambient;
+mod audio;
+mod focus;
+mod layout;
+mod native;
+mod store;
+mod updater;
+mod windows;
+
+use chrono::{Datelike, Local, Timelike};
+use focus::Focus;
+use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use std::{
+    cell::RefCell,
+    collections::{BTreeSet, HashMap},
+    path::PathBuf,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+use store::{ALARM, Entry, LINK, NOTE, Result, SNIPPET, Settings, Store, TASK};
+slint::include_modules!();
+
+fn model<T: Clone + 'static>(v: Vec<T>) -> ModelRc<T> {
+    Rc::new(VecModel::from(v)).into()
+}
+fn note_excerpt(body: &str) -> String {
+    let (mut total, mut done) = (0usize, 0usize);
+    let mut parts = Vec::new();
+    for raw in body.lines() {
+        let t = raw.trim();
+        if t.is_empty() {
+            continue;
+        }
+        let clean = if let Some(rest) = t.strip_prefix("- [x] ").or_else(|| t.strip_prefix("- [X] ")) {
+            total += 1;
+            done += 1;
+            rest.trim()
+        } else if let Some(rest) = t.strip_prefix("- [ ] ") {
+            total += 1;
+            rest.trim()
+        } else if let Some(rest) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
+            rest.trim()
+        } else {
+            t.trim_start_matches('#').trim()
+        };
+        if !clean.is_empty() && parts.len() < 3 {
+            parts.push(clean);
+        }
+    }
+    let summary = parts.join(" · ");
+    let clipped: String = summary.chars().take(120).collect();
+    if total > 0 {
+        format!("{done}/{total} selesai  ·  {clipped}")
+    } else {
+        clipped
+    }
+}
+fn line(s: &str) -> SharedString {
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(180)
+        .collect::<String>()
+        .into()
+}
+fn count_words(s: &str) -> i32 {
+    s.split_whitespace().count() as i32
+}
+fn parse_note_lines(body: &str) -> Vec<NoteLine> {
+    body.lines()
+        .enumerate()
+        .map(|(i, raw)| {
+            let trimmed = raw.trim_start();
+            if let Some(rest) = trimmed.strip_prefix("# ") {
+                NoteLine {
+                    index: i as i32,
+                    kind: 1,
+                    text: rest.into(),
+                    checked: false,
+                }
+            } else if let Some(rest) = trimmed
+                .strip_prefix("## ")
+                .or_else(|| trimmed.strip_prefix("### "))
+            {
+                NoteLine {
+                    index: i as i32,
+                    kind: 1,
+                    text: rest.into(),
+                    checked: false,
+                }
+            } else if let Some(rest) = trimmed
+                .strip_prefix("- [x] ")
+                .or_else(|| trimmed.strip_prefix("- [X] "))
+            {
+                NoteLine {
+                    index: i as i32,
+                    kind: 3,
+                    text: rest.into(),
+                    checked: true,
+                }
+            } else if let Some(rest) = trimmed.strip_prefix("- [ ] ") {
+                NoteLine {
+                    index: i as i32,
+                    kind: 3,
+                    text: rest.into(),
+                    checked: false,
+                }
+            } else if let Some(rest) = trimmed
+                .strip_prefix("- ")
+                .or_else(|| trimmed.strip_prefix("* "))
+            {
+                NoteLine {
+                    index: i as i32,
+                    kind: 2,
+                    text: rest.into(),
+                    checked: false,
+                }
+            } else {
+                NoteLine {
+                    index: i as i32,
+                    kind: 0,
+                    text: raw.into(),
+                    checked: false,
+                }
+            }
+        })
+        .collect()
+}
+fn toggle_note_checkbox(body: &str, line_idx: usize) -> String {
+    let mut lines: Vec<String> = body.lines().map(str::to_string).collect();
+    if let Some(l) = lines.get_mut(line_idx) {
+        let indent_len = l.len() - l.trim_start().len();
+        let (indent, trimmed) = l.split_at(indent_len);
+        if let Some(rest) = trimmed.strip_prefix("- [ ] ") {
+            *l = format!("{indent}- [x] {rest}");
+        } else if let Some(rest) = trimmed
+            .strip_prefix("- [x] ")
+            .or_else(|| trimmed.strip_prefix("- [X] "))
+        {
+            *l = format!("{indent}- [ ] {rest}");
+        }
+    }
+    lines.join("\n")
+}
+fn item(e: Entry, today_iso: &str) -> Item {
+    let checkable = e.kind == TASK;
+    let is_agenda = matches!(e.kind, TASK | NOTE | ALARM);
+    let remind = e.remind || e.kind == ALARM;
+    let due_text = if is_agenda && e.due > 0 {
+        if remind {
+            store::local_time(e.due, "%Y-%m-%d %H:%M")
+        } else {
+            store::local_time(e.due, "%Y-%m-%d")
+        }
+    } else {
+        String::new()
+    };
+    let detail = if is_agenda {
+        let mut parts = Vec::new();
+        if e.done && e.kind == ALARM {
+            parts.push("Selesai".to_string());
+        }
+        if remind && e.due > 0 {
+            let d = store::local_time(e.due, "%Y-%m-%d");
+            let when = if d == today_iso {
+                format!("Hari ini {}", store::local_time(e.due, "%H:%M"))
+            } else if d == store::shift_day_iso(today_iso, 1) {
+                format!("Besok {}", store::local_time(e.due, "%H:%M"))
+            } else {
+                store::local_time(e.due, "%d/%m • %H:%M")
+            };
+            parts.push(when);
+            let rep = store::repeat_label(e.repeat);
+            if !rep.is_empty() {
+                parts.push(rep.to_string());
+            }
+        } else if e.due > 0 {
+            let d = store::local_time(e.due, "%Y-%m-%d");
+            let label = if d == today_iso {
+                "Hari ini".to_string()
+            } else if d == store::shift_day_iso(today_iso, 1) {
+                "Besok".to_string()
+            } else {
+                store::local_time(e.due, "%d/%m/%Y")
+            };
+            parts.push(label);
+        }
+        let snippet = note_excerpt(&e.body);
+        if !snippet.is_empty() {
+            parts.push(snippet);
+        } else if e.kind == NOTE && e.due == 0 {
+            parts.push(store::local_time(e.changed / 1000, "%d/%m/%Y • %H:%M"));
+        }
+        parts.join("  ·  ").into()
+    } else {
+        line(&e.body)
+    };
+    Item {
+        id: e.id,
+        kind: e.kind,
+        title: e.title.into(),
+        body: e.body.into(),
+        detail,
+        done: e.done,
+        star: e.star,
+        amount: 0.0,
+        tag: e.tag.into(),
+        repeat: e.repeat,
+        due_text: due_text.into(),
+        sessions: e.sessions,
+        remind,
+        checkable,
+        icon: slint::Image::default(),
+    }
+}
+fn matches_query(row: &Item, page: i32, filter: i32, q: &str, tag_filter: &str) -> bool {
+    let filter_ok = if page == 1 || page == 3 || page == 4 {
+        match filter {
+            1 => row.checkable && !row.done,
+            2 => row.remind && !row.done,
+            3 => row.star,
+            4 => row.checkable && row.done,
+            _ => true,
+        }
+    } else {
+        true
+    };
+    let tag_ok = tag_filter.is_empty() || row.tag.as_str() == tag_filter;
+    let query_ok = q.is_empty()
+        || row.title.to_lowercase().contains(q)
+        || row.body.to_lowercase().contains(q)
+        || row.tag.to_lowercase().contains(q);
+    filter_ok && tag_ok && query_ok
+}
+fn format_duration_short(secs: i32) -> String {
+    if secs >= 3600 {
+        format!("{}j", secs / 3600)
+    } else if secs >= 60 {
+        format!("{}m", secs / 60)
+    } else if secs > 0 {
+        format!("{}d", secs)
+    } else {
+        String::new()
+    }
+}
+
+enum ConfirmAction {
+    RemoveItem(Item),
+    ClearClips,
+    ClearUsage,
+    ClearDoneTasks,
+}
+enum ToastAction {
+    Restore(Entry),
+    RevertToggle(i32, String),
+    SnoozeAlarm(i32),
+    InstallUpdate,
+}
+
+struct App {
+    db: Store,
+    dir: PathBuf,
+    prefs: Settings,
+    native: native::Native,
+    audio: audio::AudioEngine,
+    ambient: ambient::AmbientEngine,
+    audio_sources: Vec<String>,
+    audio_devices: Vec<audio::DeviceInfo>,
+    installed_apps: Vec<native::InstalledApp>,
+    icon_cache: HashMap<String, Option<slint::Image>>,
+    snippet_mode: bool,
+    focus_task_ids: Vec<i32>,
+    clips: Vec<String>,
+    focus: Focus,
+    day: String,
+    activity_day: String,
+    activity_week_mode: bool,
+    next_alarm: Option<i64>,
+    last_tick: Instant,
+    last_sample: Instant,
+    toast_until: Instant,
+    toast_action: Option<ToastAction>,
+    confirm: Option<ConfirmAction>,
+    update_rx: Option<std::sync::mpsc::Receiver<updater::UpdateEvent>>,
+    pending_update: Option<updater::UpdateInfo>,
+    auto_update_at: Option<Instant>,
+}
+impl App {
+    fn info(&mut self, ui: &MainWindow, msg: &str, error: bool) {
+        self.toast_action = None;
+        ui.set_toast_action_label("".into());
+        ui.set_error(error);
+        ui.set_toast(msg.into());
+        self.toast_until = Instant::now() + Duration::from_secs(if error { 6 } else { 4 });
+    }
+    fn info_with_action(
+        &mut self,
+        ui: &MainWindow,
+        msg: &str,
+        label: &str,
+        action: ToastAction,
+        secs: u64,
+    ) {
+        self.toast_action = Some(action);
+        ui.set_error(false);
+        ui.set_toast(msg.into());
+        ui.set_toast_action_label(label.into());
+        self.toast_until = Instant::now() + Duration::from_secs(secs);
+    }
+    fn sync_awake(&self) {
+        native::set_awake(self.focus.running() && !self.focus.rest && self.prefs.focus_awake);
+    }
+    fn sync_ambient(&mut self) {
+        let should_play = if self.prefs.ambient_follow_focus {
+            self.focus.running() && !self.focus.rest
+        } else {
+            self.prefs.ambient_mode > 0
+        };
+        self.ambient
+            .update(self.prefs.ambient_mode, self.prefs.ambient_volume, should_play);
+    }
+    fn is_quiet_now(&self) -> bool {
+        let now = Local::now();
+        self.prefs.quiet_hours
+            && native::is_quiet_hours(now.hour(), self.prefs.quiet_start, self.prefs.quiet_end)
+    }
+    fn sync_suasana(&self, ui: &MainWindow) {
+        let now = Local::now();
+        let dark = match self.prefs.theme_mode {
+            1 => true,
+            2 => native::is_sore_time(now.hour(), now.minute()),
+            _ => false,
+        };
+        ui.set_theme_mode(self.prefs.theme_mode);
+        ui.set_dark_theme(dark);
+        native::tint_titlebar(dark);
+        ui.set_clock(format!("{:02}:{:02}", now.hour(), now.minute()).into());
+        ui.set_quiet_hours(self.prefs.quiet_hours);
+        ui.set_quiet_start(self.prefs.quiet_start);
+        ui.set_quiet_end(self.prefs.quiet_end);
+        ui.set_quiet_active(self.is_quiet_now());
+        ui.set_ambient_mode(self.prefs.ambient_mode);
+        ui.set_ambient_volume(self.prefs.ambient_volume);
+        ui.set_ambient_follow(self.prefs.ambient_follow_focus);
+        ui.set_autostart(native::is_autostart());
+        ui.set_auto_check_updates(self.prefs.auto_check_updates);
+        ui.set_update_repo(self.prefs.update_repo.as_str().into());
+    }
+    fn start_update_check(&mut self, ui: &MainWindow, manual: bool) {
+        if self.update_rx.is_some() {
+            return;
+        }
+        ui.set_update_busy(true);
+        if manual {
+            ui.set_update_status("Memeriksa rilis terbaru di GitHub…".into());
+        }
+        let repo = self.prefs.update_repo.clone();
+        self.update_rx = Some(updater::spawn_check(repo));
+    }
+    fn start_update_install(&mut self, ui: &MainWindow) {
+        if self.update_rx.is_some() {
+            return;
+        }
+        let Some(info) = self.pending_update.clone() else {
+            return;
+        };
+        ui.set_update_busy(true);
+        ui.set_update_status(format!("Mengunduh & memverifikasi v{}…", info.version).into());
+        self.info(ui, &format!("Mengunduh pembaruan v{}…", info.version), false);
+        self.update_rx = Some(updater::spawn_install(info, self.dir.clone()));
+    }
+    fn notice(&mut self, ui: &MainWindow, title: &str, msg: &str) {
+        if !self.is_quiet_now() && !self.native.notify(title, msg) && !ui.window().is_visible() {
+            let _ = ui.show();
+            native::front();
+        }
+        self.info(ui, &format!("{title}  •  {msg}"), false);
+        self.toast_until = Instant::now() + Duration::from_secs(20);
+    }
+    fn date(&mut self, ui: &MainWindow) {
+        let now = Local::now();
+        let new_day = now.date_naive().to_string();
+        if self.activity_day.is_empty() || self.activity_day == self.day {
+            self.activity_day = new_day.clone();
+        }
+        self.day = new_day;
+        let days = [
+            "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu",
+        ];
+        let months = [
+            "Januari",
+            "Februari",
+            "Maret",
+            "April",
+            "Mei",
+            "Juni",
+            "Juli",
+            "Agustus",
+            "September",
+            "Oktober",
+            "November",
+            "Desember",
+        ];
+        let date = format!(
+            "{}, {} {} {}",
+            days[now.weekday().num_days_from_monday() as usize],
+            now.day(),
+            months[now.month0() as usize],
+            now.year()
+        );
+        ui.set_today(date.into());
+        ui.set_clock(format!("{:02}:{:02}", now.hour(), now.minute()).into());
+        ui.set_greeting(
+            match now.hour() {
+                4..=10 => "Selamat pagi",
+                11..=14 => "Selamat siang",
+                15..=17 => "Selamat sore",
+                _ => "Selamat malam",
+            }
+            .into(),
+        );
+    }
+    fn sync_windows(&self, ui: &MainWindow) {
+        let options = self.prefs.windows;
+        let status = windows::status();
+        ui.set_pin_on(options.pin);
+        ui.set_zones_on(options.zones);
+        ui.set_use_shift(options.shift);
+        ui.set_pin_key(status.shortcut.into());
+        ui.set_pin_count(status.pinned);
+        ui.set_drag_ok(status.drag);
+        ui.set_keys_ok(status.keys);
+        ui.set_active_layout(options.layout);
+        ui.set_layout_gap(options.gap);
+        ui.set_layout_split(options.split);
+        let pinned: Vec<PinnedItem> = windows::pinned_list()
+            .into_iter()
+            .map(|p| PinnedItem {
+                hwnd: p.hwnd.into(),
+                title: p.title.into(),
+            })
+            .collect();
+        ui.set_pinned_items(model(pinned));
+        let presets: Vec<PresetItem> = self
+            .prefs
+            .layout_presets
+            .iter()
+            .enumerate()
+            .map(|(i, p)| PresetItem {
+                index: i as i32,
+                name: p.name.as_str().into(),
+                summary: format!("{} • {} px", layout::layout_name(p.layout), p.gap).into(),
+                active: p.layout == options.layout
+                    && p.gap == options.gap
+                    && p.split == options.split,
+            })
+            .collect();
+        ui.set_layout_presets(model(presets));
+    }
+    fn app_icon(&mut self, target: &str) -> slint::Image {
+        let key = target.trim().to_lowercase();
+        if key.is_empty() {
+            return slint::Image::default();
+        }
+        self.icon_cache
+            .entry(key)
+            .or_insert_with(|| {
+                native::extract_icon_rgba(target).map(|(w, h, rgba)| {
+                    let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                        &rgba, w, h,
+                    );
+                    slint::Image::from_rgba8(buf)
+                })
+            })
+            .clone()
+            .unwrap_or_default()
+    }
+    fn filter_apps(&mut self, ui: &MainWindow) {
+        let q = ui.get_app_query().trim().to_lowercase();
+        let matches: Vec<(String, String)> = self
+            .installed_apps
+            .iter()
+            .filter(|a| q.is_empty() || a.name.to_lowercase().contains(&q))
+            .map(|a| (a.name.clone(), a.target.clone()))
+            .collect();
+        let picks: Vec<AppPick> = matches
+            .into_iter()
+            .map(|(name, target)| {
+                let icon = self.app_icon(&target);
+                AppPick {
+                    name: name.into(),
+                    target: target.into(),
+                    icon,
+                }
+            })
+            .collect();
+        ui.set_app_picks(model(picks));
+    }
+    fn change_windows(&mut self, ui: &MainWindow, what: &str, value: i32) -> Result<()> {
+        let mut next = self.prefs.clone();
+        let opts = &mut next.windows;
+        match what {
+            "pin" => opts.pin = !opts.pin,
+            "zones" => opts.zones = !opts.zones,
+            "shift" => opts.shift = value != 0,
+            "layout" => opts.layout = value,
+            "gap" => opts.gap = value,
+            "split" => opts.split = value,
+            "clear" => {
+                windows::clear();
+                self.sync_windows(ui);
+                return Ok(());
+            }
+            _ => return Ok(()),
+        }
+        opts.normalize();
+        next.write(&self.dir)?;
+        windows::configure(next.windows);
+        self.prefs = next;
+        self.sync_windows(ui);
+        Ok(())
+    }
+    fn refresh_audio_devices(&mut self, ui: &MainWindow) {
+        self.audio_devices = audio::enumerate_outputs();
+        self.sync_audio(ui);
+    }
+    fn sync_audio(&mut self, ui: &MainWindow) {
+        let snap = self.audio.snapshot(&self.prefs.audio, &self.audio_devices);
+        let mut names = vec![SharedString::from("Default Windows (otomatis)")];
+        let mut source_ids = vec![String::new()];
+        let mut selected = 0i32;
+        for d in &self.audio_devices {
+            if !self.prefs.audio.source_id.is_empty() && d.id == self.prefs.audio.source_id {
+                selected = source_ids.len() as i32;
+            }
+            let label = if d.is_default {
+                format!("{} (Default)", d.name)
+            } else {
+                d.name.clone()
+            };
+            names.push(label.into());
+            source_ids.push(d.id.clone());
+        }
+        self.audio_sources = source_ids;
+        ui.set_audio_on(self.prefs.audio.enabled);
+        ui.set_audio_status(snap.summary.into());
+        ui.set_audio_error(snap.error);
+        ui.set_audio_level(snap.level);
+        ui.set_audio_source_names(model(names));
+        ui.set_audio_source_index(selected);
+        let mut active_count = 0;
+        let mut muted_active = 0;
+        let rows: Vec<AudioOutput> = snap
+            .rows
+            .into_iter()
+            .map(|r| {
+                if r.enabled && !r.is_source && r.connected {
+                    active_count += 1;
+                    if r.muted {
+                        muted_active += 1;
+                    }
+                }
+                AudioOutput {
+                    id: r.id.into(),
+                    name: r.name.into(),
+                    enabled: r.enabled,
+                    volume: r.volume,
+                    muted: r.muted,
+                    delay_ms: r.delay_ms,
+                    connected: r.connected,
+                    is_default: r.is_default,
+                    is_source: r.is_source,
+                    status: r.status.into(),
+                    error: r.error,
+                }
+            })
+            .collect();
+        let presets: Vec<AudioPresetItem> = self
+            .prefs
+            .audio
+            .presets
+            .iter()
+            .enumerate()
+            .map(|(i, p)| AudioPresetItem {
+                index: i as i32,
+                name: p.name.as_str().into(),
+            })
+            .collect();
+        ui.set_audio_active_count(active_count);
+        ui.set_audio_all_muted(active_count > 0 && muted_active == active_count);
+        ui.set_audio_outputs(model(rows));
+        ui.set_audio_presets(model(presets));
+    }
+    fn sync_audio_sessions(&mut self, ui: &MainWindow) {
+        let raw = audio::list_app_sessions();
+        let sessions: Vec<AppSessionItem> = raw
+            .into_iter()
+            .map(|s| {
+                let icon = self.app_icon(&s.exe_path);
+                AppSessionItem {
+                    pid: s.pid as i32,
+                    name: s.name.into(),
+                    volume: s.volume,
+                    muted: s.muted,
+                    icon,
+                }
+            })
+            .collect();
+        ui.set_audio_sessions(model(sessions));
+    }
+    fn save_audio(&mut self, ui: &MainWindow, mut next: audio::AudioOptions) -> Result<()> {
+        next.normalize();
+        let mut prefs = self.prefs.clone();
+        prefs.audio = next;
+        prefs.write(&self.dir)?;
+        self.prefs = prefs;
+        self.audio.configure(self.prefs.audio.clone());
+        self.sync_audio(ui);
+        Ok(())
+    }
+    fn audio_ensure_output<'a>(
+        opts: &'a mut audio::AudioOptions,
+        devices: &[audio::DeviceInfo],
+        id: &str,
+    ) -> &'a mut audio::AudioOutputConfig {
+        if let Some(pos) = opts.outputs.iter().position(|o| o.id == id) {
+            if let Some(d) = devices.iter().find(|d| d.id == id) {
+                opts.outputs[pos].name = d.name.clone();
+            }
+            return &mut opts.outputs[pos];
+        }
+        let name = devices
+            .iter()
+            .find(|d| d.id == id)
+            .map(|d| d.name.clone())
+            .unwrap_or_else(|| id.to_string());
+        opts.outputs.push(audio::AudioOutputConfig {
+            id: id.to_string(),
+            name,
+            enabled: false,
+            volume: 100,
+            muted: false,
+            delay_ms: 0,
+        });
+        opts.outputs.last_mut().unwrap()
+    }
+    fn sync_note_meta(&self, ui: &MainWindow) {
+        let body = ui.get_draft_body();
+        ui.set_note_word_count(count_words(&body));
+        if ui.get_note_preview() {
+            ui.set_note_lines(model(parse_note_lines(&body)));
+        }
+    }
+    fn refresh(&mut self, ui: &MainWindow) -> Result<()> {
+        self.sync_windows(ui);
+        self.sync_suasana(ui);
+        if ui.get_page() == 10 {
+            self.refresh_audio_devices(ui);
+            self.sync_audio_sessions(ui);
+        }
+        self.next_alarm = self.db.next_alarm()?;
+        ui.set_clip_enabled(self.prefs.clipboard);
+        ui.set_tracking(self.prefs.tracking);
+        ui.set_tray(self.prefs.tray);
+        ui.set_hotkey(self.native.hotkey);
+        ui.set_tray_available(self.native.tray_ok);
+        ui.set_duration(self.prefs.focus_minutes);
+        ui.set_focus_goal(self.prefs.focus_goal);
+        ui.set_focus_sound(self.prefs.focus_sound);
+        ui.set_focus_auto_break(self.prefs.focus_auto_break);
+        ui.set_focus_awake(self.prefs.focus_awake);
+        ui.set_break_minutes(self.focus.break_minutes);
+        ui.set_focus_task_title(self.focus.task_title.as_str().into());
+        let (done, min, sessions) = self.db.totals(&self.day)?;
+        ui.set_completed(done);
+        ui.set_minutes(min);
+        ui.set_sessions(sessions);
+        let agenda_raw = self.db.agenda_entries()?;
+        let done_count = agenda_raw
+            .iter()
+            .filter(|t| t.kind == TASK && t.done)
+            .count() as i32;
+        ui.set_done_task_count(done_count);
+        let agenda: Vec<_> = agenda_raw
+            .into_iter()
+            .map(|e| item(e, &self.day))
+            .collect();
+        let pending: Vec<_> = agenda
+            .iter()
+            .filter(|r| r.checkable && !r.done)
+            .cloned()
+            .collect();
+        ui.set_task_count(pending.len() as i32);
+        ui.set_pending(model(pending.clone()));
+
+        // Focus task dropdown
+        let mut f_names = vec![SharedString::from("Tanpa tugas")];
+        let mut f_ids = vec![0i32];
+        let mut f_idx = 0i32;
+        for t in &pending {
+            if t.id == self.focus.task_id {
+                f_idx = f_ids.len() as i32;
+            }
+            f_names.push(t.title.clone());
+            f_ids.push(t.id);
+        }
+        self.focus_task_ids = f_ids;
+        ui.set_focus_task_names(model(f_names));
+        ui.set_focus_task_index(f_idx);
+
+        // Weekly focus data (Ringkasan)
+        let page = ui.get_page();
+        if page == 0 {
+            let week = self.db.focus_week(&self.day)?;
+            let max_m = week.iter().map(|r| r.1).max().unwrap_or(1).max(1);
+            let sum_m: i32 = week.iter().map(|r| r.1).sum();
+            let bars: Vec<DayBar> = week
+                .into_iter()
+                .map(|(d, m, _)| DayBar {
+                    today: d == self.day,
+                    label: store::short_day_label(&d).into(),
+                    value: m,
+                    detail: if m > 0 { format!("{m}m").into() } else { "".into() },
+                    fraction: m as f32 / max_m as f32,
+                })
+                .collect();
+            ui.set_week_focus_minutes(sum_m);
+            ui.set_week_tasks_done(self.db.done_tasks_week(&self.day)?);
+            ui.set_focus_week(model(bars));
+            let next_up: Vec<Item> = agenda
+                .iter()
+                .filter(|e| e.remind && !e.done)
+                .cloned()
+                .collect();
+            ui.set_next_up(model(next_up));
+            let note_items: Vec<&Item> = agenda
+                .iter()
+                .filter(|n| !n.checkable)
+                .collect();
+            ui.set_note_count(note_items.len() as i32);
+            let pinned: Vec<Item> = agenda
+                .iter()
+                .filter(|n| n.star && !n.checkable)
+                .take(2)
+                .cloned()
+                .collect();
+            ui.set_pinned_notes(model(pinned));
+        }
+
+        // Dynamic tag/group chips for Agenda / Peluncur / Snippet
+        if matches!(page, TASK | NOTE | ALARM) {
+            let tags: BTreeSet<String> = agenda
+                .iter()
+                .map(|e| e.tag.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .collect();
+            let tag_list: Vec<SharedString> = tags.into_iter().map(Into::into).collect();
+            ui.set_tag_options(model(tag_list));
+        } else if page == LINK || (page == 6 && self.snippet_mode) {
+            let tk = if page == LINK { LINK } else { SNIPPET };
+            let all = self.db.entries(tk)?;
+            let tags: BTreeSet<String> = all
+                .iter()
+                .map(|e| e.tag.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .collect();
+            let tag_list: Vec<SharedString> = tags.into_iter().map(Into::into).collect();
+            ui.set_tag_options(model(tag_list));
+        } else {
+            ui.set_tag_options(model(Vec::new()));
+        }
+
+        ui.set_snippet_mode(self.snippet_mode);
+        let mut rows = match page {
+            TASK | NOTE | ALARM => agenda,
+            LINK => {
+                let mut list: Vec<Item> = self
+                    .db
+                    .entries(LINK)?
+                    .into_iter()
+                    .map(|e| item(e, &self.day))
+                    .collect();
+                for row in &mut list {
+                    row.icon = self.app_icon(row.body.as_str());
+                }
+                list
+            }
+            6 if self.snippet_mode => self
+                .db
+                .entries(SNIPPET)?
+                .into_iter()
+                .map(|e| item(e, &self.day))
+                .collect(),
+            6 => self
+                .clips
+                .iter()
+                .enumerate()
+                .map(|(i, body)| Item {
+                    kind: 6,
+                    id: i as i32,
+                    title: line(body),
+                    body: body.as_str().into(),
+                    detail: format!("{} karakter", body.chars().count()).into(),
+                    ..Default::default()
+                })
+                .collect(),
+            7 => {
+                ui.set_activity_week_mode(self.activity_week_mode);
+                ui.set_activity_can_next(self.activity_day < self.day);
+                let label = if self.activity_day == self.day {
+                    "Hari ini".to_string()
+                } else if self.activity_day == store::shift_day_iso(&self.day, -1) {
+                    "Kemarin".to_string()
+                } else {
+                    chrono::NaiveDate::parse_from_str(&self.activity_day, "%Y-%m-%d")
+                        .map(|d| d.format("%d/%m/%Y").to_string())
+                        .unwrap_or_else(|_| self.activity_day.clone())
+                };
+                ui.set_activity_date_label(label.into());
+                let apps = if self.activity_week_mode {
+                    let daily = self.db.usage_daily_totals(&self.day, 7)?;
+                    let max_s = daily.iter().map(|r| r.1).max().unwrap_or(1).max(1);
+                    let bars: Vec<DayBar> = daily
+                        .into_iter()
+                        .map(|(d, s)| DayBar {
+                            today: d == self.day,
+                            label: store::short_day_label(&d).into(),
+                            value: s,
+                            detail: format_duration_short(s).into(),
+                            fraction: s as f32 / max_s as f32,
+                        })
+                        .collect();
+                    ui.set_activity_week(model(bars));
+                    self.db.usage_range(&self.day, 7)?
+                } else {
+                    self.db.usage(&self.activity_day)?
+                };
+                let max = apps.first().map_or(1, |r| r.1).max(1);
+                apps.into_iter()
+                    .map(|(name, secs)| Item {
+                        kind: 7,
+                        title: store::friendly_app_name(&name).into(),
+                        amount: secs as f32 / max as f32,
+                        detail: format!("{} j  {} m  {} d", secs / 3600, secs / 60 % 60, secs % 60)
+                            .into(),
+                        ..Default::default()
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        let q = ui.get_query().trim().to_lowercase();
+        let tf = ui.get_tag_filter();
+        rows.retain(|r| matches_query(r, page, ui.get_filter(), &q, tf.as_str()));
+        ui.set_items(model(rows));
+        Ok(())
+    }
+    fn create(&mut self, ui: &MainWindow, kind: i32) {
+        ui.set_edit_id(0);
+        ui.set_edit_kind(kind);
+        ui.set_draft_title("".into());
+        ui.set_draft_body("".into());
+        ui.set_draft_tag("".into());
+        ui.set_draft_due_text("".into());
+        ui.set_draft_repeat(0);
+        ui.set_draft_star(false);
+        ui.set_draft_checkable(kind != NOTE);
+        ui.set_draft_remind(kind == ALARM);
+        ui.set_draft_dirty(false);
+        ui.set_confirm_discard(false);
+        ui.set_note_preview(false);
+        if kind == ALARM {
+            ui.set_draft_due_text(store::preset_alarm_str("15").into());
+        }
+        self.sync_note_meta(ui);
+        ui.set_toast("".into());
+        ui.set_toast_action_label("".into());
+        ui.set_popup(1);
+    }
+    fn action(&mut self, ui: &MainWindow, action: &str, row: Item) -> Result<()> {
+        match action {
+            "check" => {
+                self.db.toggle(row.id, &self.day)?;
+                self.refresh(ui)?;
+                if !row.done {
+                    self.info_with_action(
+                        ui,
+                        "Tugas ditandai selesai.",
+                        "Urungkan",
+                        ToastAction::RevertToggle(row.id, self.day.clone()),
+                        6,
+                    );
+                }
+            }
+            "focus" => {
+                if self.focus.running() {
+                    self.focus.task_id = row.id;
+                    self.focus.task_title = row.title.to_string();
+                } else {
+                    let mins = self.prefs.focus_minutes;
+                    self.focus = Focus::new_focus(mins).with_task(row.id, row.title.to_string());
+                    self.render_clock(ui);
+                }
+                ui.invoke_navigate(0);
+                self.info(ui, &format!("Fokus ditautkan: {}", row.title), false);
+            }
+            "snooze5" | "snooze15" => {
+                let mins = if action == "snooze5" { 5 } else { 15 };
+                self.db.snooze_alarm(row.id, mins, Local::now().timestamp())?;
+                self.refresh(ui)?;
+                self.info(ui, &format!("Pengingat ditunda {mins} menit."), false);
+            }
+            "edit" => {
+                ui.set_edit_kind(row.kind);
+                ui.set_edit_id(row.id);
+                ui.set_draft_title(row.title);
+                ui.set_draft_body(row.body);
+                ui.set_draft_tag(row.tag);
+                ui.set_draft_due_text(row.due_text);
+                ui.set_draft_repeat(row.repeat);
+                ui.set_draft_star(row.star);
+                ui.set_draft_checkable(row.checkable);
+                ui.set_draft_remind(row.remind);
+                ui.set_draft_dirty(false);
+                ui.set_confirm_discard(false);
+                ui.set_note_preview(false);
+                self.sync_note_meta(ui);
+                ui.set_toast("".into());
+                ui.set_toast_action_label("".into());
+                ui.set_popup(1);
+            }
+            "remove" => {
+                ui.set_warning(
+                    format!(
+                        "Hapus “{}” dari daftar? Tindakan ini dapat diurungkan singkat setelah dihapus.",
+                        row.title.chars().take(70).collect::<String>()
+                    )
+                    .into(),
+                );
+                self.confirm = Some(ConfirmAction::RemoveItem(row));
+                ui.set_popup(2);
+            }
+            "open" => native::open(&row.body)?,
+            "copy" => {
+                self.native.copy(&row.body)?;
+                self.info(ui, "Teks disalin.", false);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    fn change_setting(&mut self, ui: &MainWindow, cmd: &str) -> Result<()> {
+        let mut next = self.prefs.clone();
+        match cmd {
+            "tray" => next.tray = !next.tray,
+            "tracking" => next.tracking = !next.tracking,
+            "clipboard" => next.clipboard = !next.clipboard,
+            "focus-sound" => next.focus_sound = !next.focus_sound,
+            "focus-auto-break" => next.focus_auto_break = !next.focus_auto_break,
+            "focus-awake" => next.focus_awake = !next.focus_awake,
+            "ambient-follow" => next.ambient_follow_focus = !next.ambient_follow_focus,
+            "quiet-hours" => next.quiet_hours = !next.quiet_hours,
+            "auto-update" => next.auto_check_updates = !next.auto_check_updates,
+            "autostart" => {
+                let target = !native::is_autostart();
+                native::set_autostart(target)?;
+                next.autostart_asked = true;
+                next.write(&self.dir)?;
+                self.prefs = next;
+                self.sync_suasana(ui);
+                self.info(
+                    ui,
+                    if target {
+                        "Sorela akan mulai otomatis bersama Windows."
+                    } else {
+                        "Mulai otomatis Windows dinonaktifkan."
+                    },
+                    false,
+                );
+                return Ok(());
+            }
+            _ => return Ok(()),
+        }
+        self.native.listen(next.clipboard)?;
+        if let Err(e) = next.write(&self.dir) {
+            let _ = self.native.listen(self.prefs.clipboard);
+            return Err(e);
+        }
+        if !next.clipboard {
+            self.clips.clear();
+            self.confirm = None;
+            if ui.get_page() == 6 {
+                ui.set_query("".into());
+            }
+        }
+        if self.prefs.tracking != next.tracking {
+            self.last_sample = Instant::now();
+        }
+        self.prefs = next;
+        self.sync_awake();
+        self.sync_ambient();
+        self.refresh(ui)
+    }
+    fn command(&mut self, ui: &MainWindow, cmd: &str) -> Result<()> {
+        match cmd {
+            "quick" => {
+                self.db
+                    .save_entry(0, TASK, &ui.get_quick(), "", false, 0, "", 0)?;
+                ui.set_quick("".into());
+                self.refresh(ui)?;
+            }
+            "save" => {
+                let kind = ui.get_edit_kind();
+                let body = ui.get_draft_body();
+                if matches!(kind, TASK | NOTE | ALARM) {
+                    let remind = ui.get_draft_remind();
+                    let due_txt = ui.get_draft_due_text();
+                    let due = if remind {
+                        store::parse_due(&due_txt)?
+                    } else {
+                        store::parse_date_optional(&due_txt)?
+                    };
+                    self.db.save_agenda(
+                        ui.get_edit_id(),
+                        ui.get_draft_checkable(),
+                        &ui.get_draft_title(),
+                        &body,
+                        ui.get_draft_star(),
+                        due,
+                        remind,
+                        &ui.get_draft_tag(),
+                        ui.get_draft_repeat(),
+                    )?;
+                } else {
+                    self.db.save_entry(
+                        ui.get_edit_id(),
+                        kind,
+                        &ui.get_draft_title(),
+                        &body,
+                        ui.get_draft_star(),
+                        0,
+                        &ui.get_draft_tag(),
+                        0,
+                    )?;
+                }
+                ui.set_popup(0);
+                ui.set_draft_dirty(false);
+                ui.set_confirm_discard(false);
+                ui.set_query("".into());
+                ui.set_filter(0);
+                ui.set_tag_filter("".into());
+                self.refresh(ui)?;
+                self.info(ui, "Berhasil disimpan.", false);
+            }
+            "copy-note" => {
+                let text = format!("{}\n\n{}", ui.get_draft_title(), ui.get_draft_body());
+                self.native.copy(text.trim())?;
+                self.info(ui, "Isi catatan disalin.", false);
+            }
+            "export-note" => {
+                let title = ui.get_draft_title();
+                let content = format!("# {}\n\n{}\n", title.trim(), ui.get_draft_body());
+                if let Some(dest) = native::save_note_file(&title, &content)? {
+                    self.info(ui, &format!("Diekspor ke {dest}"), false);
+                }
+            }
+            "browse" => {
+                if let Some(path) = native::browse() {
+                    if ui.get_draft_title().is_empty() {
+                        let name = std::path::Path::new(&path)
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("");
+                        ui.set_draft_title(name.into());
+                    }
+                    ui.set_draft_body(path.into());
+                }
+            }
+            "play" => {
+                self.focus.toggle(Instant::now());
+                self.sync_awake();
+                self.sync_ambient();
+                self.render_clock(ui);
+            }
+            "reset" => {
+                let tid = self.focus.task_id;
+                let ttitle = self.focus.task_title.clone();
+                if self.focus.rest {
+                    self.focus = Focus::new_break(self.focus.break_minutes);
+                } else {
+                    self.focus = Focus::new_focus(self.focus.minutes).with_task(tid, ttitle);
+                }
+                self.sync_awake();
+                self.sync_ambient();
+                self.render_clock(ui);
+            }
+            "clipboard" | "tracking" | "tray" | "focus-sound" | "focus-auto-break"
+            | "focus-awake" | "ambient-follow" | "quiet-hours" | "autostart"
+            | "auto-update" => self.change_setting(ui, cmd)?,
+            "check-update" => self.start_update_check(ui, true),
+            "install-update" => self.start_update_install(ui),
+            "data" => native::open(&self.dir.to_string_lossy())?,
+            "exit" => slint::quit_event_loop()?,
+            "clear-done" => {
+                self.confirm = Some(ConfirmAction::ClearDoneTasks);
+                ui.set_warning(
+                    "Hapus semua tugas yang sudah selesai? Tindakan ini tidak dapat dibatalkan."
+                        .into(),
+                );
+                ui.set_popup(2);
+            }
+            "clear" => {
+                if ui.get_page() == 6 {
+                    self.confirm = Some(ConfirmAction::ClearClips);
+                    ui.set_warning(
+                        "Hapus semua teks dari riwayat Sorela? Clipboard Windows tidak berubah."
+                            .into(),
+                    );
+                } else {
+                    self.confirm = Some(ConfirmAction::ClearUsage);
+                    ui.set_warning("Hapus data aktivitas aplikasi untuk semua tanggal?".into());
+                }
+                ui.set_popup(2);
+            }
+            "confirm" => {
+                let mut undo = None;
+                match self.confirm.take() {
+                    Some(ConfirmAction::RemoveItem(row)) => {
+                        if row.kind == 6 {
+                            self.clips.retain(|s| s != row.body.as_str());
+                        } else if let Some(removed) = self.db.remove(row.id)? {
+                            undo = Some(ToastAction::Restore(removed));
+                        }
+                    }
+                    Some(ConfirmAction::ClearClips) => self.clips.clear(),
+                    Some(ConfirmAction::ClearUsage) => self.db.clear_usage()?,
+                    Some(ConfirmAction::ClearDoneTasks) => {
+                        let n = self.db.clear_done_tasks()?;
+                        ui.set_popup(0);
+                        self.refresh(ui)?;
+                        self.info(ui, &format!("{n} tugas selesai dihapus."), false);
+                        return Ok(());
+                    }
+                    None => {}
+                }
+                ui.set_popup(0);
+                self.refresh(ui)?;
+                if let Some(act) = undo {
+                    self.info_with_action(ui, "Data dihapus.", "Urungkan", act, 7);
+                } else {
+                    self.info(ui, "Data dihapus.", false);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    fn run_toast_action(&mut self, ui: &MainWindow) -> Result<()> {
+        let Some(action) = self.toast_action.take() else {
+            return Ok(());
+        };
+        ui.set_toast("".into());
+        ui.set_toast_action_label("".into());
+        match action {
+            ToastAction::Restore(entry) => {
+                self.db.restore_entry(&entry)?;
+                self.refresh(ui)?;
+                self.info(ui, "Data dikembalikan.", false);
+            }
+            ToastAction::RevertToggle(id, day) => {
+                self.db.toggle(id, &day)?;
+                self.refresh(ui)?;
+            }
+            ToastAction::SnoozeAlarm(id) => {
+                self.db.snooze_alarm(id, 15, Local::now().timestamp())?;
+                self.refresh(ui)?;
+                self.info(ui, "Pengingat ditunda 15 menit.", false);
+            }
+            ToastAction::InstallUpdate => {
+                self.start_update_install(ui);
+            }
+        }
+        Ok(())
+    }
+    fn render_clock(&self, ui: &MainWindow) {
+        let (txt, fraction) = self.focus.display(Instant::now());
+        if ui.get_timer().as_str() != txt {
+            ui.set_timer(txt.into());
+        }
+        ui.set_progress(fraction);
+        ui.set_running(self.focus.running());
+        ui.set_resting(self.focus.rest);
+        ui.set_break_minutes(self.focus.break_minutes);
+        ui.set_focus_task_title(self.focus.task_title.as_str().into());
+    }
+    fn set_minutes(&mut self, ui: &MainWindow, minutes: i32) -> Result<()> {
+        if self.focus.running() {
+            return Ok(());
+        }
+        let tid = self.focus.task_id;
+        let ttitle = self.focus.task_title.clone();
+        if minutes > 0 {
+            let mut next = self.prefs.clone();
+            next.focus_minutes = minutes.clamp(1, 120);
+            next.write(&self.dir)?;
+            self.prefs = next;
+            ui.set_duration(self.prefs.focus_minutes);
+            self.focus = Focus::new_focus(self.prefs.focus_minutes).with_task(tid, ttitle);
+        } else {
+            self.focus = Focus::new_break(5);
+        }
+        self.render_clock(ui);
+        Ok(())
+    }
+    fn set_break(&mut self, ui: &MainWindow, minutes: i32) -> Result<()> {
+        if self.focus.running() {
+            return Ok(());
+        }
+        self.focus = Focus::new_break(minutes.clamp(1, 60));
+        self.render_clock(ui);
+        Ok(())
+    }
+    fn set_focus_goal(&mut self, ui: &MainWindow, goal: i32) -> Result<()> {
+        let mut next = self.prefs.clone();
+        next.focus_goal = goal.clamp(1, 12);
+        next.write(&self.dir)?;
+        self.prefs = next;
+        ui.set_focus_goal(self.prefs.focus_goal);
+        Ok(())
+    }
+
+    fn tick(&mut self, ui: &MainWindow) -> Result<()> {
+        if let Some(text) = windows::take_notice() {
+            if !ui.window().is_visible() {
+                self.native.notify("Sorela", &text);
+            }
+            self.info(ui, &text, false);
+            self.sync_windows(ui);
+        }
+        let flags = native::events();
+        if flags & native::EXIT != 0 {
+            slint::quit_event_loop()?;
+            return Ok(());
+        }
+        if flags & native::RESTORE != 0 {
+            self.native.add_icon();
+            ui.set_tray_available(self.native.tray_ok);
+            if !self.native.tray_ok {
+                ui.show()?;
+            }
+        }
+        if flags & native::SHOW != 0 {
+            ui.show()?;
+            ui.window().set_minimized(false);
+            native::front();
+        }
+        if flags & native::CLIP != 0
+            && self.prefs.clipboard
+            && let Some(text) = native::read_clip()
+        {
+            self.clips.retain(|x| *x != text);
+            self.clips.insert(0, text);
+            self.clips.truncate(20);
+            if ui.get_page() == 6 {
+                self.refresh(ui)?;
+            }
+        }
+        let now = Instant::now();
+        if now >= self.toast_until && !ui.get_toast().is_empty() {
+            self.toast_action = None;
+            ui.set_toast("".into());
+            ui.set_toast_action_label("".into());
+        }
+        if self.focus.running() {
+            if self.focus.left(now).is_zero() {
+                if self.prefs.focus_sound && !self.is_quiet_now() {
+                    native::play_chime();
+                }
+                if self.focus.rest {
+                    self.focus = Focus::new_focus(self.prefs.focus_minutes);
+                    self.sync_awake();
+                    self.sync_ambient();
+                    self.notice(ui, "Istirahat selesai", "Siap memulai sesi baru?");
+                } else {
+                    let minutes = self.focus.minutes;
+                    let tid = self.focus.task_id;
+                    let today_str = Local::now().date_naive().to_string();
+                    self.db.complete_focus_task(&today_str, minutes, tid)?;
+                    let (_, _, sess) = self.db.totals(&today_str)?;
+                    let break_mins = if sess > 0 && sess % 4 == 0 { 15 } else { 5 };
+                    self.focus = Focus::new_break(break_mins);
+                    if self.prefs.focus_auto_break {
+                        self.focus.toggle(now);
+                    }
+                    self.sync_awake();
+                    self.sync_ambient();
+                    self.notice(
+                        ui,
+                        "Sesi fokus selesai",
+                        &format!("Saatnya istirahat selama {break_mins} menit."),
+                    );
+                }
+                self.refresh(ui)?;
+            }
+            self.render_clock(ui);
+        }
+        if ui.get_page() == 10 && ui.window().is_visible() && self.prefs.audio.enabled {
+            let snap = self.audio.snapshot(&self.prefs.audio, &self.audio_devices);
+            ui.set_audio_level(snap.level);
+        }
+        if let Some(at) = self.auto_update_at
+            && now >= at
+        {
+            self.auto_update_at = None;
+            if self.prefs.auto_check_updates {
+                self.start_update_check(ui, false);
+            }
+        }
+        let update_event = self.update_rx.as_ref().and_then(|rx| match rx.try_recv() {
+            Ok(ev) => Some(Ok(ev)),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err(())),
+        });
+        if let Some(res) = update_event {
+            self.update_rx = None;
+            ui.set_update_busy(false);
+            if let Ok(ev) = res {
+                match ev {
+                    updater::UpdateEvent::UpToDate(v) => {
+                        self.pending_update = None;
+                        ui.set_update_available(false);
+                        ui.set_update_status(format!("Sudah versi terbaru (v{v}).").into());
+                    }
+                    updater::UpdateEvent::Available(info) => {
+                        let ver = info.version.clone();
+                        self.pending_update = Some(info);
+                        ui.set_update_available(true);
+                        ui.set_update_status(format!("Versi baru v{ver} tersedia.").into());
+                        self.info_with_action(
+                            ui,
+                            &format!("Update Sorela v{ver} tersedia."),
+                            "Pasang",
+                            ToastAction::InstallUpdate,
+                            18,
+                        );
+                    }
+                    updater::UpdateEvent::Installing(ver) => {
+                        ui.set_update_status(format!("Memasang v{ver} & membuka ulang…").into());
+                        let _ = slint::quit_event_loop();
+                    }
+                    updater::UpdateEvent::Error(msg) => {
+                        ui.set_update_status(msg.as_str().into());
+                    }
+                }
+            }
+        }
+        if self.last_tick.elapsed() < Duration::from_secs(1) {
+            return Ok(());
+        }
+        self.last_tick = now;
+        if ui.get_page() == 9 && ui.window().is_visible() {
+            ui.set_pin_count(windows::status().pinned);
+        }
+        if ui.get_page() == 10 && ui.window().is_visible() {
+            let snap = self.audio.snapshot(&self.prefs.audio, &self.audio_devices);
+            ui.set_audio_level(snap.level);
+            ui.set_audio_status(snap.summary.into());
+            ui.set_audio_error(snap.error);
+        }
+        let local = Local::now();
+        self.sync_suasana(ui);
+        if self.day != local.date_naive().to_string() || local.minute() == 0 && local.second() <= 1
+        {
+            self.date(ui);
+            self.refresh(ui)?;
+        }
+        if self.next_alarm.is_some_and(|t| t <= local.timestamp()) {
+            let now_ts = local.timestamp();
+            let due = self.db.due(now_ts)?;
+            if !due.is_empty() {
+                let quiet = self.is_quiet_now();
+                if self.prefs.focus_sound && !quiet {
+                    native::play_chime();
+                }
+                let first_id = due[0].0;
+                let message = due
+                    .iter()
+                    .map(|r| r.1.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" • ");
+                for (id, _, _, _) in &due {
+                    self.db.fire_alarm(*id, now_ts)?;
+                }
+                if !quiet && !self.native.notify("Pengingat", &message) && !ui.window().is_visible() {
+                    let _ = ui.show();
+                    native::front();
+                }
+                self.info_with_action(
+                    ui,
+                    &format!("Pengingat  •  {message}"),
+                    "Tunda 15m",
+                    ToastAction::SnoozeAlarm(first_id),
+                    25,
+                );
+                self.refresh(ui)?;
+            }
+        }
+        if self.prefs.tracking && self.last_sample.elapsed() >= Duration::from_secs(10) {
+            let seconds = self.last_sample.elapsed().as_secs().min(10) as i32;
+            self.last_sample = now;
+            if let Some(app) = native::active_app() {
+                self.db.log_app(&self.day, &app, seconds)?;
+                if ui.get_page() == 7 && !self.activity_week_mode && self.activity_day == self.day
+                {
+                    self.refresh(ui)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn with_app(
+    state: &Rc<RefCell<App>>,
+    window: &slint::Weak<MainWindow>,
+    f: impl FnOnce(&mut App, &MainWindow) -> Result<()>,
+) {
+    if let (Some(ui), Ok(mut app)) = (window.upgrade(), state.try_borrow_mut())
+        && let Err(e) = f(&mut app, &ui)
+    {
+        app.info(&ui, &e.to_string(), true);
+    }
+}
+fn start() -> Result<()> {
+    let Some(native) = native::Native::new()? else {
+        return Ok(());
+    };
+    let ui = MainWindow::new()?;
+    #[cfg(not(feature = "ui-test"))]
+    let dir = store::data_dir()?;
+    #[cfg(feature = "ui-test")]
+    let dir =
+        PathBuf::from(std::env::var_os("RK_SHOTS").ok_or("Tentukan RK_SHOTS untuk pengujian UI")?)
+            .join(format!(
+                "test-{}-{}",
+                std::process::id(),
+                Local::now().timestamp_micros()
+            ));
+    std::fs::create_dir_all(&dir)?;
+    let prefs = Settings::read(&dir)?;
+    windows::init(native.hwnd, prefs.windows);
+    let mut audio_engine = audio::AudioEngine::new();
+    audio_engine.configure(prefs.audio.clone());
+    let mut app = App {
+        db: Store::open(&dir.join("sorela.sqlite3"))?,
+        dir,
+        native,
+        audio: audio_engine,
+        ambient: ambient::AmbientEngine::new(),
+        audio_sources: Vec::new(),
+        audio_devices: Vec::new(),
+        installed_apps: Vec::new(),
+        icon_cache: HashMap::new(),
+        snippet_mode: false,
+        focus_task_ids: Vec::new(),
+        focus: Focus::new(prefs.focus_minutes),
+        prefs,
+        clips: Vec::new(),
+        day: String::new(),
+        activity_day: String::new(),
+        activity_week_mode: false,
+        next_alarm: None,
+        last_tick: Instant::now(),
+        last_sample: Instant::now(),
+        toast_until: Instant::now(),
+        toast_action: None,
+        confirm: None,
+        update_rx: None,
+        pending_update: None,
+        auto_update_at: if cfg!(feature = "ui-test") {
+            None
+        } else {
+            Some(Instant::now() + Duration::from_secs(4))
+        },
+    };
+    ui.set_app_version(updater::APP_VERSION.into());
+    ui.set_update_status(format!("Versi terpasang: v{}", updater::APP_VERSION).into());
+    if app.native.listen(app.prefs.clipboard).is_err() {
+        app.prefs.clipboard = false;
+        app.info(&ui, "Riwayat clipboard tidak tersedia.", true);
+    }
+    app.prefs.write(&app.dir)?;
+    app.date(&ui);
+    app.sync_suasana(&ui);
+    app.sync_ambient();
+    app.refresh(&ui)?;
+    app.render_clock(&ui);
+    #[cfg(not(feature = "ui-test"))]
+    if !app.prefs.autostart_asked && !native::is_autostart() {
+        ui.set_popup(4);
+    }
+    let state = Rc::new(RefCell::new(app));
+    macro_rules! bind {
+        ($event:ident, |$($arg:ident),*| $func:expr)=>{
+            {let state=state.clone();let weak=ui.as_weak();
+            ui.$event(move |$($arg),*|with_app(&state,&weak,$func));}
+        };
+    }
+    bind!(on_windows_change, |what, value| |app, ui| app
+        .change_windows(ui, &what, value));
+    bind!(on_windows_unpin_one, |hwnd| |app, ui| {
+        if windows::unpin_one(hwnd.as_str()) {
+            app.info(ui, "Sematan jendela dilepas.", false);
+        } else {
+            app.info(ui, "Gagal melepas sematan jendela.", true);
+        }
+        app.sync_windows(ui);
+        Ok(())
+    });
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        ui.on_windows_refresh_pins(move || {
+            if let (Some(ui), Ok(app)) = (weak.upgrade(), state.try_borrow()) {
+                app.sync_windows(&ui);
+            }
+        });
+    }
+    bind!(on_windows_save_preset, |raw_name| |app, ui| {
+        let cur = app.prefs.windows;
+        let name = if raw_name.trim().is_empty() {
+            format!("{} {}%", layout::layout_name(cur.layout), cur.split)
+        } else {
+            raw_name.trim().to_string()
+        };
+        let mut preset = layout::LayoutPreset {
+            name,
+            layout: cur.layout,
+            gap: cur.gap,
+            split: cur.split,
+        };
+        preset.normalize();
+        let mut next = app.prefs.clone();
+        if let Some(existing) = next
+            .layout_presets
+            .iter_mut()
+            .find(|p| p.name.eq_ignore_ascii_case(&preset.name))
+        {
+            *existing = preset;
+        } else {
+            if next.layout_presets.len() >= 8 {
+                return Err("Maksimal 8 preset tata letak.".into());
+            }
+            next.layout_presets.push(preset);
+        }
+        next.write(&app.dir)?;
+        app.prefs = next;
+        app.sync_windows(ui);
+        app.info(ui, "Preset tata letak disimpan.", false);
+        Ok(())
+    });
+    bind!(on_windows_apply_preset, |idx| |app, ui| {
+        if let Some(p) = app.prefs.layout_presets.get(idx.max(0) as usize).cloned() {
+            let mut next = app.prefs.clone();
+            next.windows.layout = p.layout;
+            next.windows.gap = p.gap;
+            next.windows.split = p.split;
+            next.windows.normalize();
+            next.write(&app.dir)?;
+            windows::configure(next.windows);
+            app.prefs = next;
+            app.sync_windows(ui);
+            app.info(ui, &format!("Preset “{}” diterapkan.", p.name), false);
+        }
+        Ok(())
+    });
+    bind!(on_windows_delete_preset, |idx| |app, ui| {
+        let i = idx.max(0) as usize;
+        if i < app.prefs.layout_presets.len() {
+            let mut next = app.prefs.clone();
+            next.layout_presets.remove(i);
+            next.write(&app.dir)?;
+            app.prefs = next;
+            app.sync_windows(ui);
+            app.info(ui, "Preset dihapus.", false);
+        }
+        Ok(())
+    });
+    bind!(on_open_app_picker, |return_popup| |app, ui| {
+        if app.installed_apps.is_empty() {
+            app.installed_apps = native::installed_apps();
+        }
+        ui.set_app_query("".into());
+        ui.set_app_return_popup(return_popup);
+        app.filter_apps(ui);
+        ui.set_popup(3);
+        Ok(())
+    });
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        ui.on_filter_app_picker(move || {
+            if let (Some(ui), Ok(mut app)) = (weak.upgrade(), state.try_borrow_mut()) {
+                app.filter_apps(&ui);
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        ui.on_refresh_app_picker(move || {
+            if let (Some(ui), Ok(mut app)) = (weak.upgrade(), state.try_borrow_mut()) {
+                app.icon_cache.clear();
+                app.installed_apps = native::installed_apps();
+                app.filter_apps(&ui);
+                let count = app.installed_apps.len();
+                app.info(&ui, &format!("{count} aplikasi ditemukan."), false);
+            }
+        });
+    }
+    bind!(on_pick_installed_app, |pick| |app, ui| {
+        if ui.get_app_return_popup() == 0 {
+            app.create(ui, LINK);
+        }
+        ui.set_draft_title(pick.name);
+        ui.set_draft_body(pick.target);
+        ui.set_popup(1);
+        Ok(())
+    });
+    bind!(on_launch_group, |group| |app, ui| {
+        let links: Vec<Entry> = app
+            .db
+            .entries(LINK)?
+            .into_iter()
+            .filter(|e| e.tag.trim() == group.as_str())
+            .collect();
+        let mut opened = 0;
+        let mut failed = 0;
+        for entry in &links {
+            if native::open(&entry.body).is_ok() {
+                opened += 1;
+            } else {
+                failed += 1;
+            }
+        }
+        if failed > 0 {
+            app.info(
+                ui,
+                &format!("Grup “{group}”: {opened} dibuka, {failed} gagal."),
+                true,
+            );
+        } else {
+            app.info(
+                ui,
+                &format!("Membuka {opened} pintasan di grup “{group}”."),
+                false,
+            );
+        }
+        Ok(())
+    });
+    bind!(on_set_snippet_mode, |enabled| |app, ui| {
+        app.snippet_mode = enabled;
+        ui.set_query("".into());
+        ui.set_tag_filter("".into());
+        ui.set_filter(0);
+        app.refresh(ui)
+    });
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        ui.on_audio_toggle(move || {
+            with_app(&state, &weak, |app, ui| {
+                let mut next = app.prefs.audio.clone();
+                next.enabled = !next.enabled;
+                app.save_audio(ui, next)
+            })
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        ui.on_audio_refresh(move || {
+            with_app(&state, &weak, |app, ui| {
+                app.refresh_audio_devices(ui);
+                Ok(())
+            })
+        });
+    }
+    bind!(on_audio_select_source, |idx| |app, ui| {
+        if let Some(id) = app.audio_sources.get(idx.max(0) as usize).cloned() {
+            let mut next = app.prefs.audio.clone();
+            next.source_id = id;
+            app.save_audio(ui, next)?;
+        }
+        Ok(())
+    });
+    bind!(on_audio_output_toggle, |id| |app, ui| {
+        let mut next = app.prefs.audio.clone();
+        let row = App::audio_ensure_output(&mut next, &app.audio_devices, id.as_str());
+        row.enabled = !row.enabled;
+        app.save_audio(ui, next)
+    });
+    bind!(on_audio_output_volume, |id, vol| |app, ui| {
+        let id_str = id.to_string();
+        let vol = vol.clamp(0, 100);
+        let m = ui.get_audio_outputs();
+        if let Some(vec_model) = m.as_any().downcast_ref::<VecModel<AudioOutput>>() {
+            for i in 0..vec_model.row_count() {
+                if let Some(mut it) = vec_model.row_data(i)
+                    && it.id.as_str() == id_str
+                {
+                    if it.is_source {
+                        audio::set_endpoint_volume(&id_str, vol);
+                        it.volume = vol;
+                        vec_model.set_row_data(i, it);
+                        return Ok(());
+                    }
+                    break;
+                }
+            }
+        }
+        let mut next = app.prefs.audio.clone();
+        let row = App::audio_ensure_output(&mut next, &app.audio_devices, &id_str);
+        if row.volume == vol {
+            return Ok(());
+        }
+        row.volume = vol;
+        let mut prefs = app.prefs.clone();
+        prefs.audio = next;
+        prefs.audio.normalize();
+        app.audio.set_volume(&id_str, vol);
+        prefs.write(&app.dir)?;
+        app.prefs = prefs;
+        let m = ui.get_audio_outputs();
+        if let Some(vec_model) = m.as_any().downcast_ref::<VecModel<AudioOutput>>() {
+            for i in 0..vec_model.row_count() {
+                if let Some(mut it) = vec_model.row_data(i)
+                    && it.id.as_str() == id_str
+                {
+                    it.volume = vol;
+                    vec_model.set_row_data(i, it);
+                    break;
+                }
+            }
+        }
+        Ok(())
+    });
+    bind!(on_audio_output_mute, |id| |app, ui| {
+        let id_str = id.to_string();
+        let m = ui.get_audio_outputs();
+        if let Some(vec_model) = m.as_any().downcast_ref::<VecModel<AudioOutput>>() {
+            for i in 0..vec_model.row_count() {
+                if let Some(mut it) = vec_model.row_data(i)
+                    && it.id.as_str() == id_str
+                {
+                    if it.is_source {
+                        let next_muted = !it.muted;
+                        audio::set_endpoint_mute(&id_str, next_muted);
+                        it.muted = next_muted;
+                        vec_model.set_row_data(i, it);
+                        return Ok(());
+                    }
+                    break;
+                }
+            }
+        }
+        let mut next = app.prefs.audio.clone();
+        let row = App::audio_ensure_output(&mut next, &app.audio_devices, &id_str);
+        row.muted = !row.muted;
+        app.save_audio(ui, next)
+    });
+    bind!(on_audio_output_delay, |id, delay_ms| |app, ui| {
+        let id_str = id.to_string();
+        let d = delay_ms.clamp(0, 300);
+        let mut next = app.prefs.audio.clone();
+        let row = App::audio_ensure_output(&mut next, &app.audio_devices, &id_str);
+        row.delay_ms = d;
+        app.audio.set_delay(&id_str, d);
+        app.save_audio(ui, next)
+    });
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        ui.on_audio_mute_all(move || {
+            with_app(&state, &weak, |app, ui| {
+                let mut next = app.prefs.audio.clone();
+                let active_ids: Vec<String> = next
+                    .outputs
+                    .iter()
+                    .filter(|o| o.enabled && o.id != app.prefs.audio.source_id)
+                    .map(|o| o.id.clone())
+                    .collect();
+                let all_muted = !active_ids.is_empty()
+                    && active_ids.iter().all(|id| {
+                        next.outputs
+                            .iter()
+                            .find(|o| &o.id == id)
+                            .is_some_and(|o| o.muted)
+                    });
+                for o in &mut next.outputs {
+                    if active_ids.contains(&o.id) {
+                        o.muted = !all_muted;
+                    }
+                }
+                app.save_audio(ui, next)
+            })
+        });
+    }
+    bind!(on_audio_test_output, |id| |app, ui| {
+        audio::test_output_chime(id.to_string());
+        app.info(ui, "Memutar uji bunyi…", false);
+        Ok(())
+    });
+    bind!(on_audio_save_preset, |raw_name| |app, ui| {
+        let name = if raw_name.trim().is_empty() {
+            format!("Grup {}", app.prefs.audio.presets.len() + 1)
+        } else {
+            raw_name.trim().to_string()
+        };
+        let mut next = app.prefs.audio.clone();
+        let snapshot: Vec<audio::AudioOutputConfig> = next
+            .outputs
+            .iter()
+            .filter(|o| o.enabled)
+            .cloned()
+            .collect();
+        if snapshot.is_empty() {
+            return Err("Aktifkan minimal 1 output sebelum menyimpan grup.".into());
+        }
+        let preset = audio::AudioPreset {
+            name,
+            outputs: snapshot,
+        };
+        if let Some(ex) = next
+            .presets
+            .iter_mut()
+            .find(|p| p.name.eq_ignore_ascii_case(&preset.name))
+        {
+            *ex = preset;
+        } else {
+            if next.presets.len() >= 8 {
+                return Err("Maksimal 8 grup audio.".into());
+            }
+            next.presets.push(preset);
+        }
+        app.save_audio(ui, next)?;
+        app.info(ui, "Grup output audio disimpan.", false);
+        Ok(())
+    });
+    bind!(on_audio_apply_preset, |idx| |app, ui| {
+        if let Some(preset) = app.prefs.audio.presets.get(idx.max(0) as usize).cloned() {
+            let mut next = app.prefs.audio.clone();
+            for o in &mut next.outputs {
+                o.enabled = false;
+            }
+            for saved in preset.outputs {
+                let row = App::audio_ensure_output(&mut next, &app.audio_devices, &saved.id);
+                row.enabled = true;
+                row.volume = saved.volume;
+                row.muted = saved.muted;
+                row.delay_ms = saved.delay_ms;
+            }
+            app.save_audio(ui, next)?;
+            app.info(ui, &format!("Grup “{}” diterapkan.", preset.name), false);
+        }
+        Ok(())
+    });
+    bind!(on_audio_delete_preset, |idx| |app, ui| {
+        let i = idx.max(0) as usize;
+        if i < app.prefs.audio.presets.len() {
+            let mut next = app.prefs.audio.clone();
+            next.presets.remove(i);
+            app.save_audio(ui, next)?;
+            app.info(ui, "Grup audio dihapus.", false);
+        }
+        Ok(())
+    });
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        ui.on_audio_refresh_sessions(move || {
+            if let (Some(ui), Ok(mut app)) = (weak.upgrade(), state.try_borrow_mut()) {
+                app.sync_audio_sessions(&ui);
+            }
+        });
+    }
+    bind!(on_audio_set_app_volume, |pid, vol| |app, ui| {
+        let p = pid.max(0) as u32;
+        let v = vol.clamp(0, 100);
+        audio::set_app_session_volume(p, v);
+        let m = ui.get_audio_sessions();
+        if let Some(vm) = m.as_any().downcast_ref::<VecModel<AppSessionItem>>() {
+            for i in 0..vm.row_count() {
+                if let Some(mut s) = vm.row_data(i)
+                    && s.pid == pid
+                {
+                    s.volume = v;
+                    vm.set_row_data(i, s);
+                    break;
+                }
+            }
+        }
+        let _ = app;
+        Ok(())
+    });
+    bind!(on_audio_set_app_mute, |pid, muted| |app, ui| {
+        audio::set_app_session_mute(pid.max(0) as u32, muted);
+        app.sync_audio_sessions(ui);
+        Ok(())
+    });
+    bind!(on_set_ambient_mode, |mode| |app, ui| {
+        let mut next = app.prefs.clone();
+        next.ambient_mode = mode.clamp(0, 3);
+        next.write(&app.dir)?;
+        app.prefs = next;
+        app.sync_ambient();
+        app.sync_suasana(ui);
+        Ok(())
+    });
+    bind!(on_set_ambient_volume, |vol| |app, ui| {
+        let mut next = app.prefs.clone();
+        next.ambient_volume = vol.clamp(0, 100);
+        next.write(&app.dir)?;
+        app.prefs = next;
+        app.sync_ambient();
+        app.sync_suasana(ui);
+        Ok(())
+    });
+    bind!(on_set_theme_mode, |mode| |app, ui| {
+        let mut next = app.prefs.clone();
+        next.theme_mode = mode.clamp(0, 2);
+        next.write(&app.dir)?;
+        app.prefs = next;
+        app.sync_suasana(ui);
+        Ok(())
+    });
+    bind!(on_set_quiet_hour, |is_start, delta| |app, ui| {
+        let mut next = app.prefs.clone();
+        if is_start {
+            next.quiet_start = (next.quiet_start + delta).rem_euclid(24);
+        } else {
+            next.quiet_end = (next.quiet_end + delta).rem_euclid(24);
+        }
+        next.write(&app.dir)?;
+        app.prefs = next;
+        app.sync_suasana(ui);
+        Ok(())
+    });
+    bind!(on_autostart_answer, |accept| |app, ui| {
+        let mut next = app.prefs.clone();
+        next.autostart_asked = true;
+        if accept {
+            native::set_autostart(true)?;
+        }
+        next.write(&app.dir)?;
+        app.prefs = next;
+        ui.set_popup(0);
+        app.sync_suasana(ui);
+        app.info(
+            ui,
+            if accept {
+                "Sorela akan mulai otomatis saat Windows login."
+            } else {
+                "Kamu dapat mengaktifkannya kapan saja di Pengaturan."
+            },
+            false,
+        );
+        Ok(())
+    });
+    bind!(on_audio_output_forget, |id| |app, ui| {
+        let mut next = app.prefs.audio.clone();
+        next.outputs.retain(|o| o.id != id.as_str());
+        app.save_audio(ui, next)
+    });
+    bind!(on_command, |cmd| |app, ui| app.command(ui, &cmd));
+    bind!(on_action, |act, row| |app, ui| app.action(ui, &act, row));
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        ui.on_refresh(move || with_app(&state, &weak, App::refresh));
+    }
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        ui.on_toast_action(move || with_app(&state, &weak, App::run_toast_action));
+    }
+    bind!(on_create, |kind| |app, ui| {
+        app.create(ui, kind);
+        Ok(())
+    });
+    bind!(on_set_minutes, |m| |app, ui| app.set_minutes(ui, m));
+    bind!(on_set_break, |m| |app, ui| app.set_break(ui, m));
+    bind!(on_set_focus_goal, |g| |app, ui| app.set_focus_goal(ui, g));
+    bind!(on_set_focus_task, |idx| |app, ui| {
+        let id = app
+            .focus_task_ids
+            .get(idx.max(0) as usize)
+            .copied()
+            .unwrap_or(0);
+        let title = if id > 0 {
+            app.db
+                .entry(id)?
+                .map(|e| e.title)
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        app.focus.task_id = id;
+        app.focus.task_title = title;
+        app.render_clock(ui);
+        Ok(())
+    });
+    let weak = ui.as_weak();
+    ui.on_reminder_preset(move |p| {
+        if let Some(ui) = weak.upgrade() {
+            ui.set_draft_due_text(store::preset_alarm_str(p.as_str()).into());
+            ui.set_draft_dirty(true);
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_reminder_shift(move |days, mins| {
+        if let Some(ui) = weak.upgrade() {
+            let next = store::shift_alarm_str(ui.get_draft_due_text().as_str(), i64::from(days), i64::from(mins));
+            ui.set_draft_due_text(next.into());
+            ui.set_draft_dirty(true);
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_toggle_draft_remind(move || {
+        if let Some(ui) = weak.upgrade() {
+            let next = !ui.get_draft_remind();
+            ui.set_draft_remind(next);
+            if next && !ui.get_draft_due_text().contains(':') {
+                ui.set_draft_due_text(store::preset_alarm_str("15").into());
+            } else if !next && ui.get_draft_due_text().contains(':') {
+                let d: String = ui.get_draft_due_text().chars().take(10).collect();
+                ui.set_draft_due_text(d.into());
+            }
+            ui.set_draft_dirty(true);
+        }
+    });
+    let weak = ui.as_weak();
+    let st_due = state.clone();
+    ui.on_task_due_preset(move |p| {
+        if let (Some(ui), Ok(app)) = (weak.upgrade(), st_due.try_borrow()) {
+            let val = match p.as_str() {
+                "today" => app.day.clone(),
+                "tomorrow" => store::shift_day_iso(&app.day, 1),
+                "+3" => store::shift_day_iso(&app.day, 3),
+                _ => String::new(),
+            };
+            ui.set_draft_due_text(val.into());
+            ui.set_draft_dirty(true);
+        }
+    });
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        ui.on_draft_edited(move || {
+            if let (Some(ui), Ok(app)) = (weak.upgrade(), state.try_borrow()) {
+                if matches!(ui.get_edit_kind(), TASK | NOTE | ALARM) {
+                    ui.set_draft_dirty(true);
+                    ui.set_confirm_discard(false);
+                    app.sync_note_meta(&ui);
+                }
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        ui.on_note_preview_toggle(move || {
+            if let (Some(ui), Ok(app)) = (weak.upgrade(), state.try_borrow()) {
+                let next = !ui.get_note_preview();
+                ui.set_note_preview(next);
+                app.sync_note_meta(&ui);
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        ui.on_note_toggle_check(move |idx| {
+            if let (Some(ui), Ok(app)) = (weak.upgrade(), state.try_borrow()) {
+                let updated = toggle_note_checkbox(ui.get_draft_body().as_str(), idx.max(0) as usize);
+                ui.set_draft_body(updated.into());
+                ui.set_draft_dirty(true);
+                app.sync_note_meta(&ui);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_note_attempt_close(move || {
+            if let Some(ui) = weak.upgrade() {
+                if ui.get_popup() == 1 && matches!(ui.get_edit_kind(), TASK | NOTE | ALARM) && ui.get_draft_dirty() {
+                    ui.set_confirm_discard(true);
+                } else {
+                    ui.set_confirm_discard(false);
+                    ui.set_draft_dirty(false);
+                    ui.set_popup(0);
+                }
+            }
+        });
+    }
+    bind!(on_activity_shift, |delta| |app, ui| {
+        if delta == 0 {
+            app.activity_day = app.day.clone();
+        } else {
+            let cand = store::shift_day_iso(&app.activity_day, i64::from(delta));
+            if cand <= app.day {
+                app.activity_day = cand;
+            }
+        }
+        app.refresh(ui)
+    });
+    bind!(on_activity_mode, |week_mode| |app, ui| {
+        app.activity_week_mode = week_mode;
+        app.refresh(ui)
+    });
+
+    let keep = state.clone();
+    ui.window().on_close_requested(move || {
+        if let Ok(app) = keep.try_borrow()
+            && !(app.prefs.tray && app.native.tray_ok)
+        {
+            let _ = slint::quit_event_loop();
+        }
+        slint::CloseRequestResponse::HideWindow
+    });
+    let timer = Timer::default();
+    let weak = ui.as_weak();
+    let tick_state = state.clone();
+    timer.start(TimerMode::Repeated, Duration::from_millis(250), move || {
+        with_app(&tick_state, &weak, App::tick)
+    });
+    if std::env::args_os().any(|arg| arg == "--jendela") {
+        ui.invoke_navigate(9);
+    } else if std::env::args_os().any(|arg| arg == "--audio") {
+        ui.invoke_navigate(10);
+    }
+    ui.show()?;
+    state.borrow().sync_suasana(&ui);
+    #[cfg(feature = "ui-test")]
+    let _test = ui_test::exercise(&ui, &state);
+    let result = slint::run_event_loop_until_quit();
+    native::set_awake(false);
+    state.borrow_mut().ambient.shutdown();
+    state.borrow_mut().audio.shutdown();
+    windows::shutdown();
+    result?;
+    Ok(())
+}
+fn main() {
+    if let Err(err) = start() {
+        #[cfg(not(feature = "ui-test"))]
+        native::alert(&err.to_string());
+        #[cfg(feature = "ui-test")]
+        panic!("{err}");
+    }
+}
+
+#[cfg(feature = "ui-test")]
+mod ui_test;

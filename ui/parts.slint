@@ -1,0 +1,537 @@
+export struct Item {
+    id: int, kind: int, title: string, body: string, detail: string,
+    done: bool, star: bool, amount: float,
+    tag: string, repeat: int, due-text: string, sessions: int,
+    remind: bool, checkable: bool,
+    icon: image,
+}
+export struct DayBar {
+    label: string, value: int, detail: string, fraction: float, today: bool,
+}
+export struct NoteLine {
+    index: int, kind: int, text: string, checked: bool,
+}
+
+export global C {
+    in-out property <bool> dark: false;
+    // Warm Alabaster Linen (light) / Smoked Pine Charcoal (dark)
+    out property <color> paper: dark ? #121514 : #f6f3ee;
+    out property <color> sidebar: dark ? #0e1110 : #ede8df;
+    out property <color> surface: dark ? #1a1f1d : #fffefb;
+    out property <color> soft: dark ? #222826 : #ebe5db;
+    out property <color> subtle: dark ? #171c1a : #f2eee7;
+    out property <color> hover: dark ? #242b29 : #ece7de;
+    out property <color> nav-active: dark ? #1f2624 : #e2dcd1;
+    out property <color> track: dark ? #272e2b : #e6e0d5;
+    out property <color> line: dark ? #2a312f : #dfd8cb;
+    out property <color> key-lip: dark ? #111514 : #cbc3b5;
+    out property <color> ink: dark ? #edeae3 : #1e2321;
+    out property <color> muted: dark ? #939991 : #6c675f;
+    // Deep verdigris pine primary + Sorela golden dusk amber accent
+    out property <color> teal: dark ? #61bba7 : #1b5e54;
+    out property <color> teal-btn: dark ? #1f6f62 : #1b5e54;
+    out property <color> teal-hover: dark ? #258374 : #144941;
+    out property <color> pale: dark ? #1c342f : #e0ece7;
+    out property <color> amber: dark ? #f0b36a : #d4832c;
+    out property <color> amber-bg: dark ? #322619 : #f5e6d1;
+    out property <color> amber-fg: dark ? #f0b36a : #995216;
+    out property <color> coral: dark ? #ee886f : #b3422b;
+    out property <color> danger-bg: dark ? #39211c : #f7e6e1;
+    out property <color> danger-hover: dark ? #492a23 : #f2d5cd;
+    // Restrained warm stone for secondary badges (no pastel lavender!)
+    out property <color> purple-bg: dark ? #252927 : #e8e2d8;
+    out property <color> purple-fg: dark ? #c3c6be : #524e47;
+}
+
+export component T inherits Text {
+    color: C.ink;
+    font-size: 13px;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+export component Mono inherits Text {
+    color: C.ink;
+    font-family: "Cascadia Mono";
+    font-size: 12px;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+export component Panel inherits Rectangle {
+    background: C.surface;
+    border-radius: 12px;
+    border-color: C.line;
+    border-width: 1px;
+}
+
+export component Keycap inherits Rectangle {
+    in property <string> label;
+    height: 21px;
+    width: max(22px, txt.preferred-width + 12px);
+    border-radius: 5px;
+    background: C.surface;
+    border-width: 1px;
+    border-color: C.line;
+    Rectangle {
+        x: 1px; y: parent.height - 2px;
+        width: parent.width - 2px; height: 2px;
+        border-bottom-left-radius: 4px; border-bottom-right-radius: 4px;
+        background: C.key-lip;
+    }
+    txt := Mono {
+        x: 0px; y: -0.5px; width: parent.width; height: parent.height;
+        text: root.label; font-size: 10px; font-weight: 600;
+        color: C.ink; horizontal-alignment: center;
+    }
+}
+
+export component Chip inherits Rectangle {
+    in property <string> label;
+    in property <color> fg: C.muted;
+    in property <color> bg: C.soft;
+    in property <bool> dot: false;
+    in property <color> dot-color: C.teal;
+    height: 20px;
+    width: txt.preferred-width + (dot ? 22px : 14px);
+    border-radius: 5px;
+    background: bg;
+    if root.dot : Rectangle {
+        x: 7px; y: 7.5px; width: 5px; height: 5px;
+        border-radius: 2.5px; background: root.dot-color;
+    }
+    txt := T {
+        x: root.dot ? 15px : 7px;
+        text: root.label; color: root.fg; font-size: 11px; font-weight: 550; height: 20px;
+    }
+}
+
+export component Toggle inherits Rectangle {
+    in property <bool> on;
+    callback toggle();
+    width: 38px; height: 21px;
+    border-radius: 10.5px;
+    background: on ? C.teal-btn : (C.dark ? #323b38 : #c4bdb0);
+    animate background { duration: 120ms; }
+    Rectangle {
+        width: 15px; height: 15px; border-radius: 7.5px;
+        background: #fffefb;
+        x: root.on ? 20px : 3px; y: 3px;
+        animate x { duration: 120ms; easing: ease-out; }
+    }
+    TouchArea { mouse-cursor: pointer; clicked => { root.toggle(); } }
+}
+
+export component SegTrack inherits Rectangle {
+    height: 30px;
+    width: seg-inner.preferred-width + 6px;
+    horizontal-stretch: 0;
+    border-radius: 8px;
+    background: C.soft;
+    border-width: 1px;
+    border-color: C.line;
+    seg-inner := HorizontalLayout {
+        x: 2px; y: 2px;
+        width: self.preferred-width; height: parent.height - 4px;
+        spacing: 2px;
+        @children
+    }
+}
+
+export component SegBtn inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    in property <bool> enabled: true;
+    in property <image> glyph;
+    in property <bool> has-icon: glyph.width > 0;
+    callback clicked();
+    height: 24px;
+    width: label == "" ? 28px : seg-row.preferred-width + 18px;
+    border-radius: 6px;
+    opacity: enabled ? 1 : 0.45;
+    background: active ? C.surface : (touch.has-hover ? C.hover : transparent);
+    border-width: active ? 1px : 0px;
+    border-color: C.line;
+    accessible-role: button;
+    accessible-label: label;
+    seg-row := HorizontalLayout {
+        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+        width: min(parent.width - 6px, self.preferred-width); height: 18px;
+        spacing: 5px; cross-axis-alignment: center;
+        if root.has-icon : Image { width: 13px; height: 13px; source: root.glyph; colorize: root.active ? C.ink : C.muted; }
+        if root.label != "" : T {
+            text: root.label; font-size: 12px;
+            font-weight: root.active ? 600 : 500;
+            color: root.active ? C.ink : C.muted;
+        }
+    }
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component Stepper inherits Rectangle {
+    in property <string> label;
+    in property <bool> can-dec: true;
+    in property <bool> can-inc: true;
+    in property <bool> enabled: true;
+    in property <length> value-width: 46px;
+    in property <color> value-color: C.ink;
+    callback dec();
+    callback inc();
+    height: 28px;
+    width: value-width + 54px;
+    border-radius: 7px;
+    background: C.soft;
+    border-width: 1px;
+    border-color: C.line;
+    opacity: enabled ? 1 : 0.45;
+    HorizontalLayout {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        spacing: 0px; cross-axis-alignment: center;
+        Rectangle {
+            width: 26px; height: parent.height;
+            border-top-left-radius: 6px; border-bottom-left-radius: 6px;
+            background: dec-t.has-hover && root.enabled && root.can-dec ? C.hover : transparent;
+            T {
+                text: "−"; font-size: 13px; font-weight: 600;
+                horizontal-alignment: center;
+                color: root.enabled && root.can-dec ? C.ink : C.muted;
+            }
+            dec-t := TouchArea {
+                enabled: root.enabled && root.can-dec;
+                mouse-cursor: pointer;
+                clicked => { root.dec(); }
+            }
+        }
+        Rectangle { width: 1px; height: 14px; background: C.line; }
+        Mono {
+            text: root.label; width: root.value-width;
+            font-size: 11px; font-weight: 600;
+            horizontal-alignment: center;
+            color: root.value-color;
+        }
+        Rectangle { width: 1px; height: 14px; background: C.line; }
+        Rectangle {
+            width: 26px; height: parent.height;
+            border-top-right-radius: 6px; border-bottom-right-radius: 6px;
+            background: inc-t.has-hover && root.enabled && root.can-inc ? C.hover : transparent;
+            T {
+                text: "+"; font-size: 13px; font-weight: 600;
+                horizontal-alignment: center;
+                color: root.enabled && root.can-inc ? C.ink : C.muted;
+            }
+            inc-t := TouchArea {
+                enabled: root.enabled && root.can-inc;
+                mouse-cursor: pointer;
+                clicked => { root.inc(); }
+            }
+        }
+    }
+}
+
+export component Btn inherits Rectangle {
+    in property <string> label;
+    in property <image> glyph;
+    in property <bool> primary;
+    in property <bool> accent;
+    in property <bool> quiet;
+    in property <bool> danger;
+    in property <bool> active;
+    in property <bool> enabled: true;
+    in property <bool> inverse;
+    in property <bool> has-icon: glyph.width > 0;
+    out property <bool> hovering: touch.has-hover;
+    callback clicked();
+    property <color> fg: inverse ? #fffefb : danger ? C.coral : primary ? #fffefb : accent ? #1d1912 : active ? C.teal : quiet ? C.muted : C.ink;
+    height: 34px;
+    width: label == "" ? 32px : content.preferred-width + 22px;
+    horizontal-stretch: 0;
+    border-radius: 7px;
+    opacity: enabled ? 1 : 0.45;
+    background: primary ? (touch.has-hover ? C.teal-hover : C.teal-btn) :
+        accent ? (touch.has-hover ? #f4bc76 : #eaa552) :
+        inverse ? (touch.has-hover ? #ffffff36 : #ffffff1d) :
+        danger ? (touch.has-hover ? C.danger-hover : C.danger-bg) :
+        active ? C.pale : touch.has-hover ? C.hover : quiet ? transparent : C.surface;
+    border-width: !primary && !accent && !quiet && !active && !danger && !inverse ? 1px : 0px;
+    border-color: C.line;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { if (enabled) { root.clicked(); } }
+    content := HorizontalLayout {
+        cross-axis-alignment: center;
+        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+        width: min(parent.width - 8px, self.preferred-width); height: 20px;
+        spacing: 6px;
+        if root.has-icon : Image { width: 15px; height: 15px; source: root.glyph; colorize: root.fg; }
+        if root.label != "" : T { text: root.label; font-weight: 550; font-size: 12.5px; color: root.fg; }
+    }
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component Nav inherits Rectangle {
+    in property <int> page;
+    in property <int> selected;
+    in property <string> label;
+    in property <image> glyph;
+    in property <int> count;
+    in property <bool> compact;
+    callback clicked(int);
+    height: compact ? 33px : 35px;
+    property <bool> chosen: page == selected;
+    background: chosen ? C.nav-active : (tap.has-hover ? C.hover : transparent);
+    border-radius: 7px;
+    if chosen : Rectangle {
+        x: 0px; y: (parent.height - 16px) / 2;
+        width: 3px; height: 16px; border-radius: 1.5px;
+        background: C.amber;
+    }
+    HorizontalLayout {
+        cross-axis-alignment: center;
+        padding-left: 12px; padding-right: 10px; spacing: 10px;
+        Image {
+            source: root.glyph; width: 16px; height: 16px;
+            colorize: root.chosen ? C.ink : C.muted;
+        }
+        T {
+            text: root.label; font-size: 13px;
+            color: root.chosen ? C.ink : C.muted;
+            font-weight: root.chosen ? 600 : 450;
+        }
+        if root.count > 0 : Mono {
+            text: root.count; font-size: 11px; font-weight: 600;
+            color: root.chosen ? C.amber-fg : C.muted;
+            horizontal-alignment: right; width: 22px;
+        }
+    }
+    tap := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(root.page); } }
+}
+
+export component Field inherits Rectangle {
+    in-out property <string> value <=> entry.text;
+    in property <string> hint;
+    in property <bool> search;
+    callback accepted();
+    callback edited();
+    forward-focus: entry;
+    height: 36px;
+    border-radius: 7px; border-width: 1px;
+    border-color: entry.has-focus ? C.teal : C.line;
+    background: C.surface;
+    if root.search : Image { x: 11px; y: (parent.height - 15px) / 2; source: @image-url("icons/search.svg"); width: 15px; height: 15px; colorize: C.muted; }
+    if entry.text == "" : T { x: entry.x; width: entry.width; height: parent.height; text: root.hint; color: C.muted; font-size: 13px; }
+    entry := TextInput {
+        x: root.search ? 34px : 11px;
+        width: parent.width - self.x - 11px; height: parent.height;
+        color: C.ink; font-size: 13px; single-line: true; vertical-alignment: center;
+        accepted => { root.accepted(); } edited => { root.edited(); }
+    }
+}
+
+export component SwitchRow inherits Rectangle {
+    in property <string> title;
+    in property <string> detail;
+    in property <bool> on;
+    callback clicked();
+    height: 60px;
+    HorizontalLayout {
+        cross-axis-alignment: center;
+        spacing: 14px;
+        VerticalLayout {
+            horizontal-stretch: 1; alignment: center; spacing: 2px;
+            T { text: root.title; font-weight: 600; font-size: 13px; height: 19px; }
+            T { text: root.detail; color: C.muted; font-size: 12px; height: 17px; }
+        }
+        Toggle { on: root.on; toggle => { root.clicked(); } }
+    }
+    TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component WeekChart inherits VerticalLayout {
+    in property <[DayBar]> days;
+    in property <bool> compact;
+    spacing: 4px;
+    HorizontalLayout {
+        vertical-stretch: 1;
+        spacing: compact ? 6px : 10px;
+        for bar in root.days : VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 3px;
+            if !root.compact && bar.value > 0 : Mono {
+                text: bar.detail; font-size: 10px; color: C.muted;
+                horizontal-alignment: center; height: 13px;
+            }
+            if !root.compact && bar.value == 0 : Rectangle { height: 13px; }
+            Rectangle {
+                vertical-stretch: 1;
+                min-height: root.compact ? 22px : 28px;
+                // Baseline hairline rule
+                Rectangle {
+                    x: 0px; y: parent.height - 1px;
+                    width: parent.width; height: 1px; background: C.line;
+                }
+                // Delicate centered vertical bar (or subtle resting tick when 0)
+                Rectangle {
+                    width: root.compact ? 12px : 18px;
+                    x: (parent.width - self.width) / 2;
+                    height: bar.value > 0 ? max(4px, (parent.height - 2px) * max(0.0, min(1.0, bar.fraction))) : 2px;
+                    y: parent.height - 1px - self.height;
+                    border-top-left-radius: 3px; border-top-right-radius: 3px;
+                    background: bar.value == 0 ? C.line : (bar.today ? C.amber : C.teal);
+                    opacity: bar.value == 0 ? 0.8 : (bar.today ? 1 : 0.72);
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        height: 20px;
+        spacing: compact ? 6px : 10px;
+        for bar in root.days : Rectangle {
+            horizontal-stretch: 1;
+            height: parent.height;
+            T {
+                x: 0px; y: 0px; width: parent.width; height: 14px;
+                text: bar.label; font-size: 11px;
+                font-weight: bar.today ? 650 : 450;
+                color: bar.today ? C.ink : C.muted;
+                horizontal-alignment: center;
+                overflow: clip;
+            }
+            Rectangle {
+                width: 4px; height: 3px;
+                x: (parent.width - 4px) / 2; y: 16px;
+                border-radius: 1.5px;
+                background: bar.today ? C.amber : transparent;
+            }
+        }
+    }
+}
+
+export component Row inherits Rectangle {
+    in property <Item> item;
+    in property <bool> compact;
+    callback act(string, Item);
+    property <bool> hovered: hit.has-hover || check-area.has-hover || btn-focus.hovering || btn-sn5.hovering || btn-sn15.hovering || btn-act.hovering || btn-edit.hovering || btn-del.hovering;
+    height: compact ? 44px : 56px;
+    background: root.hovered ? C.hover : transparent;
+    border-radius: 7px;
+    Rectangle { height: 1px; y: parent.height - 1px; x: 4px; width: parent.width - 8px; background: C.line; opacity: 0.7; }
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.act(root.item.kind == 5 ? "open" : (root.item.kind == 6 || root.item.kind == 2) ? "copy" : "edit", root.item); }
+    }
+    HorizontalLayout {
+        cross-axis-alignment: center;
+        padding-left: 8px; padding-right: 4px; spacing: 10px;
+        Rectangle {
+            height: root.item.kind == 5 && root.item.icon.width > 0 ? 22px : 18px;
+            width: root.item.checkable ? 18px : (root.item.kind == 5 && root.item.icon.width > 0 ? 22px : 16px);
+            border-radius: 5px;
+            border-color: !root.item.checkable ? transparent : (root.item.done || check-area.has-hover ? C.teal : (C.dark ? #4c5753 : #b8b0a1));
+            border-width: root.item.checkable ? 1.5px : 0px;
+            background: root.item.checkable && root.item.done ? C.teal-btn : transparent;
+            if root.item.checkable && root.item.done : Image { width: 11px; height: 11px; source: @image-url("icons/check.svg"); colorize: #fffefb; }
+            check-area := TouchArea {
+                enabled: root.item.checkable;
+                visible: root.item.checkable;
+                mouse-cursor: pointer;
+                clicked => { root.act("check", root.item); }
+            }
+            if root.item.kind == 5 && root.item.icon.width > 0 : Image {
+                width: 22px; height: 22px; source: root.item.icon;
+                image-fit: contain;
+            }
+            if !root.item.checkable && !(root.item.kind == 5 && root.item.icon.width > 0) : Image {
+                width: 16px; height: 16px;
+                colorize: root.item.remind && !root.item.done ? C.amber-fg : C.muted;
+                source: root.item.remind ? @image-url("icons/bell.svg") :
+                        root.item.kind == 3 ? @image-url("icons/note.svg") :
+                        root.item.kind == 5 ? @image-url("icons/launch.svg") : @image-url("icons/clip.svg");
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1; alignment: center; spacing: 1px;
+            T {
+                text: root.item.title; font-size: 13.5px; font-weight: root.item.done ? 450 : 520; height: 19px;
+                color: root.item.done ? C.muted : C.ink;
+                if root.item.done && root.item.checkable : Rectangle {
+                    height: 1px; width: min(parent.width, parent.preferred-width); x: 0px; background: C.muted;
+                }
+            }
+            if root.item.detail != "" && (!root.compact || root.item.remind) : Text {
+                text: root.item.detail; color: C.muted;
+                font-family: (root.item.kind == 2 || root.item.kind == 6 || root.item.kind == 5) ? "Cascadia Mono" : "Segoe UI Variable Text";
+                font-size: (root.item.kind == 2 || root.item.kind == 6 || root.item.kind == 5) ? 11px : 12px;
+                height: 16px; vertical-alignment: center; overflow: elide;
+            }
+        }
+        if root.item.remind && root.item.checkable && !root.item.done : Image {
+            width: 13px; height: 13px; source: @image-url("icons/bell.svg"); colorize: C.amber-fg;
+        }
+        if root.item.tag != "" && !root.compact : Chip {
+            label: root.item.tag; dot: true;
+            dot-color: root.item.star ? C.amber : C.teal;
+        }
+        if root.item.checkable && root.item.sessions > 0 && !root.compact : Mono {
+            text: root.item.sessions + "s"; font-size: 11px; color: C.muted;
+        }
+        if root.item.star : Image { width: 13px; height: 13px; source: @image-url("icons/star.svg"); colorize: C.amber; }
+        HorizontalLayout {
+            spacing: 2px; cross-axis-alignment: center;
+            btn-focus := Btn {
+                visible: root.item.checkable && !root.item.done;
+                width: self.visible ? 28px : 0px; height: 28px;
+                quiet: true; glyph: @image-url("icons/focus.svg");
+                opacity: root.hovered ? 1.0 : 0.32;
+                accessible-label: "Fokus pada tugas ini"; clicked => { root.act("focus", root.item); }
+            }
+            btn-sn5 := Btn {
+                visible: !root.compact && root.item.remind && !root.item.done;
+                width: self.visible ? 38px : 0px; height: 26px;
+                quiet: true; label: "+5m";
+                opacity: root.hovered ? 1.0 : 0.45;
+                clicked => { root.act("snooze5", root.item); }
+            }
+            btn-sn15 := Btn {
+                visible: !root.compact && root.item.remind && !root.item.done;
+                width: self.visible ? 44px : 0px; height: 26px;
+                quiet: true; label: "+15m";
+                opacity: root.hovered ? 1.0 : 0.45;
+                clicked => { root.act("snooze15", root.item); }
+            }
+            btn-act := Btn {
+                visible: !root.compact && (root.item.kind == 5 || root.item.kind == 6 || root.item.kind == 2);
+                width: self.visible ? 56px : 0px; height: 28px;
+                quiet: !root.hovered; active: root.hovered;
+                label: root.item.kind == 5 ? "Buka" : "Salin";
+                clicked => { root.act(root.item.kind == 5 ? "open" : "copy", root.item); }
+            }
+            btn-edit := Btn {
+                visible: !root.compact && root.item.kind != 6;
+                width: self.visible ? 28px : 0px; height: 28px;
+                quiet: true; glyph: @image-url("icons/edit.svg");
+                opacity: root.hovered ? 1.0 : 0.25;
+                accessible-label: "Ubah"; clicked => { root.act("edit", root.item); }
+            }
+            btn-del := Btn {
+                visible: !root.compact;
+                width: self.visible ? 28px : 0px; height: 28px;
+                quiet: true; glyph: @image-url("icons/delete.svg");
+                opacity: root.hovered ? 1.0 : 0.25;
+                accessible-label: "Hapus"; clicked => { root.act("remove", root.item); }
+            }
+        }
+    }
+}
+
+export component Empty inherits Rectangle {
+    in property <string> title;
+    in property <string> detail;
+    in property <image> glyph;
+    VerticalLayout {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        alignment: center; cross-axis-alignment: center; spacing: 6px;
+        if root.height > 115px : Image { width: 26px; height: 26px; source: root.glyph; colorize: C.muted; opacity: 0.55; }
+        T { text: root.title; horizontal-alignment: center; font-weight: 600; font-size: 13.5px; height: 20px; }
+        if root.height > 65px : T { text: root.detail; horizontal-alignment: center; font-size: 12.5px; color: C.muted; height: 19px; }
+    }
+}

@@ -1,0 +1,391 @@
+import { ComboBox, ListView } from "std-widgets.slint";
+import { C, T, Mono, Panel, Btn, Field, Toggle, SegTrack, SegBtn, Stepper, Empty } from "parts.slint";
+
+export struct AudioOutput {
+    id: string,
+    name: string,
+    enabled: bool,
+    volume: int,
+    muted: bool,
+    delay-ms: int,
+    connected: bool,
+    is-default: bool,
+    is-source: bool,
+    status: string,
+    error: bool,
+}
+export struct AudioPresetItem {
+    index: int,
+    name: string,
+}
+export struct AppSessionItem {
+    pid: int,
+    name: string,
+    volume: int,
+    muted: bool,
+    icon: image,
+}
+
+component VolumeBar inherits Rectangle {
+    in-out property <int> value;
+    in property <bool> muted;
+    in property <bool> enabled: true;
+    callback changed(int);
+    height: 24px;
+    width: 100px;
+    opacity: enabled ? 1 : 0.4;
+    Rectangle {
+        x: 0px; y: 10px; width: parent.width; height: 4px; border-radius: 2px; background: C.track;
+        Rectangle {
+            x: 0px; y: 0px; height: 4px; border-radius: 2px;
+            width: parent.width * max(0, min(100, root.value)) / 100;
+            background: root.muted ? C.muted : C.teal;
+        }
+    }
+    Rectangle {
+        width: 12px; height: 12px; border-radius: 6px; y: 6px;
+        x: max(0px, min(parent.width - 12px, (parent.width - 12px) * max(0, min(100, root.value)) / 100));
+        background: C.surface; border-width: 1.5px; border-color: root.muted ? C.muted : C.teal;
+    }
+    drag := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        function update(px: length) {
+            let pct = round(max(0, min(100, (px / root.width) * 100)));
+            root.value = pct;
+            root.changed(pct);
+        }
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                self.update(self.mouse-x);
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                self.update(self.mouse-x);
+            }
+        }
+    }
+}
+
+component OutputRow inherits Rectangle {
+    in property <AudioOutput> dev;
+    callback toggle(string);
+    callback set-volume(string, int);
+    callback set-delay(string, int);
+    callback mute(string);
+    callback test-output(string);
+    callback forget(string);
+    height: 62px;
+    background: hit.has-hover ? C.hover : transparent;
+    Rectangle { height: 1px; y: parent.height - 1px; x: 16px; width: parent.width - 32px; background: C.line; opacity: 0.7; }
+    hit := TouchArea {
+        enabled: !dev.is-source && dev.connected;
+        mouse-cursor: pointer;
+        clicked => { root.toggle(dev.id); }
+    }
+    HorizontalLayout {
+        cross-axis-alignment: center;
+        padding-left: 16px; padding-right: 12px; spacing: 10px;
+        // Checkbox aligned with indicator
+        Rectangle {
+            width: 18px; height: 18px; border-radius: 5px;
+            opacity: dev.is-source || !dev.connected ? 0.35 : 1;
+            border-color: dev.is-source ? C.line : (dev.enabled ? C.teal : (C.dark ? #4c5753 : #b8b0a1));
+            border-width: 1.5px;
+            background: dev.enabled && !dev.is-source ? C.teal-btn : transparent;
+            if dev.enabled && !dev.is-source : Image {
+                width: 11px; height: 11px; source: @image-url("icons/check.svg"); colorize: #fffefb;
+            }
+            TouchArea {
+                enabled: !dev.is-source && dev.connected;
+                mouse-cursor: pointer;
+                clicked => { root.toggle(dev.id); }
+            }
+        }
+        Image {
+            width: 17px; height: 17px;
+            source: dev.muted ? @image-url("icons/mute.svg") : @image-url("icons/audio.svg");
+            colorize: dev.is-source ? C.amber-fg : dev.error ? C.coral : dev.enabled && !dev.muted ? C.teal : C.muted;
+        }
+        VerticalLayout {
+            horizontal-stretch: 1; alignment: center; spacing: 1px;
+            T { text: dev.name; font-size: 13.5px; font-weight: 550; height: 19px; color: dev.connected ? C.ink : C.muted; }
+            T {
+                text: dev.status;
+                font-size: 11.5px; height: 16px;
+                color: dev.error ? C.coral : dev.is-source ? C.amber-fg : C.muted;
+            }
+        }
+        // Aligned action column across source and output rows
+        if dev.connected : Btn {
+            height: 26px; quiet: true; label: "Uji";
+            clicked => { root.test-output(dev.id); }
+        }
+        if dev.connected : HorizontalLayout {
+            width: 288px; cross-axis-alignment: center; spacing: 8px; alignment: end;
+            if dev.is-source : Rectangle {
+                width: 98px; height: 24px;
+                HorizontalLayout {
+                    alignment: end; cross-axis-alignment: center; spacing: 6px;
+                    Rectangle { width: 6px; height: 6px; border-radius: 3px; background: C.amber; }
+                    T { text: "Utama"; font-size: 11px; font-weight: 600; color: C.amber-fg; }
+                }
+            }
+            if !dev.is-source : Stepper {
+                label: dev.delay-ms + "ms";
+                value-width: 44px;
+                enabled: dev.enabled;
+                can-dec: dev.delay-ms > 0;
+                can-inc: dev.delay-ms < 300;
+                value-color: dev.delay-ms > 0 ? C.teal : C.muted;
+                dec => { root.set-delay(dev.id, max(0, dev.delay-ms - 20)); }
+                inc => { root.set-delay(dev.id, min(300, dev.delay-ms + 20)); }
+            }
+            VolumeBar {
+                width: 96px;
+                value: dev.volume;
+                muted: dev.muted;
+                enabled: dev.is-source || dev.enabled;
+                changed(v) => { root.set-volume(dev.id, v); }
+            }
+            Mono {
+                text: dev.volume + "%"; width: 34px; font-size: 11.5px; font-weight: 600;
+                horizontal-alignment: right; color: dev.muted ? C.muted : C.ink;
+            }
+            Btn {
+                width: 28px; height: 28px;
+                quiet: !dev.muted;
+                danger: dev.muted;
+                enabled: dev.is-source || dev.enabled;
+                glyph: dev.muted ? @image-url("icons/mute.svg") : @image-url("icons/audio.svg");
+                accessible-label: dev.muted ? "Bunyikan" : "Bisukan";
+                clicked => { root.mute(dev.id); }
+            }
+        }
+        if !dev.connected : Btn {
+            width: 28px; height: 28px; quiet: true; glyph: @image-url("icons/delete.svg");
+            accessible-label: "Hapus perangkat tersimpan";
+            clicked => { root.forget(dev.id); }
+        }
+    }
+}
+
+export component AudioPanel inherits VerticalLayout {
+    in property <bool> enabled;
+    in property <string> status;
+    in property <bool> status-error;
+    in property <float> level;
+    in property <[string]> source-names;
+    in-out property <int> source-index;
+    in property <[AudioOutput]> outputs;
+    in property <[AudioPresetItem]> presets;
+    in property <[AppSessionItem]> sessions;
+    in property <int> active-count;
+    in property <bool> all-muted;
+    in-out property <bool> mixer-mode;
+    in-out property <bool> adding-preset;
+    in-out property <string> preset-name;
+    callback toggle-router();
+    callback refresh-devices();
+    callback select-source(int);
+    callback toggle-output(string);
+    callback set-volume(string, int);
+    callback set-delay(string, int);
+    callback mute-output(string);
+    callback mute-all();
+    callback test-output(string);
+    callback forget-output(string);
+    callback save-preset(string);
+    callback apply-preset(int);
+    callback delete-preset(int);
+    callback refresh-sessions();
+    callback set-app-volume(int, int);
+    callback set-app-mute(int, bool);
+    spacing: 14px;
+
+    // Unified studio control bar (replaces 2 separate KPI-like cards)
+    Panel {
+        height: 92px;
+        HorizontalLayout {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            padding-left: 18px; padding-right: 18px; spacing: 20px; cross-axis-alignment: center;
+            VerticalLayout {
+                horizontal-stretch: 1; spacing: 7px; alignment: center;
+                HorizontalLayout {
+                    height: 22px; cross-axis-alignment: center; spacing: 10px;
+                    T { text: "Router Audio"; font-size: 14px; font-weight: 650; horizontal-stretch: 1; }
+                    T {
+                        text: root.status; horizontal-alignment: right;
+                        color: root.status-error ? C.coral : C.muted; font-size: 12px;
+                    }
+                    Toggle { on: root.enabled; toggle => { root.toggle-router(); } }
+                }
+                Rectangle {
+                    height: 4px; border-radius: 2px; background: C.track;
+                    Rectangle {
+                        x: 0px; y: 0px; height: 4px; border-radius: 2px;
+                        width: parent.width * max(0, min(1, root.level));
+                        background: root.enabled ? C.teal : C.muted;
+                    }
+                }
+                T {
+                    text: !root.enabled ? "Siap mengarahkan playback" : root.level > 0.01 ? "Sinyal playback terdeteksi" : "Menunggu audio masuk…";
+                    font-size: 11.5px; color: C.muted; height: 15px;
+                }
+            }
+            Rectangle { width: 1px; height: 54px; background: C.line; }
+            VerticalLayout {
+                horizontal-stretch: 1; spacing: 6px; alignment: center;
+                HorizontalLayout {
+                    height: 22px; cross-axis-alignment: center; spacing: 6px;
+                    T { text: "Sumber suara"; font-size: 13px; font-weight: 600; horizontal-stretch: 1; }
+                    Btn {
+                        height: 24px; width: 24px; quiet: true;
+                        glyph: @image-url("icons/reset.svg");
+                        accessible-label: "Segarkan perangkat";
+                        clicked => { root.refresh-devices(); }
+                    }
+                }
+                ComboBox {
+                    height: 30px;
+                    model: root.source-names;
+                    current-index: root.source-index;
+                    selected(_) => { root.select-source(self.current-index); }
+                }
+            }
+        }
+    }
+
+    // Mode switch & contextual right action
+    HorizontalLayout {
+        height: 32px; spacing: 10px; cross-axis-alignment: center;
+        SegTrack {
+            SegBtn { label: "Output tujuan (" + root.active-count + ")"; active: !root.mixer-mode; clicked => { root.mixer-mode = false; } }
+            SegBtn { label: "Volume app"; active: root.mixer-mode; clicked => { root.mixer-mode = true; root.refresh-sessions(); } }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        if !root.mixer-mode && root.active-count > 0 : Btn {
+            height: 28px; danger: root.all-muted; quiet: !root.all-muted;
+            label: root.all-muted ? "Bunyikan semua" : "Bisukan semua";
+            clicked => { root.mute-all(); }
+        }
+        if root.mixer-mode : Btn {
+            height: 28px; quiet: true; label: "Segarkan";
+            glyph: @image-url("icons/reset.svg");
+            clicked => { root.refresh-sessions(); }
+        }
+    }
+
+    if !root.mixer-mode : Panel {
+        vertical-stretch: 1;
+        VerticalLayout {
+            padding-top: 10px; padding-bottom: 6px; spacing: 0px;
+            // Slim inline preset strip inside table header
+            HorizontalLayout {
+                height: 36px; padding-left: 16px; padding-right: 16px; spacing: 8px; cross-axis-alignment: center; alignment: start;
+                T { text: "GRUP"; font-size: 10.5px; font-weight: 650; color: C.muted; letter-spacing: 0.9px; }
+                if !root.adding-preset : Btn { height: 24px; label: "+ Simpan"; quiet: true; clicked => { root.preset-name = ""; root.adding-preset = true; } }
+                if root.adding-preset : Field {
+                    height: 26px; width: 140px; value <=> root.preset-name; hint: "Mis. Kamar…";
+                    accepted => { root.save-preset(root.preset-name); root.adding-preset = false; }
+                }
+                if root.adding-preset : Btn { height: 24px; primary: true; label: "Simpan"; clicked => { root.save-preset(root.preset-name); root.adding-preset = false; } }
+                if root.adding-preset : Btn { height: 24px; quiet: true; label: "Batal"; clicked => { root.adding-preset = false; } }
+                if !root.adding-preset : HorizontalLayout {
+                    spacing: 5px; cross-axis-alignment: center;
+                    for pr in root.presets : Rectangle {
+                        height: 24px; border-radius: 6px; background: C.soft; border-width: 1px; border-color: C.line;
+                        width: ap-lbl.preferred-width + 34px;
+                        ap-lbl := T { x: 9px; height: parent.height; width: parent.width - 28px; text: pr.name; font-size: 11.5px; font-weight: 600; }
+                        TouchArea { x: 0px; y: 0px; width: parent.width - 22px; height: parent.height; mouse-cursor: pointer; clicked => { root.apply-preset(pr.index); } }
+                        Rectangle {
+                            x: parent.width - 21px; y: 2px; width: 20px; height: 20px; border-radius: 5px;
+                            Image { x: 4.5px; y: 4.5px; width: 11px; height: 11px; source: @image-url("icons/close.svg"); colorize: C.muted; }
+                            TouchArea { mouse-cursor: pointer; clicked => { root.delete-preset(pr.index); } }
+                        }
+                    }
+                    if root.presets.length == 0 : T { text: "Belum ada grup tersimpan"; font-size: 11.5px; color: C.muted; }
+                }
+            }
+            Rectangle { height: 1px; background: C.line; }
+            if root.outputs.length == 0 : Empty {
+                glyph: @image-url("icons/audio.svg");
+                title: "Tidak ada perangkat output";
+                detail: "Sambungkan speaker atau headset lalu tekan Segarkan.";
+            }
+            if root.outputs.length > 0 : ListView {
+                vertical-stretch: 1;
+                for item in root.outputs : OutputRow {
+                    dev: item;
+                    toggle(id) => { root.toggle-output(id); }
+                    set-volume(id, v) => { root.set-volume(id, v); }
+                    set-delay(id, d) => { root.set-delay(id, d); }
+                    mute(id) => { root.mute-output(id); }
+                    test-output(id) => { root.test-output(id); }
+                    forget(id) => { root.forget-output(id); }
+                }
+            }
+        }
+    }
+
+    if root.mixer-mode : Panel {
+        vertical-stretch: 1;
+        VerticalLayout {
+            padding-top: 6px; padding-bottom: 6px;
+            if root.sessions.length == 0 : Empty {
+                glyph: @image-url("icons/audio.svg");
+                title: "Belum ada aplikasi bersuara";
+                detail: "Putar audio di aplikasi lain lalu tekan Segarkan.";
+            }
+            if root.sessions.length > 0 : ListView {
+                vertical-stretch: 1;
+                for ses in root.sessions : Rectangle {
+                    height: 54px;
+                    background: ses-hit.has-hover ? C.hover : transparent;
+                    Rectangle { height: 1px; y: parent.height - 1px; x: 16px; width: parent.width - 32px; background: C.line; opacity: 0.7; }
+                    ses-hit := TouchArea { }
+                    HorizontalLayout {
+                        padding-left: 16px; padding-right: 12px; spacing: 12px; cross-axis-alignment: center;
+                        Rectangle {
+                            width: 24px; height: 24px;
+                            if ses.icon.width > 0 : Image {
+                                width: 22px; height: 22px; source: ses.icon;
+                                image-fit: contain;
+                                opacity: ses.muted ? 0.45 : 1.0;
+                            }
+                            if ses.icon.width == 0 : Image {
+                                width: 17px; height: 17px;
+                                source: ses.muted ? @image-url("icons/mute.svg") : @image-url("icons/audio.svg");
+                                colorize: ses.muted ? C.muted : C.teal;
+                            }
+                        }
+                        T { text: ses.name; font-weight: 550; font-size: 13.5px; color: ses.muted ? C.muted : C.ink; horizontal-stretch: 1; }
+                        VolumeBar {
+                            width: 148px;
+                            value: ses.volume;
+                            muted: ses.muted;
+                            changed(v) => { root.set-app-volume(ses.pid, v); }
+                        }
+                        Mono { text: ses.volume + "%"; width: 38px; font-size: 11.5px; font-weight: 600; horizontal-alignment: right; }
+                        Btn {
+                            width: 28px; height: 28px;
+                            quiet: !ses.muted; danger: ses.muted;
+                            glyph: ses.muted ? @image-url("icons/mute.svg") : @image-url("icons/audio.svg");
+                            accessible-label: ses.muted ? "Bunyikan" : "Bisukan";
+                            clicked => { root.set-app-mute(ses.pid, !ses.muted); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Quiet footnote directly on canvas (replaces loud mint pill box)
+    T {
+        height: 16px; font-size: 11.5px; color: C.muted;
+        text: root.mixer-mode
+            ? "Volume per-aplikasi pada output default Windows — khusus playback, mikrofon tidak diubah."
+            : "Hanya playback (mikrofon tetap default Windows). Tekan Uji untuk mengenali speaker, lalu sesuaikan delay bila memakai Bluetooth.";
+    }
+}

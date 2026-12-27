@@ -1,0 +1,44 @@
+[package]
+name = "sorela"
+version = "0.7.0"
+edition = "2024"
+description = "Sorela - sela tenang untuk fokus, jendela, dan suara"
+build = "build.rs"
+
+[features]
+ui-test = ["dep:png"]
+
+[dependencies]
+png = { version = "0.18", optional = true }
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+windows-sys = { version = "0.61", features = [
+ "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security",
+ "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_System_DataExchange",
+ "Win32_System_Memory", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse",
+ "Win32_UI_Shell", "Win32_UI_Controls_Dialogs", "Win32_System_SystemInformation",
+ "Win32_UI_Accessibility", "Win32_Graphics_Dwm", "Win32_UI_HiDpi",
+ "Win32_System_Power", "Win32_Media_Audio", "Win32_System_Registry",
+ "Win32_System_Diagnostics_ToolHelp"
+] }
+windows = { version = "0.62", default-features = false, features = [
+ "std", "Win32_Foundation", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints",
+ "Win32_System_Com", "Win32_System_Com_StructuredStorage",
+ "Win32_System_Variant", "Win32_UI_Shell_PropertiesSystem",
+ "Win32_Devices_FunctionDiscovery"
+] }
+
+[build-dependencies]
+slint-build = "1.19"
+winresource = "0.1"
+
+[profile.release]
+opt-level = 2
+strip = true
+codegen-units = 16
+
+[profile.dev]
+debug = 0

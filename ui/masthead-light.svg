@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 124" width="920" height="124" preserveAspectRatio="xMaxYMid slice">
+<defs>
+  <linearGradient id="bg" x1="0" y1="0" x2="1" y2="0.4">
+    <stop offset="0%" stop-color="#f9f6f0"/>
+    <stop offset="55%" stop-color="#f7efe3"/>
+    <stop offset="100%" stop-color="#f2dec3"/>
+  </linearGradient>
+  <radialGradient id="glow" cx="84%" cy="18%" r="42%">
+    <stop offset="0%" stop-color="#f0b065" stop-opacity="0.34"/>
+    <stop offset="58%" stop-color="#e59e50" stop-opacity="0.10"/>
+    <stop offset="100%" stop-color="#f2dec3" stop-opacity="0"/>
+  </radialGradient>
+  <linearGradient id="sun" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0%" stop-color="#f5c078" stop-opacity="0.48"/>
+    <stop offset="100%" stop-color="#dc883c" stop-opacity="0.18"/>
+  </linearGradient>
+</defs>
+<rect width="920" height="124" fill="url(#bg)"/>
+<rect width="920" height="124" fill="url(#glow)"/>
+<g stroke="#c68946" stroke-opacity="0.16" stroke-width="1" fill="none">
+  <circle cx="805" cy="96" r="54"/>
+  <circle cx="805" cy="96" r="88"/>
+  <circle cx="805" cy="96" r="126"/>
+  <circle cx="805" cy="96" r="170"/>
+</g>
+<circle cx="805" cy="96" r="32" fill="url(#sun)"/>
+<path fill="#1b5e54" fill-opacity="0.06" d="M520 124 C610 100 700 112 795 92 C850 80 890 88 920 82 V124 Z"/>
+<path fill="#b87635" fill-opacity="0.08" d="M620 124 C705 104 785 116 865 98 C892 92 908 94 920 92 V124 Z"/>
+</svg>

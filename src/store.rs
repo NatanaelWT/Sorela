@@ -1,0 +1,965 @@
+use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Weekday};
+use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
+use std::{collections::HashMap, error::Error, fs, path::Path};
+
+pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Settings {
+    pub tray: bool,
+    pub clipboard: bool,
+    pub tracking: bool,
+    pub focus_minutes: i32,
+    pub focus_goal: i32,
+    pub focus_sound: bool,
+    pub focus_auto_break: bool,
+    pub focus_awake: bool,
+    pub autostart_asked: bool,
+    pub theme_mode: i32,
+    pub quiet_hours: bool,
+    pub quiet_start: i32,
+    pub quiet_end: i32,
+    pub ambient_mode: i32,
+    pub ambient_volume: i32,
+    pub ambient_follow_focus: bool,
+    pub auto_check_updates: bool,
+    pub update_repo: String,
+    pub windows: crate::layout::Options,
+    pub layout_presets: Vec<crate::layout::LayoutPreset>,
+    pub audio: crate::audio::AudioOptions,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            tray: true,
+            clipboard: false,
+            tracking: false,
+            focus_minutes: 25,
+            focus_goal: 4,
+            focus_sound: true,
+            focus_auto_break: false,
+            focus_awake: false,
+            autostart_asked: false,
+            theme_mode: 0,
+            quiet_hours: false,
+            quiet_start: 22,
+            quiet_end: 7,
+            ambient_mode: 0,
+            ambient_volume: 45,
+            ambient_follow_focus: true,
+            auto_check_updates: true,
+            update_repo: "NatanaelWT/Sorela".into(),
+            windows: Default::default(),
+            layout_presets: Vec::new(),
+            audio: Default::default(),
+        }
+    }
+}
+impl Settings {
+    pub fn read(dir: &Path) -> Result<Self> {
+        let file = dir.join("pengaturan.toml");
+        let mut s: Self = if file.exists() {
+            toml::from_str(&fs::read_to_string(file)?)?
+        } else {
+            Self::default()
+        };
+        s.focus_minutes = s.focus_minutes.clamp(1, 120);
+        s.focus_goal = s.focus_goal.clamp(1, 12);
+        s.theme_mode = s.theme_mode.clamp(0, 2);
+        s.quiet_start = s.quiet_start.clamp(0, 23);
+        s.quiet_end = s.quiet_end.clamp(0, 23);
+        s.ambient_mode = s.ambient_mode.clamp(0, 3);
+        s.ambient_volume = s.ambient_volume.clamp(0, 100);
+        if !crate::updater::valid_repo(&s.update_repo) {
+            s.update_repo = "NatanaelWT/Sorela".into();
+        }
+        s.windows.normalize();
+        s.layout_presets.retain_mut(|p| {
+            p.normalize();
+            !p.name.is_empty()
+        });
+        s.audio.normalize();
+        Ok(s)
+    }
+    pub fn write(&self, dir: &Path) -> Result<()> {
+        let tmp = dir.join("pengaturan.tmp");
+        fs::write(&tmp, toml::to_string_pretty(self)?)?;
+        fs::rename(tmp, dir.join("pengaturan.toml"))?;
+        Ok(())
+    }
+}
+
+#[cfg(not(feature = "ui-test"))]
+pub fn data_dir() -> Result<std::path::PathBuf> {
+    let root = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA tidak ditemukan")?;
+    let root = std::path::PathBuf::from(root);
+    let path = root.join("Sorela");
+    migrate_legacy_dir(&root.join("RuangKerja"), &path)?;
+    Ok(path)
+}
+
+#[cfg(any(not(feature = "ui-test"), test))]
+fn migrate_legacy_dir(legacy: &Path, target: &Path) -> Result<()> {
+    fs::create_dir_all(target)?;
+    if !legacy.is_dir() {
+        return Ok(());
+    }
+    for (src_name, dst_name) in [
+        ("ruangkerja.sqlite3", "sorela.sqlite3"),
+        ("ruangkerja.sqlite3-wal", "sorela.sqlite3-wal"),
+        ("ruangkerja.sqlite3-shm", "sorela.sqlite3-shm"),
+        ("pengaturan.toml", "pengaturan.toml"),
+    ] {
+        let src = legacy.join(src_name);
+        let dst = target.join(dst_name);
+        if src.is_file() && !dst.exists() {
+            fs::copy(&src, &dst)?;
+        }
+    }
+    Ok(())
+}
+
+pub const TASK: i32 = 1;
+pub const SNIPPET: i32 = 2;
+pub const NOTE: i32 = 3;
+pub const ALARM: i32 = 4;
+pub const LINK: i32 = 5;
+
+#[derive(Debug, Clone, Default)]
+pub struct Entry {
+    pub id: i32,
+    pub kind: i32,
+    pub title: String,
+    pub body: String,
+    pub done: bool,
+    pub star: bool,
+    pub due: i64,
+    pub changed: i64,
+    pub finished: String,
+    pub tag: String,
+    pub repeat: i32,
+    pub sessions: i32,
+    pub remind: bool,
+}
+pub struct Store(Connection);
+impl Store {
+    pub fn open(path: &Path) -> Result<Self> {
+        let db = Connection::open(path)?;
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL;
+            PRAGMA secure_delete=ON;
+            CREATE TABLE IF NOT EXISTS entries(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,kind INTEGER NOT NULL,title TEXT NOT NULL,
+                body TEXT NOT NULL DEFAULT '',done INTEGER NOT NULL DEFAULT 0,
+                star INTEGER NOT NULL DEFAULT 0,due INTEGER NOT NULL DEFAULT 0,changed INTEGER NOT NULL,
+                finished TEXT NOT NULL DEFAULT '',tag TEXT NOT NULL DEFAULT '',
+                repeat INTEGER NOT NULL DEFAULT 0,sessions INTEGER NOT NULL DEFAULT 0,
+                remind INTEGER NOT NULL DEFAULT 0);
+            CREATE INDEX IF NOT EXISTS alarm_index ON entries(kind,done,due);
+            CREATE TABLE IF NOT EXISTS focus(day TEXT PRIMARY KEY, minutes INTEGER NOT NULL, sessions INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS usage(day TEXT NOT NULL,app TEXT NOT NULL,seconds INTEGER NOT NULL,
+                PRIMARY KEY(day,app));",
+        )?;
+        // Non-destructive column migration for pre-v0.4 and pre-unified-agenda databases.
+        let mut cols = Vec::new();
+        {
+            let mut stmt = db.prepare("PRAGMA table_info(entries)")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+            for c in rows {
+                cols.push(c?);
+            }
+        }
+        for (name, ddl) in [
+            ("tag", "ALTER TABLE entries ADD COLUMN tag TEXT NOT NULL DEFAULT ''"),
+            (
+                "repeat",
+                "ALTER TABLE entries ADD COLUMN repeat INTEGER NOT NULL DEFAULT 0",
+            ),
+            (
+                "sessions",
+                "ALTER TABLE entries ADD COLUMN sessions INTEGER NOT NULL DEFAULT 0",
+            ),
+            (
+                "remind",
+                "ALTER TABLE entries ADD COLUMN remind INTEGER NOT NULL DEFAULT 0",
+            ),
+        ] {
+            if !cols.iter().any(|c| c == name) {
+                db.execute(ddl, [])?;
+            }
+        }
+        db.execute("UPDATE entries SET remind=1 WHERE kind=4 AND remind=0", [])?;
+        Ok(Self(db))
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_entry(
+        &self,
+        id: i32,
+        kind: i32,
+        title: &str,
+        body: &str,
+        star: bool,
+        due: i64,
+        tag: &str,
+        repeat: i32,
+    ) -> Result<()> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err("Judul belum diisi.".into());
+        }
+        if ![TASK, SNIPPET, NOTE, ALARM, LINK].contains(&kind) {
+            return Err("Jenis entri tidak dikenal.".into());
+        }
+        if kind == LINK {
+            validate_link(body.trim())?;
+        }
+        if kind == ALARM && due <= Local::now().timestamp() {
+            return Err("Pilih waktu yang akan datang.".into());
+        }
+        let tag = tag.trim();
+        let remind = kind == ALARM;
+        let repeat = if remind { repeat.clamp(0, 3) } else { 0 };
+        let now = Local::now().timestamp_millis();
+        if id == 0 {
+            self.0.execute(
+                "INSERT INTO entries(kind,title,body,star,due,changed,tag,repeat,remind) VALUES(?,?,?,?,?,?,?,?,?)",
+                params![kind, title, body.trim(), star, due, now, tag, repeat, remind],
+            )?;
+        } else {
+            let n = self.0.execute(
+                "UPDATE entries SET title=?,body=?,star=?,due=?,changed=?,tag=?,repeat=?,remind=?,
+                done=CASE WHEN kind=4 THEN 0 ELSE done END WHERE id=? AND kind=?",
+                params![title, body.trim(), star, due, now, tag, repeat, remind, id, kind],
+            )?;
+            if n == 0 {
+                return Err("Entri sudah dihapus.".into());
+            }
+        }
+        Ok(())
+    }
+    /// Save a unified Agenda item that can act as a task, note, checklist, and/or scheduled reminder.
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_agenda(
+        &self,
+        id: i32,
+        checkable: bool,
+        title: &str,
+        body: &str,
+        star: bool,
+        due: i64,
+        remind: bool,
+        tag: &str,
+        repeat: i32,
+    ) -> Result<()> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err("Judul belum diisi.".into());
+        }
+        if remind && due <= Local::now().timestamp() {
+            return Err("Pilih waktu pengingat yang akan datang.".into());
+        }
+        let kind = if checkable { TASK } else { NOTE };
+        let tag = tag.trim();
+        let repeat = if remind { repeat.clamp(0, 3) } else { 0 };
+        let now = Local::now().timestamp_millis();
+        if id == 0 {
+            self.0.execute(
+                "INSERT INTO entries(kind,title,body,star,due,changed,tag,repeat,remind) VALUES(?,?,?,?,?,?,?,?,?)",
+                params![kind, title, body.trim(), star, due, now, tag, repeat, remind],
+            )?;
+        } else {
+            let keep_done = if kind == TASK { 1 } else { 0 };
+            let n = self.0.execute(
+                "UPDATE entries SET kind=?,title=?,body=?,star=?,due=?,changed=?,tag=?,repeat=?,remind=?,
+                done=CASE WHEN ?=1 AND kind!=4 THEN done ELSE 0 END WHERE id=? AND kind IN (1,3,4)",
+                params![kind, title, body.trim(), star, due, now, tag, repeat, remind, keep_done, id],
+            )?;
+            if n == 0 {
+                return Err("Item sudah dihapus.".into());
+            }
+        }
+        Ok(())
+    }
+    #[cfg(test)]
+    pub fn save(
+        &self,
+        id: i32,
+        kind: i32,
+        title: &str,
+        body: &str,
+        star: bool,
+        due: i64,
+    ) -> Result<()> {
+        self.save_entry(id, kind, title, body, star, due, "", 0)
+    }
+    pub fn entry(&self, id: i32) -> Result<Option<Entry>> {
+        let mut stmt = self.0.prepare(
+            "SELECT id,kind,title,body,done,star,due,changed,finished,tag,repeat,sessions,remind
+            FROM entries WHERE id=?",
+        )?;
+        let mut rows = stmt.query_map([id], Self::map_entry)?;
+        Ok(rows.next().transpose()?)
+    }
+    pub fn entries(&self, kind: i32) -> Result<Vec<Entry>> {
+        let order = if kind == TASK {
+            "ORDER BY done,star DESC,CASE WHEN due>0 THEN 0 ELSE 1 END,due ASC,changed DESC,id DESC"
+        } else {
+            "ORDER BY done,star DESC,due ASC,changed DESC,id DESC"
+        };
+        let sql = format!(
+            "SELECT id,kind,title,body,done,star,due,changed,finished,tag,repeat,sessions,remind
+            FROM entries WHERE kind=? {order}"
+        );
+        let mut stmt = self.0.prepare(&sql)?;
+        let rows = stmt.query_map([kind], Self::map_entry)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+    pub fn agenda_entries(&self) -> Result<Vec<Entry>> {
+        let mut stmt = self.0.prepare(
+            "SELECT id,kind,title,body,done,star,due,changed,finished,tag,repeat,sessions,remind
+            FROM entries WHERE kind IN (1,3,4)
+            ORDER BY CASE WHEN kind=3 THEN 0 ELSE done END,
+                     star DESC,
+                     CASE WHEN (remind=1 OR kind=4) AND due>0 THEN 0 WHEN due>0 THEN 1 ELSE 2 END,
+                     due ASC,
+                     changed DESC,
+                     id DESC",
+        )?;
+        let rows = stmt.query_map([], Self::map_entry)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+    fn map_entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
+        let kind: i32 = r.get(1)?;
+        let remind_col: bool = r.get(12)?;
+        Ok(Entry {
+            id: r.get(0)?,
+            kind,
+            title: r.get(2)?,
+            body: r.get(3)?,
+            done: r.get(4)?,
+            star: r.get(5)?,
+            due: r.get(6)?,
+            changed: r.get(7)?,
+            finished: r.get(8)?,
+            tag: r.get(9)?,
+            repeat: r.get(10)?,
+            sessions: r.get(11)?,
+            remind: remind_col || kind == ALARM,
+        })
+    }
+    pub fn restore_entry(&self, e: &Entry) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO entries(kind,title,body,done,star,due,changed,finished,tag,repeat,sessions,remind)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            params![
+                e.kind, e.title, e.body, e.done, e.star, e.due, e.changed, e.finished, e.tag,
+                e.repeat, e.sessions, e.remind
+            ],
+        )?;
+        Ok(())
+    }
+    pub fn toggle(&self, id: i32, day: &str) -> Result<()> {
+        self.0.execute(
+            "UPDATE entries SET done=1-done,finished=CASE WHEN done=0 THEN ? ELSE '' END,
+            changed=? WHERE id=? AND kind=1",
+            params![day, Local::now().timestamp_millis(), id],
+        )?;
+        Ok(())
+    }
+    pub fn remove(&self, id: i32) -> Result<Option<Entry>> {
+        let old = self.entry(id)?;
+        self.0.execute("DELETE FROM entries WHERE id=?", [id])?;
+        Ok(old)
+    }
+    pub fn clear_done_tasks(&self) -> Result<i32> {
+        let n = self
+            .0
+            .execute("DELETE FROM entries WHERE kind=1 AND done=1", [])?;
+        Ok(n as i32)
+    }
+    pub fn next_alarm(&self) -> Result<Option<i64>> {
+        Ok(self.0.query_row(
+            "SELECT MIN(due) FROM entries WHERE kind IN (1,3,4) AND (kind=4 OR remind=1) AND done=0 AND due>0",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+    pub fn due(&self, now: i64) -> Result<Vec<(i32, String, i32, i64)>> {
+        let mut stmt = self.0.prepare(
+            "SELECT id,title,repeat,due FROM entries WHERE kind IN (1,3,4) AND (kind=4 OR remind=1) AND done=0 AND due>0 AND due<=? ORDER BY due",
+        )?;
+        let rows = stmt.query_map([now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+    pub fn fire_alarm(&self, id: i32, now: i64) -> Result<()> {
+        if let Some(e) = self.entry(id)?
+            && (e.kind == ALARM || e.remind)
+        {
+            if e.repeat > 0 {
+                let next = next_occurrence(e.due, e.repeat, now);
+                self.0.execute(
+                    "UPDATE entries SET due=?,remind=1,done=0,changed=? WHERE id=?",
+                    params![next, Local::now().timestamp_millis(), id],
+                )?;
+            } else if e.kind == ALARM {
+                self.0
+                    .execute("UPDATE entries SET done=1,remind=0 WHERE id=?", [id])?;
+            } else {
+                // Keep unified tasks/notes alive after a one-time reminder fires.
+                self.0
+                    .execute("UPDATE entries SET remind=0 WHERE id=?", [id])?;
+            }
+        }
+        Ok(())
+    }
+    pub fn snooze_alarm(&self, id: i32, minutes: i32, now: i64) -> Result<()> {
+        let base = self.entry(id)?.map_or(now, |e| e.due.max(now));
+        let due = base + i64::from(minutes.max(1)) * 60;
+        self.0.execute(
+            "UPDATE entries SET due=?,remind=1,done=CASE WHEN kind=4 THEN 0 ELSE done END,changed=? WHERE id=? AND kind IN (1,3,4)",
+            params![due, Local::now().timestamp_millis(), id],
+        )?;
+        Ok(())
+    }
+    pub fn complete_focus_task(&self, day: &str, minutes: i32, task_id: i32) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO focus(day,minutes,sessions) VALUES(?,?,1)
+            ON CONFLICT(day) DO UPDATE SET minutes=minutes+excluded.minutes,sessions=sessions+1",
+            params![day, minutes],
+        )?;
+        if task_id > 0 {
+            self.0.execute(
+                "UPDATE entries SET sessions=sessions+1 WHERE kind=1 AND id=?",
+                [task_id],
+            )?;
+        }
+        Ok(())
+    }
+    pub fn totals(&self, day: &str) -> Result<(i32, i32, i32)> {
+        Ok(self.0.query_row(
+            "SELECT
+            (SELECT COUNT(*) FROM entries WHERE kind=1 AND finished=?1 AND done=1),
+            COALESCE((SELECT minutes FROM focus WHERE day=?1),0),
+            COALESCE((SELECT sessions FROM focus WHERE day=?1),0)",
+            [day],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?)
+    }
+    pub fn focus_week(&self, end_day: &str) -> Result<Vec<(String, i32, i32)>> {
+        let days = last_n_days(end_day, 7)?;
+        let start = days[0].as_str();
+        let mut stmt = self
+            .0
+            .prepare("SELECT day,minutes,sessions FROM focus WHERE day>=? AND day<=?")?;
+        let mut map = HashMap::new();
+        for row in stmt.query_map(params![start, end_day], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i32>(1)?, r.get::<_, i32>(2)?))
+        })? {
+            let (d, m, s) = row?;
+            map.insert(d, (m, s));
+        }
+        Ok(days
+            .into_iter()
+            .map(|d| {
+                let (m, s) = map.get(&d).copied().unwrap_or((0, 0));
+                (d, m, s)
+            })
+            .collect())
+    }
+    pub fn done_tasks_week(&self, end_day: &str) -> Result<i32> {
+        let days = last_n_days(end_day, 7)?;
+        Ok(self.0.query_row(
+            "SELECT COUNT(*) FROM entries WHERE kind=1 AND done=1 AND finished>=? AND finished<=?",
+            params![days[0], end_day],
+            |r| r.get(0),
+        )?)
+    }
+    pub fn log_app(&self, day: &str, app: &str, seconds: i32) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO usage(day,app,seconds) VALUES(?,?,?)
+            ON CONFLICT(day,app) DO UPDATE SET seconds=seconds+excluded.seconds",
+            params![day, app, seconds],
+        )?;
+        Ok(())
+    }
+    pub fn usage(&self, day: &str) -> Result<Vec<(String, i32)>> {
+        let mut stmt = self
+            .0
+            .prepare("SELECT app,seconds FROM usage WHERE day=? ORDER BY seconds DESC,app")?;
+        let rows = stmt.query_map([day], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+    pub fn usage_range(&self, end_day: &str, count: i64) -> Result<Vec<(String, i32)>> {
+        let days = last_n_days(end_day, count)?;
+        let mut stmt = self.0.prepare(
+            "SELECT app,SUM(seconds) FROM usage WHERE day>=? AND day<=?
+            GROUP BY app ORDER BY SUM(seconds) DESC,app",
+        )?;
+        let rows = stmt.query_map(params![days[0], end_day], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+    pub fn usage_daily_totals(&self, end_day: &str, count: i64) -> Result<Vec<(String, i32)>> {
+        let days = last_n_days(end_day, count)?;
+        let mut stmt = self.0.prepare(
+            "SELECT day,SUM(seconds) FROM usage WHERE day>=? AND day<=? GROUP BY day",
+        )?;
+        let mut map = HashMap::new();
+        for row in stmt.query_map(params![days[0], end_day], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i32>(1)?))
+        })? {
+            let (d, s) = row?;
+            map.insert(d, s);
+        }
+        Ok(days
+            .into_iter()
+            .map(|d| {
+                let s = map.get(&d).copied().unwrap_or(0);
+                (d, s)
+            })
+            .collect())
+    }
+    pub fn clear_usage(&self) -> Result<()> {
+        self.0.execute("DELETE FROM usage", [])?;
+        Ok(())
+    }
+}
+
+pub fn last_n_days(end_day: &str, n: i64) -> Result<Vec<String>> {
+    let end = NaiveDate::parse_from_str(end_day, "%Y-%m-%d")?;
+    let n = n.max(1);
+    Ok((0..n)
+        .rev()
+        .map(|off| (end - Duration::days(off)).to_string())
+        .collect())
+}
+
+pub fn short_day_label(day_iso: &str) -> String {
+    let Ok(d) = NaiveDate::parse_from_str(day_iso, "%Y-%m-%d") else {
+        return day_iso.to_string();
+    };
+    let names = ["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"];
+    names[d.weekday().num_days_from_monday() as usize].to_string()
+}
+
+pub fn shift_day_iso(day_iso: &str, delta: i64) -> String {
+    NaiveDate::parse_from_str(day_iso, "%Y-%m-%d")
+        .map(|d| (d + Duration::days(delta)).to_string())
+        .unwrap_or_else(|_| day_iso.to_string())
+}
+
+pub fn next_occurrence(due: i64, repeat: i32, now: i64) -> i64 {
+    let Some(mut dt) = Local.timestamp_opt(due, 0).single() else {
+        return now + 86_400;
+    };
+    let target_time = dt.time();
+    for _ in 0..400 {
+        let step = match repeat {
+            3 => 7,
+            _ => 1,
+        };
+        let next_date = dt.date_naive() + Duration::days(step);
+        if repeat == 2 && matches!(next_date.weekday(), Weekday::Sat | Weekday::Sun) {
+            dt = Local
+                .from_local_datetime(&NaiveDateTime::new(next_date, target_time))
+                .earliest()
+                .unwrap_or(dt + Duration::days(1));
+            continue;
+        }
+        let candidate = Local
+            .from_local_datetime(&NaiveDateTime::new(next_date, target_time))
+            .earliest()
+            .unwrap_or(dt + Duration::days(step));
+        dt = candidate;
+        if dt.timestamp() > now {
+            return dt.timestamp();
+        }
+    }
+    now + 86_400
+}
+
+pub fn repeat_label(repeat: i32) -> &'static str {
+    match repeat {
+        1 => "Harian",
+        2 => "Hari kerja",
+        3 => "Mingguan",
+        _ => "",
+    }
+}
+
+pub fn friendly_app_name(exe: &str) -> String {
+    let lower = exe.to_ascii_lowercase();
+    let mapped = match lower.as_str() {
+        "code.exe" => "VS Code",
+        "chrome.exe" => "Chrome",
+        "msedge.exe" => "Edge",
+        "firefox.exe" => "Firefox",
+        "brave.exe" => "Brave",
+        "opera.exe" => "Opera",
+        "explorer.exe" => "File Explorer",
+        "windowsterminal.exe" => "Terminal",
+        "powershell.exe" | "pwsh.exe" => "PowerShell",
+        "cmd.exe" => "Command Prompt",
+        "winword.exe" => "Word",
+        "excel.exe" => "Excel",
+        "powerpnt.exe" => "PowerPoint",
+        "onenote.exe" => "OneNote",
+        "outlook.exe" | "olk.exe" => "Outlook",
+        "discord.exe" => "Discord",
+        "spotify.exe" => "Spotify",
+        "telegram.exe" => "Telegram",
+        "whatsapp.exe" | "whatsapp.root.exe" => "WhatsApp",
+        "zoom.exe" => "Zoom",
+        "teams.exe" | "ms-teams.exe" => "Teams",
+        "notepad.exe" => "Notepad",
+        "steam.exe" => "Steam",
+        "obs64.exe" => "OBS Studio",
+        "vlc.exe" => "VLC",
+        "sorela.exe" => "Sorela",
+        "antigravity.exe" => "Antigravity",
+        "voicemeeterpro.exe" | "voicemeeter.exe" => "VoiceMeeter",
+        _ => "",
+    };
+    if !mapped.is_empty() {
+        return mapped.to_string();
+    }
+    exe.strip_suffix(".exe")
+        .or_else(|| exe.strip_suffix(".EXE"))
+        .unwrap_or(exe)
+        .to_string()
+}
+
+pub fn parse_date_optional(value: &str) -> Result<i64> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(0);
+    }
+    let date = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d")
+        .map_err(|_| "Format tenggat YYYY-MM-DD, misalnya 2027-01-30.")?;
+    let dt = NaiveDateTime::new(date, NaiveTime::from_hms_opt(23, 59, 0).unwrap());
+    Ok(Local
+        .from_local_datetime(&dt)
+        .single()
+        .ok_or("Tanggal lokal tidak valid.")?
+        .timestamp())
+}
+
+pub fn shift_alarm_str(current: &str, days: i64, minutes: i64) -> String {
+    let base = parse_due(current)
+        .ok()
+        .and_then(|ts| Local.timestamp_opt(ts, 0).single())
+        .unwrap_or_else(Local::now);
+    let next = base + Duration::days(days) + Duration::minutes(minutes);
+    next.format("%Y-%m-%d %H:%M").to_string()
+}
+
+pub fn preset_alarm_str(preset: &str) -> String {
+    let now = Local::now();
+    let target = match preset {
+        "17:00" => {
+            let today = NaiveDateTime::new(
+                now.date_naive(),
+                NaiveTime::from_hms_opt(17, 0, 0).unwrap(),
+            );
+            let cand = Local
+                .from_local_datetime(&today)
+                .earliest()
+                .unwrap_or(now + Duration::hours(1));
+            if cand > now {
+                cand
+            } else {
+                cand + Duration::days(1)
+            }
+        }
+        "tomorrow9" => {
+            let tomorrow = now.date_naive() + Duration::days(1);
+            let dt = NaiveDateTime::new(tomorrow, NaiveTime::from_hms_opt(9, 0, 0).unwrap());
+            Local
+                .from_local_datetime(&dt)
+                .earliest()
+                .unwrap_or(now + Duration::days(1))
+        }
+        s => {
+            let mins = s.parse::<i64>().unwrap_or(15);
+            now + Duration::minutes(mins)
+        }
+    };
+    target.format("%Y-%m-%d %H:%M").to_string()
+}
+
+pub fn validate_link(target: &str) -> Result<()> {
+    if !target.chars().any(|c| c.is_control()) && !target.contains('"') {
+        let lower = target.to_ascii_lowercase();
+        if let Some(host) = lower
+            .strip_prefix("https://")
+            .or_else(|| lower.strip_prefix("http://"))
+        {
+            if !host.starts_with('/') && !host.is_empty() && !target.contains([' ', '\\']) {
+                return Ok(());
+            }
+        }
+        let p = Path::new(target);
+        if p.is_absolute()
+            && target.as_bytes().get(1) == Some(&b':')
+            && (p.is_dir()
+                || ((lower.ends_with(".exe") || lower.ends_with(".lnk")) && p.is_file()))
+        {
+            return Ok(());
+        }
+    }
+    Err("Masukkan URL http(s), folder lokal, atau file .exe/.lnk yang ada.".into())
+}
+pub fn parse_due(value: &str) -> Result<i64> {
+    let dt = NaiveDateTime::parse_from_str(value.trim(), "%Y-%m-%d %H:%M")
+        .map_err(|_| "Gunakan format tanggal YYYY-MM-DD HH:MM, misalnya 2027-01-30 09:15.")?;
+    Ok(Local
+        .from_local_datetime(&dt)
+        .single()
+        .ok_or("Waktu lokal tidak valid.")?
+        .timestamp())
+}
+pub fn local_time(secs: i64, fmt: &str) -> String {
+    Local
+        .timestamp_opt(secs, 0)
+        .single()
+        .map(|x| x.format(fmt).to_string())
+        .unwrap_or_default()
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn mem() -> Store {
+        Store::open(Path::new(":memory:")).unwrap()
+    }
+    #[test]
+    fn tasks_order_edit_and_finish() -> Result<()> {
+        let db = mem();
+        db.save(0, TASK, "  biasa ", "", false, 0)?;
+        db.save(0, TASK, "segera", "", true, 0)?;
+        let first = &db.entries(TASK)?[0];
+        assert_eq!(first.title, "segera");
+        db.toggle(first.id, "today")?;
+        assert_eq!(db.totals("today")?.0, 1);
+        assert_eq!(db.entries(TASK)?[0].title, "biasa");
+        db.save(first.id, TASK, "baru", "desc", false, 0)?;
+        assert!(db.entries(TASK)?[1].done);
+        assert_eq!(db.entries(TASK)?[1].body, "desc");
+        db.toggle(first.id, "today")?;
+        assert_eq!(db.totals("today")?.0, 0);
+        let removed = db.remove(first.id)?.unwrap();
+        assert_eq!(db.entries(TASK)?.len(), 1);
+        db.restore_entry(&removed)?;
+        assert_eq!(db.entries(TASK)?.len(), 2);
+        Ok(())
+    }
+    #[test]
+    fn alarm_once_repeat_snooze_and_reschedule() -> Result<()> {
+        let db = mem();
+        let t = Local::now().timestamp() + 60;
+        db.save_entry(0, ALARM, "uji", "", false, t, "", 0)?;
+        assert_eq!(db.next_alarm()?, Some(t));
+        assert!(db.due(t - 1)?.is_empty());
+        let id = db.due(t)?[0].0;
+        db.fire_alarm(id, t)?;
+        assert!(db.due(t + 100)?.is_empty());
+        assert_eq!(db.next_alarm()?, None);
+        db.save_entry(id, ALARM, "uji", "", false, t + 10, "", 1)?;
+        db.fire_alarm(id, t + 10)?;
+        let next = db.entry(id)?.unwrap();
+        assert!(!next.done && next.due > t + 10);
+        db.snooze_alarm(id, 15, t + 10)?;
+        assert!(db.entry(id)?.unwrap().due >= next.due + 900);
+        assert!(parse_due("2026-02-30 10:30").is_err());
+        Ok(())
+    }
+    #[test]
+    fn statistics_by_day_and_week() -> Result<()> {
+        let db = mem();
+        db.save_entry(0, TASK, "t1", "", false, 0, "Kerja", 0)?;
+        let tid = db.entries(TASK)?[0].id;
+        db.complete_focus_task("2026-12-25", 25, tid)?;
+        db.complete_focus_task("2026-12-26", 15, tid)?;
+        assert_eq!(db.entry(tid)?.unwrap().sessions, 2);
+        assert_eq!(db.totals("2026-12-26")?, (0, 15, 1));
+        let week = db.focus_week("2026-12-26")?;
+        assert_eq!(week.len(), 7);
+        assert_eq!(week[5].1, 25);
+        assert_eq!(week[6].1, 15);
+        db.log_app("2026-12-25", "Code.exe", 50)?;
+        db.log_app("2026-12-26", "Code.exe", 10)?;
+        assert_eq!(db.usage_range("2026-12-26", 7)?[0], ("Code.exe".into(), 60));
+        assert_eq!(db.usage_daily_totals("2026-12-26", 7)?[6].1, 10);
+        assert_eq!(friendly_app_name("Code.exe"), "VS Code");
+        db.clear_usage()?;
+        assert!(db.usage("2026-12-26")?.is_empty());
+        Ok(())
+    }
+    #[test]
+    fn clear_done_and_tags_migration() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!(
+            "sorela-mig-col-{}-{}",
+            std::process::id(),
+            Local::now().timestamp_micros()
+        ));
+        fs::create_dir(&dir)?;
+        let file = dir.join("old.sqlite3");
+        {
+            // Simulate legacy v0.3 schema without tag/repeat/sessions columns.
+            let raw = Connection::open(&file)?;
+            raw.execute_batch(
+                "CREATE TABLE entries(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,kind INTEGER NOT NULL,title TEXT NOT NULL,
+                    body TEXT NOT NULL DEFAULT '',done INTEGER NOT NULL DEFAULT 0,
+                    star INTEGER NOT NULL DEFAULT 0,due INTEGER NOT NULL DEFAULT 0,changed INTEGER NOT NULL,
+                    finished TEXT NOT NULL DEFAULT '');
+                 INSERT INTO entries(kind,title,done,changed,finished) VALUES(1,'lama',1,1,'2026-12-26');",
+            )?;
+        }
+        let db = Store::open(&file)?;
+        assert_eq!(db.entries(TASK)?.len(), 1);
+        assert_eq!(db.clear_done_tasks()?, 1);
+        assert!(db.entries(TASK)?.is_empty());
+        db.save_entry(0, NOTE, "n", "halo", false, 0, "Ide", 0)?;
+        assert_eq!(db.entries(NOTE)?[0].tag, "Ide");
+        drop(db);
+        fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+    #[test]
+    fn persist_notes_and_settings() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!(
+            "rk-test-{}-{}",
+            std::process::id(),
+            Local::now().timestamp_micros()
+        ));
+        fs::create_dir(&dir)?;
+        let file = dir.join("test.sqlite3");
+        {
+            let db = Store::open(&file)?;
+            db.save(0, NOTE, "Contoh ✨", "Baris 1\nBaris 2", true, 0)?;
+            db.save(0, LINK, "Tes", "https://example.com", false, 0)?;
+            let mut prefs = Settings::default();
+            prefs.write(&dir)?;
+            prefs.focus_minutes = 45;
+            prefs.focus_goal = 6;
+            prefs.write(&dir)?;
+        }
+        {
+            let db = Store::open(&file)?;
+            assert_eq!(db.entries(NOTE)?[0].body, "Baris 1\nBaris 2");
+            assert!(db.entries(NOTE)?[0].star);
+            assert_eq!(db.entries(LINK)?[0].body, "https://example.com");
+            let p = Settings::read(&dir)?;
+            assert_eq!(p.focus_minutes, 45);
+            assert_eq!(p.focus_goal, 6);
+        }
+        fs::remove_file(file)?;
+        fs::remove_file(dir.join("pengaturan.toml"))?;
+        fs::remove_dir(dir)?;
+        Ok(())
+    }
+    #[test]
+    fn launcher_and_defaults() {
+        assert!(validate_link("https://example.com").is_ok());
+        for s in [
+            "file:///a",
+            "javascript:alert(1)",
+            "cmd /c start",
+            "https://",
+            "",
+        ] {
+            assert!(validate_link(s).is_err())
+        }
+        let d = Settings::default();
+        assert!(!d.clipboard && !d.tracking && d.focus_sound && d.focus_goal == 4);
+    }
+    #[test]
+    fn snippets_links_and_layout_presets() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!(
+            "sorela-v05-{}-{}",
+            std::process::id(),
+            Local::now().timestamp_micros()
+        ));
+        fs::create_dir(&dir)?;
+        let db = Store::open(&dir.join("s.sqlite3"))?;
+        db.save_entry(0, SNIPPET, "Salam", "Halo, terima kasih!", true, 0, "Email", 0)?;
+        db.save_entry(0, LINK, "Docs", "https://example.com", true, 0, "Kerja", 0)?;
+        let sn = db.entries(SNIPPET)?;
+        assert_eq!(sn.len(), 1);
+        assert_eq!(sn[0].tag, "Email");
+        assert!(sn[0].star);
+        assert_eq!(db.entries(LINK)?[0].tag, "Kerja");
+        let mut prefs = Settings::default();
+        prefs.layout_presets.push(crate::layout::LayoutPreset {
+            name: "Coding".into(),
+            layout: 3,
+            gap: 10,
+            split: 65,
+        });
+        prefs.write(&dir)?;
+        let read = Settings::read(&dir)?;
+        assert_eq!(read.layout_presets.len(), 1);
+        assert_eq!(read.layout_presets[0].name, "Coding");
+        assert_eq!(read.layout_presets[0].split, 65);
+        drop(db);
+        fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+    #[test]
+    fn migrate_legacy_dir_preserves_old_files() -> Result<()> {
+        let base = std::env::temp_dir().join(format!(
+            "sorela-mig-{}-{}",
+            std::process::id(),
+            Local::now().timestamp_micros()
+        ));
+        let old = base.join("RuangKerja");
+        let new = base.join("Sorela");
+        fs::create_dir_all(&old)?;
+        fs::write(old.join("ruangkerja.sqlite3"), b"db")?;
+        fs::write(old.join("pengaturan.toml"), b"tray = true\n")?;
+        migrate_legacy_dir(&old, &new)?;
+        assert_eq!(fs::read(new.join("sorela.sqlite3"))?, b"db");
+        assert_eq!(fs::read(new.join("pengaturan.toml"))?, b"tray = true\n");
+        assert!(old.join("ruangkerja.sqlite3").exists());
+        fs::write(new.join("pengaturan.toml"), b"tray = false\n")?;
+        migrate_legacy_dir(&old, &new)?;
+        assert_eq!(fs::read(new.join("pengaturan.toml"))?, b"tray = false\n");
+        fs::remove_dir_all(&base)?;
+        Ok(())
+    }
+    #[test]
+    fn unified_agenda_task_note_reminder() -> Result<()> {
+        let path = std::env::temp_dir().join(format!(
+            "sorela-agenda-{}-{}.sqlite3",
+            std::process::id(),
+            Local::now().timestamp_micros()
+        ));
+        let s = Store::open(&path)?;
+        let future = Local::now().timestamp() + 3600;
+        s.save_agenda(0, false, "Rapat Senin", "# Agenda\n- [ ] Cek slide", true, future, true, "Kerja", 0)?;
+        s.save_agenda(0, true, "Kirim ringkasan", "Lampiran PDF", false, future + 60, true, "Kerja", 1)?;
+        s.save_agenda(0, true, "Beli HDMI", "", false, 0, false, "", 0)?;
+
+        let all = s.agenda_entries()?;
+        assert_eq!(all.len(), 3);
+        let due = s.due(future + 120)?;
+        assert_eq!(due.len(), 2);
+
+        // One-time note reminder clears `remind` without deleting or completing the note.
+        let note_id = all.iter().find(|e| e.title == "Rapat Senin").unwrap().id;
+        s.fire_alarm(note_id, future + 10)?;
+        let after = s.entry(note_id)?.unwrap();
+        assert!(!after.remind);
+        assert!(!after.done);
+
+        // Converting a note into a checkable task preserves body and tag.
+        s.save_agenda(note_id, true, "Rapat Senin", &after.body, true, 0, false, &after.tag, 0)?;
+        let conv = s.entry(note_id)?.unwrap();
+        assert_eq!(conv.kind, TASK);
+        assert!(conv.body.contains("Cek slide"));
+        assert_eq!(conv.tag, "Kerja");
+
+        let _ = fs::remove_file(&path);
+        Ok(())
+    }
+}
