@@ -1,14 +1,14 @@
 import { WindowsPanel, PinnedItem, PresetItem } from "zones.slint";
 import { WorkspacePanel, WsItem, WsMonitorItem, WsZone, RackApp } from "workspace.slint";
 import { AudioPanel, AudioOutput, AudioPresetItem, AppSessionItem } from "audio.slint";
-import { IslandWindow, IslandTask, IslandGroup } from "island.slint";
+import { IslandWindow, IslandTask } from "island.slint";
 import { ComboBox, TextEdit, ListView, ScrollView, Palette } from "std-widgets.slint";
 import { C, Item, DayBar, NoteLine, Chip, T, Mono, Panel, Btn, Nav, Field, SwitchRow, Toggle, SegTrack, SegBtn, Stepper, Keycap, WeekChart, Row, Empty } from "parts.slint";
 export struct AppPick { name: string, target: string, icon: image }
 export struct MonitorChoice { index: int, label: string }
 export struct ChromeProfileChoice { dir: string, label: string }
 export struct GroupLaunch { name: string, count: int }
-export { Item, DayBar, NoteLine, AudioOutput, AudioPresetItem, AppSessionItem, PinnedItem, PresetItem, IslandWindow, IslandTask, IslandGroup, WsItem, WsMonitorItem, WsZone, RackApp }
+export { Item, DayBar, NoteLine, AudioOutput, AudioPresetItem, AppSessionItem, PinnedItem, PresetItem, IslandWindow, IslandTask, WsItem, WsMonitorItem, WsZone, RackApp }
 
 component MiniPill inherits Rectangle {
     in property <string> label;
@@ -1010,7 +1010,7 @@ export component MainWindow inherits Window {
                                         padding-left: 16px; padding-right: 16px; padding-top: 4px; padding-bottom: 6px; spacing: 0px;
                                         SwitchRow {
                                             height: 52px; title: "Tampilkan Sorela Island";
-                                            detail: "Notch tipis di tepi atas Monitor 1 untuk Sekarang (Fokus & Media), Ruang Kerja, dan Tangkap.";
+                                            detail: "Notch tipis di tepi atas Monitor 1 untuk performa PC (CPU/RAM/Disk/WiFi-LAN/GPU), Fokus, dan Media.";
                                             on: root.island-enabled; clicked => { root.command("island-enabled"); }
                                         }
                                         if root.island-enabled : Rectangle { height: 1px; background: C.line; opacity: 0.7; }

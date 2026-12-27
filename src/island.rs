@@ -83,9 +83,6 @@ pub fn is_monitor_fullscreen(_monitor_index: i32) -> bool {
 }
 
 #[cfg(feature = "ui-test")]
-pub fn focus_island_window() {}
-
-#[cfg(feature = "ui-test")]
 pub fn is_cursor_inside_island() -> bool {
     false
 }
@@ -121,7 +118,7 @@ mod win {
                     GetWindowLongPtrW, GetWindowLongW, GetWindowRect, GetWindowTextW,
                     GetWindowThreadProcessId, HWND_TOPMOST, MONITORINFOF_PRIMARY, SW_HIDE,
                     SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-                    SetForegroundWindow, SetWindowLongPtrW, SetWindowLongW, SetWindowPos,
+                    SetWindowLongPtrW, SetWindowLongW, SetWindowPos,
                     ShowWindow, WM_NCACTIVATE, WM_NCPAINT, WNDPROC, WS_BORDER, WS_CAPTION,
                     WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME,
                     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_WINDOWEDGE,
@@ -343,27 +340,6 @@ mod win {
         }
     }
 
-    pub fn focus_island_window() {
-        let hwnd = island_hwnd();
-        if hwnd.is_null() {
-            return;
-        }
-        unsafe {
-            if ensure_island_styles(hwnd, true) {
-                SetWindowPos(
-                    hwnd,
-                    HWND_TOPMOST,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_NOACTIVATE,
-                );
-            }
-            SetForegroundWindow(hwnd);
-        }
-    }
-
     fn apply_dwm_frame(hwnd: HWND, alert_active: bool) {
         unsafe {
             let dark: i32 = 1;
@@ -513,8 +489,8 @@ mod win {
 
 #[cfg(not(feature = "ui-test"))]
 pub use win::{
-    focus_island_window, initial_island_pos, is_cursor_inside_island, is_monitor_fullscreen,
-    sync_island_window, verify_island_window,
+    initial_island_pos, is_cursor_inside_island, is_monitor_fullscreen, sync_island_window,
+    verify_island_window,
 };
 
 #[cfg(test)]

@@ -7,6 +7,7 @@ mod layout;
 mod media;
 mod native;
 mod store;
+mod sysmon;
 mod updater;
 mod windows;
 
@@ -317,15 +318,15 @@ struct App {
     audio: audio::AudioEngine,
     ambient: ambient::AmbientEngine,
     media: media::MediaEngine,
+    sysmon: sysmon::SysMon,
     island_ui: slint::Weak<IslandWindow>,
     island_leave_at: Option<Instant>,
     island_alert_until: Option<Instant>,
     island_alert_alarm_id: Option<i32>,
     island_alert_kind: i32,
-    island_input_focus: bool,
     island_eq_step: u32,
     island_topmost_step: u32,
-    island_last_geom: (i32, i32, i32, bool, bool, bool),
+    island_last_geom: (i32, i32, i32, bool, bool),
     audio_sources: Vec<String>,
     audio_devices: Vec<audio::DeviceInfo>,
     installed_apps: Vec<native::InstalledApp>,
@@ -472,7 +473,7 @@ impl App {
                 .filter(|o| o.enabled && o.id != self.prefs.audio.source_id)
                 .all(|o| o.muted);
 
-        isl.set_clock(ui.get_clock());
+        let sys = self.sysmon.snapshot();
         isl.set_timer(ui.get_timer());
         isl.set_focus_running(focus_running);
         isl.set_focus_resting(self.focus.rest);
@@ -482,9 +483,14 @@ impl App {
         isl.set_goal(self.prefs.focus_goal);
         isl.set_ambient_mode(self.prefs.ambient_mode);
         isl.set_audio_on(self.prefs.audio.enabled);
-        isl.set_audio_count(active_outputs);
         isl.set_audio_all_muted(all_muted);
-        isl.set_pinned_count(windows::pinned_list().len() as i32);
+        isl.set_cpu_pct(sys.cpu_pct);
+        isl.set_ram_pct(sys.ram_pct);
+        isl.set_disk_pct(sys.disk_pct);
+        isl.set_gpu_pct(sys.gpu_pct);
+        isl.set_net_label(sys.net_label.as_str().into());
+        isl.set_net_speed(sys.net_speed.as_str().into());
+        isl.set_net_kbps(sys.net_kbps);
         isl.set_show_media(self.prefs.island_show_media);
         isl.set_media_has_session(media_snap.has_session);
         isl.set_media_playing(media_snap.playing);
@@ -514,10 +520,7 @@ impl App {
         }
 
         if self.prefs.audio.enabled {
-            let snap = self.audio.snapshot(&self.prefs.audio, &self.audio_devices);
-            isl.set_audio_level(snap.level);
-        } else {
-            isl.set_audio_level(0.0);
+            let _ = active_outputs;
         }
 
         let island_mon = 0; // Locked to Monitor 1 (primary) Top-Edge Notch.
@@ -540,35 +543,17 @@ impl App {
         }
 
         let mode = isl.get_mode();
-        if mode != 2 || isl.get_tab() != 2 {
-            self.island_input_focus = false;
-        }
         let (lw, lh) = match mode {
-            2 => (388.0f32, 206.0f32),
+            2 => (396.0f32, 236.0f32),
             1 => (364.0, 52.0),
             _ if alert_active => (264.0, 26.0),
-            _ if focus_running => (192.0, 26.0),
-            _ if self.prefs.island_show_media && media_snap.playing => (248.0, 26.0),
-            _ => (138.0, 26.0),
+            _ if focus_running => (216.0, 26.0),
+            _ if self.prefs.island_show_media && media_snap.playing => (256.0, 26.0),
+            _ => (374.0, 26.0),
         };
-        let key = (
-            lw as i32,
-            lh as i32,
-            island_mon,
-            visible,
-            self.island_input_focus,
-            alert_active,
-        );
+        let key = (lw as i32, lh as i32, island_mon, visible, alert_active);
         if force_geom || self.island_last_geom != key {
-            if island::sync_island_window(
-                island_mon,
-                lw,
-                lh,
-                0,
-                visible,
-                self.island_input_focus,
-                alert_active,
-            ) {
+            if island::sync_island_window(island_mon, lw, lh, 0, visible, false, alert_active) {
                 self.island_last_geom = key;
                 self.island_topmost_step = 0;
                 isl.window().request_redraw();
@@ -576,14 +561,7 @@ impl App {
         } else if visible {
             self.island_topmost_step = self.island_topmost_step.wrapping_add(1);
             if (self.island_topmost_step <= 8 || self.island_topmost_step.is_multiple_of(4))
-                && island::verify_island_window(
-                    island_mon,
-                    lw,
-                    lh,
-                    0,
-                    self.island_input_focus,
-                    alert_active,
-                )
+                && island::verify_island_window(island_mon, lw, lh, 0, false, alert_active)
             {
                 isl.window().request_redraw();
             }
@@ -605,17 +583,6 @@ impl App {
                 })
                 .collect();
             isl.set_top_tasks(model(tasks));
-        }
-        if let Ok(wss) = self.db.workspaces() {
-            let groups: Vec<IslandGroup> = wss
-                .into_iter()
-                .take(4)
-                .map(|w| IslandGroup {
-                    count: self.db.workspace_slot_count(w.id).unwrap_or(0),
-                    name: w.name.into(),
-                })
-                .collect();
-            isl.set_groups(model(groups));
         }
     }
     fn start_update_check(&mut self, ui: &MainWindow, manual: bool) {
@@ -2041,15 +2008,15 @@ fn start() -> Result<()> {
         audio: audio_engine,
         ambient: ambient::AmbientEngine::new(),
         media: media::MediaEngine::new(),
+        sysmon: sysmon::SysMon::new(),
         island_ui: island_ui.as_weak(),
         island_leave_at: None,
         island_alert_until: None,
         island_alert_alarm_id: None,
         island_alert_kind: 0,
-        island_input_focus: false,
         island_eq_step: 0,
         island_topmost_step: 0,
-        island_last_geom: (0, 0, -1, false, false, false),
+        island_last_geom: (0, 0, -1, false, false),
         audio_sources: Vec::new(),
         audio_devices: Vec::new(),
         installed_apps: Vec::new(),
@@ -3082,25 +3049,6 @@ fn start() -> Result<()> {
                 (weak.upgrade(), isl_w.upgrade(), state.try_borrow_mut())
             {
                 isl.set_mode(mode.clamp(0, 2));
-                if mode != 2 {
-                    app.island_input_focus = false;
-                }
-                app.sync_island(&ui, true);
-            }
-        });
-    }
-    {
-        let state = state.clone();
-        let weak = ui.as_weak();
-        let isl_w = island_ui.as_weak();
-        island_ui.on_set_tab(move |tab| {
-            if let (Some(ui), Some(isl), Ok(mut app)) =
-                (weak.upgrade(), isl_w.upgrade(), state.try_borrow_mut())
-            {
-                isl.set_tab(tab.clamp(0, 2));
-                if tab != 2 {
-                    app.island_input_focus = false;
-                }
                 app.sync_island(&ui, true);
             }
         });
@@ -3128,36 +3076,6 @@ fn start() -> Result<()> {
                 app.prefs = next;
                 app.sync_ambient();
                 app.sync_suasana(ui);
-                app.sync_island(ui, false);
-                Ok(())
-            })
-        });
-    }
-    {
-        let state = state.clone();
-        let weak = ui.as_weak();
-        let isl_w = island_ui.as_weak();
-        island_ui.on_capture_open(move || {
-            if let Some(ui) = weak.upgrade() {
-                ui.invoke_ws_capture();
-            }
-            with_app(&state, &weak, |app, ui| {
-                if let Some(isl) = isl_w.upgrade() {
-                    isl.set_mode(0);
-                    app.island_input_focus = false;
-                    app.sync_island(ui, true);
-                }
-                Ok(())
-            })
-        });
-    }
-    {
-        let state = state.clone();
-        let weak = ui.as_weak();
-        island_ui.on_unpin_all(move || {
-            with_app(&state, &weak, |app, ui| {
-                windows::clear();
-                app.sync_windows(ui);
                 app.sync_island(ui, false);
                 Ok(())
             })
@@ -3203,64 +3121,11 @@ fn start() -> Result<()> {
     {
         let state = state.clone();
         let weak = ui.as_weak();
-        let isl_w = island_ui.as_weak();
-        island_ui.on_quick_add(move || {
-            with_app(&state, &weak, |app, ui| {
-                if let Some(isl) = isl_w.upgrade() {
-                    let title = isl.get_quick_draft();
-                    if !title.trim().is_empty() {
-                        let kind = if isl.get_quick_kind() == 1 { NOTE } else { TASK };
-                        app.db
-                            .save_entry(0, kind, title.as_str(), "", false, 0, "", 0)?;
-                        isl.set_quick_draft("".into());
-                        app.island_input_focus = false;
-                        app.refresh(ui)?;
-                        app.sync_island(ui, true);
-                    }
-                }
-                Ok(())
-            })
-        });
-    }
-    {
-        let state = state.clone();
-        let weak = ui.as_weak();
         island_ui.on_toggle_task(move |id| {
             with_app(&state, &weak, |app, ui| {
                 app.db.toggle(id, &app.day)?;
                 app.refresh(ui)?;
                 app.sync_island(ui, false);
-                Ok(())
-            })
-        });
-    }
-    {
-        let state = state.clone();
-        let weak = ui.as_weak();
-        let isl_w = island_ui.as_weak();
-        island_ui.on_launch_group(move |group| {
-            with_app(&state, &weak, |app, ui| {
-                if let Some(ws) = app
-                    .db
-                    .workspaces()?
-                    .into_iter()
-                    .find(|w| w.name == group.as_str())
-                {
-                    app.launch_workspace_id(ui, ws.id, &ws.name)?;
-                } else {
-                    let links: Vec<Entry> = app
-                        .db
-                        .entries(LINK)?
-                        .into_iter()
-                        .filter(|e| e.tag.trim() == group.as_str())
-                        .collect();
-                    app.launch_entries(ui, links, &format!("grup “{group}”"));
-                }
-                if let Some(isl) = isl_w.upgrade() {
-                    isl.set_mode(0);
-                    app.island_input_focus = false;
-                    app.sync_island(ui, true);
-                }
                 Ok(())
             })
         });
@@ -3277,20 +3142,8 @@ fn start() -> Result<()> {
                 native::front();
                 if let Some(isl) = isl_w.upgrade() {
                     isl.set_mode(0);
-                    app.island_input_focus = false;
                     app.sync_island(&ui, true);
                 }
-            }
-        });
-    }
-    {
-        let state = state.clone();
-        let weak = ui.as_weak();
-        island_ui.on_request_input_focus(move || {
-            if let (Some(ui), Ok(mut app)) = (weak.upgrade(), state.try_borrow_mut()) {
-                app.island_input_focus = true;
-                app.sync_island(&ui, true);
-                island::focus_island_window();
             }
         });
     }
@@ -3304,7 +3157,6 @@ fn start() -> Result<()> {
                 (weak.upgrade(), state.try_borrow_mut(), isl_w.upgrade())
             {
                 isl.set_mode(0);
-                app.island_input_focus = false;
                 app.sync_island(&ui, true);
             }
             slint::CloseRequestResponse::KeepWindowShown
@@ -3335,7 +3187,7 @@ fn start() -> Result<()> {
     ui.show()?;
     state.borrow().sync_suasana(&ui);
     if state.borrow().prefs.island_enabled || cfg!(feature = "ui-test") {
-        if let Some((ix, iy)) = island::initial_island_pos(0, 138.0, 26.0, 0) {
+        if let Some((ix, iy)) = island::initial_island_pos(0, 374.0, 26.0, 0) {
             island_ui
                 .window()
                 .set_position(slint::WindowPosition::Physical(slint::PhysicalPosition::new(

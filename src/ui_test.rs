@@ -302,11 +302,14 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                 snapshot(&ui, "launcher-page");
                 ui.set_ws_tab(2);
                 ui.invoke_navigate(8);
+                state.borrow_mut().prefs.island_show_media = false;
                 island_ui.set_mode(0);
                 island_ui.set_alert_active(false);
+                state.borrow_mut().sync_island(&ui, true);
             }
             26 => {
                 snapshot_win(island_ui.window(), "island-mini");
+                state.borrow_mut().prefs.island_show_media = true;
                 island_ui.set_mode(1);
                 island_ui.set_alert_active(true);
                 island_ui.set_alert_kind(1);
@@ -316,18 +319,22 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                 snapshot_win(island_ui.window(), "island-peek");
                 island_ui.set_alert_active(false);
                 island_ui.set_mode(2);
-                island_ui.set_tab(0);
+                state.borrow_mut().sync_island(&ui, true);
             }
             28 => {
-                snapshot_win(island_ui.window(), "island-now");
-                island_ui.set_tab(1);
+                snapshot_win(island_ui.window(), "island-now-media");
+                state.borrow_mut().focus.toggle(Instant::now());
+                state.borrow_mut().sync_island(&ui, true);
             }
             29 => {
-                snapshot_win(island_ui.window(), "island-ruang");
-                island_ui.set_tab(2);
+                snapshot_win(island_ui.window(), "island-now-both");
+                state.borrow_mut().prefs.island_show_media = false;
+                state.borrow_mut().sync_island(&ui, true);
             }
             30 => {
-                snapshot_win(island_ui.window(), "island-tangkap");
+                snapshot_win(island_ui.window(), "island-now-focus");
+                state.borrow_mut().prefs.island_show_media = true;
+                state.borrow_mut().focus.toggle(Instant::now());
                 ui.set_popup(4);
             }
             31 => {
