@@ -152,6 +152,9 @@ fn toggle_note_checkbox(body: &str, line_idx: usize) -> String {
     }
     lines.join("\n")
 }
+fn should_hide_on_close(tray: bool, tray_ok: bool, island_enabled: bool) -> bool {
+    (tray && tray_ok) || island_enabled
+}
 fn note_checklist_counts(body: &str) -> (i32, i32) {
     let (mut done, mut total) = (0i32, 0i32);
     for raw in body.lines() {
@@ -1529,6 +1532,12 @@ impl App {
         }
         next.write(&self.dir)?;
         self.prefs = next;
+        if cmd == "island-enabled"
+            && self.prefs.island_enabled
+            && let Some(isl) = self.island_ui.upgrade()
+        {
+            let _ = isl.show();
+        }
         self.sync_awake();
         self.sync_ambient();
         self.sync_island(ui, true);
@@ -3219,6 +3228,7 @@ fn start() -> Result<()> {
             if let (Some(ui), Ok(mut app)) = (weak.upgrade(), state.try_borrow_mut()) {
                 ui.invoke_navigate(page);
                 let _ = ui.show();
+                ui.window().set_minimized(false);
                 native::front();
                 if let Some(isl) = isl_w.upgrade() {
                     isl.set_mode(0);
@@ -3240,10 +3250,26 @@ fn start() -> Result<()> {
         });
     }
 
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        let isl_w = island_ui.as_weak();
+        island_ui.window().on_close_requested(move || {
+            if let (Some(ui), Ok(mut app), Some(isl)) =
+                (weak.upgrade(), state.try_borrow_mut(), isl_w.upgrade())
+            {
+                isl.set_mode(0);
+                app.island_input_focus = false;
+                app.sync_island(&ui, true);
+            }
+            slint::CloseRequestResponse::KeepWindowShown
+        });
+    }
+
     let keep = state.clone();
     ui.window().on_close_requested(move || {
         if let Ok(app) = keep.try_borrow()
-            && !(app.prefs.tray && app.native.tray_ok)
+            && !should_hide_on_close(app.prefs.tray, app.native.tray_ok, app.prefs.island_enabled)
         {
             let _ = slint::quit_event_loop();
         }
@@ -3305,5 +3331,16 @@ mod tests {
         assert_eq!(note_checklist_counts(&b), (1, 2));
         assert_eq!(count_words("# Agenda\n- [ ] Satu dua\n- [x] Tiga\n- [ ] "), 4);
         assert_eq!(insert_note_snippet("ok\n", "bullet"), "ok\n- ");
+    }
+
+    #[test]
+    fn hide_on_close_respects_tray_and_island() {
+        assert!(should_hide_on_close(true, true, false));
+        assert!(should_hide_on_close(false, true, true));
+        assert!(should_hide_on_close(true, false, true));
+        assert!(should_hide_on_close(false, false, true));
+        assert!(!should_hide_on_close(false, true, false));
+        assert!(!should_hide_on_close(true, false, false));
+        assert!(!should_hide_on_close(false, false, false));
     }
 }

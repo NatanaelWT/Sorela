@@ -28,6 +28,7 @@ impl LayoutPreset {
         self.split = self.split.clamp(30, 70);
     }
 }
+#[cfg(test)]
 pub fn zone_count(layout: i32) -> usize {
     match layout {
         0 | 1 => 2,

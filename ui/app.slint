@@ -936,7 +936,7 @@ export component MainWindow inherits Window {
                                         padding-left: 16px; padding-right: 16px; padding-top: 2px; padding-bottom: 2px; spacing: 0px;
                                         SwitchRow {
                                             height: 54px; title: "Tetap aktif di system tray";
-                                            detail: root.tray-available ? "Tombol tutup menyembunyikan jendela. Timer & pengingat tetap aktif." : "Ikon tray tidak tersedia. Tombol tutup akan keluar.";
+                                            detail: root.tray-available ? (!root.tray && root.island-enabled ? "Tray mati, tapi Sorela Island menjaga aplikasi tetap aktif." : !root.tray ? "Tray mati. Tombol tutup akan keluar dari aplikasi." : "Tombol tutup menyembunyikan jendela. Timer & pengingat tetap aktif.") : (root.island-enabled ? "Tray tidak tersedia. Sorela Island menjaga aplikasi tetap aktif." : "Ikon tray tidak tersedia. Tombol tutup akan keluar.");
                                             on: root.tray && root.tray-available; clicked => { root.command("tray"); }
                                         }
                                         Rectangle { height: 1px; background: C.line; opacity: 0.7; }
