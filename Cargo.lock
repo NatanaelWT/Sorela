@@ -3872,7 +3872,7 @@ dependencies = [
 
 [[package]]
 name = "sorela"
-version = "0.12.3"
+version = "0.12.4"
 dependencies = [
  "chrono",
  "png",

@@ -201,7 +201,6 @@ export component MainWindow inherits Window {
     in-out property <[string]> tag-options;
     in-out property <bool> tray;
     in-out property <bool> tray-available;
-    in-out property <bool> hotkey;
     in-out property <string> toast;
     in-out property <string> toast-action-label;
     in-out property <bool> error;
@@ -382,7 +381,7 @@ export component MainWindow inherits Window {
         "Tata ruang, pintasan, dan zona jendela.",
         "",
         "",
-        "Privasi, suasana visual, pintasan, dan data lokal.",
+        "Privasi, suasana visual, pembaruan, dan data lokal.",
         "Sematkan jendela dengan Win + T dan simpan preset tata letak.",
         "Arahkan 1 sumber playback Windows ke beberapa output sekaligus."
     ];
@@ -458,12 +457,6 @@ export component MainWindow inherits Window {
                             Mono { text: root.timer; font-size: 11.5px; font-weight: 600; color: C.amber-fg; horizontal-alignment: right; }
                         }
                         TouchArea { mouse-cursor: pointer; clicked => { root.navigate(0); } }
-                    }
-                    if root.hotkey && !(root.running && root.page != 0) : HorizontalLayout {
-                        height: 28px; spacing: 4px; cross-axis-alignment: center; alignment: center;
-                        Keycap { label: "Ctrl"; }
-                        Keycap { label: "Alt"; }
-                        Keycap { label: "Spasi"; }
                     }
                     Rectangle { height: 6px; }
                     Rectangle { height: 1px; background: C.line; }
@@ -1036,25 +1029,11 @@ export component MainWindow inherits Window {
                             }
                             VerticalLayout {
                                 spacing: 6px;
-                                SectionLabel { text: "PINTASAN & DATA"; }
+                                SectionLabel { text: "DATA LOKAL"; }
                                 Panel {
-                                    height: 102px;
+                                    height: 54px;
                                     VerticalLayout {
-                                        padding-left: 16px; padding-right: 16px; padding-top: 12px; padding-bottom: 12px; spacing: 10px;
-                                        HorizontalLayout {
-                                            height: 26px; cross-axis-alignment: center; spacing: 6px;
-                                            T {
-                                                text: root.hotkey ? "Tampilkan Sorela dari mana saja" : "Pintasan global sedang dipakai aplikasi lain";
-                                                font-size: 13px; font-weight: 550; horizontal-stretch: 1;
-                                                color: root.hotkey ? C.ink : C.coral;
-                                            }
-                                            Keycap { label: "Ctrl"; }
-                                            T { text: "+"; font-size: 11px; color: C.muted; }
-                                            Keycap { label: "Alt"; }
-                                            T { text: "+"; font-size: 11px; color: C.muted; }
-                                            Keycap { label: "Spasi"; }
-                                        }
-                                        Rectangle { height: 1px; background: C.line; opacity: 0.7; }
+                                        padding-left: 16px; padding-right: 16px; padding-top: 12px; padding-bottom: 12px;
                                         HorizontalLayout {
                                             height: 30px; cross-axis-alignment: center; spacing: 10px;
                                             Mono { text: "%LOCALAPPDATA%\\Sorela"; font-size: 11.5px; color: C.muted; horizontal-stretch: 1; }

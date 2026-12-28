@@ -958,7 +958,6 @@ impl App {
         }
         self.next_alarm = self.db.next_alarm()?;
         ui.set_tray(self.prefs.tray);
-        ui.set_hotkey(self.native.hotkey);
         ui.set_tray_available(self.native.tray_ok);
         ui.set_duration(self.prefs.focus_minutes);
         ui.set_focus_goal(self.prefs.focus_goal);

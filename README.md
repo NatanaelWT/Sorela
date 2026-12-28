@@ -1,4 +1,4 @@
-# Sorela 0.12.3
+# Sorela 0.12.4
 
 *Sela tenang untuk fokus, jendela, dan suara.*
 
@@ -40,9 +40,9 @@ Versi 0.3.0 menambahkan menu **Audio** untuk menggantikan routing sederhana Voic
 - **Mikrofon tidak disentuh** dan tetap memakai perangkat default Windows.
 - *Catatan*: aliran diambil melalui **WASAPI Loopback**, sehingga speaker sumber tetap berbunyi langsung dari Windows; jika speaker sumber dibisukan di Windows Volume Mixer, aliran ke output lain juga ikut senyap. Perangkat Bluetooth biasanya memiliki jeda bawaan lebih tinggi dibanding speaker kabel.
 
-## Pintasan dan penyimpanan
+## Penyimpanan
 
-Tekan **Ctrl + Alt + Spasi** untuk menampilkan Sorela saat aktif. Jika bentrok dengan program lain, buka aplikasi lewat ikon tray atau jalankan EXE lagi. Secara bawaan, tombol X menyembunyikan jendela agar timer dan pengingat tetap berjalan. Klik kanan ikon tray untuk keluar. Sorela tidak diatur untuk mulai otomatis bersama Windows.
+Buka Sorela kembali lewat ikon tray, Dynamic Island, atau jalankan EXE lagi. Secara bawaan, tombol X menyembunyikan jendela agar timer dan pengingat tetap berjalan. Klik kanan ikon tray untuk keluar. Sorela tidak diatur untuk mulai otomatis bersama Windows.
 
 Folder `%LOCALAPPDATA%\Sorela` berisi `sorela.sqlite3` dan `pengaturan.toml` (saat pertama dijalankan, data lama di `%LOCALAPPDATA%\RuangKerja` disalin otomatis tanpa menghapus folder lama). Data ini tidak dienkripsi oleh aplikasi. Untuk membuat cadangan, keluar dari aplikasi terlebih dahulu lalu salin folder tersebut. Folder proyek memiliki aturan `.htaccess` yang menolak akses web jika Apache mengizinkan aturan tersebut. Hindari menyimpan data pribadi di dalam direktori web.
 

@@ -363,9 +363,8 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                 std::fs::write(
                     out,
                     format!(
-                        "OK; tray={}; hotkey={}; testdir={}",
+                        "OK; tray={}; testdir={}",
                         a.native.tray_ok,
-                        a.native.hotkey,
                         a.dir.display()
                     ),
                 )

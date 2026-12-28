@@ -12,7 +12,10 @@ use windows_sys::{
         System::{
             DataExchange::*, LibraryLoader::GetModuleHandleW, Memory::*, Threading::*,
         },
-        UI::{Controls::Dialogs::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
+        UI::{
+            Controls::Dialogs::*, Input::KeyboardAndMouse::GetActiveWindow, Shell::*,
+            WindowsAndMessaging::*,
+        },
     },
     core::w,
 };
@@ -50,7 +53,6 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     unsafe {
         match msg {
             REOPEN => signal(SHOW),
-            WM_HOTKEY if wp == 1 => signal(SHOW),
             WM_HOTKEY if (81..=86).contains(&wp) => crate::windows::hotkey(wp as i32),
             WM_TIMER if wp == crate::windows::DRAG_TIMER => crate::windows::on_timer(),
             TRAY => match lp as u32 {
@@ -95,7 +97,6 @@ pub struct Native {
     pub hwnd: HWND,
     mutex: HANDLE,
     pub tray_ok: bool,
-    pub hotkey: bool,
 }
 impl Native {
     pub fn new() -> Result<Option<Self>> {
@@ -147,17 +148,10 @@ impl Native {
                 RegisterWindowMessageW(w!("TaskbarCreated")),
                 Ordering::Relaxed,
             );
-            let hotkey = RegisterHotKey(
-                hwnd,
-                1,
-                MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
-                VK_SPACE as u32,
-            ) != 0;
             let mut s = Self {
                 hwnd,
                 mutex,
                 tray_ok: false,
-                hotkey,
             };
             s.add_icon();
             Ok(Some(s))
@@ -222,7 +216,6 @@ impl Drop for Native {
     fn drop(&mut self) {
         crate::windows::shutdown();
         unsafe {
-            UnregisterHotKey(self.hwnd, 1);
             Shell_NotifyIconW(NIM_DELETE, &self.nid());
             DestroyWindow(self.hwnd);
             CloseHandle(self.mutex);
