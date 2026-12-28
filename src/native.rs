@@ -711,53 +711,130 @@ pub fn pick_folder() -> Option<String> {
     }
     #[cfg(not(feature = "ui-test"))]
     {
-        use std::ffi::c_void;
+        use std::{ffi::c_void, ptr::null_mut};
         #[repr(C)]
-        struct BrowseInfoW {
-            hwnd_owner: *mut c_void,
-            pidl_root: *const c_void,
-            psz_display_name: *mut u16,
-            lpsz_title: *const u16,
-            ul_flags: u32,
-            lpfn: *const c_void,
-            lparam: isize,
-            i_image: i32,
+        struct Guid {
+            data1: u32,
+            data2: u16,
+            data3: u16,
+            data4: [u8; 8],
         }
-        #[link(name = "shell32")]
-        unsafe extern "system" {
-            fn SHBrowseForFolderW(bi: *mut BrowseInfoW) -> *mut c_void;
-            fn SHGetPathFromIDListW(pidl: *const c_void, path: *mut u16) -> i32;
+        #[repr(C)]
+        struct IFileOpenDialogVtbl {
+            query_interface: usize,
+            add_ref: usize,
+            release: unsafe extern "system" fn(*mut c_void) -> u32,
+            show: unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32,
+            set_file_types: usize,
+            set_file_type_index: usize,
+            get_file_type_index: usize,
+            advise: usize,
+            unadvise: usize,
+            set_options: unsafe extern "system" fn(*mut c_void, u32) -> i32,
+            get_options: usize,
+            set_default_folder: usize,
+            set_folder: usize,
+            get_folder: usize,
+            get_current_selection: usize,
+            set_file_name: usize,
+            get_file_name: usize,
+            set_title: unsafe extern "system" fn(*mut c_void, *const u16) -> i32,
+            set_ok_button_label: usize,
+            set_file_name_label: usize,
+            get_result: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32,
+        }
+        #[repr(C)]
+        struct IShellItemVtbl {
+            query_interface: usize,
+            add_ref: usize,
+            release: unsafe extern "system" fn(*mut c_void) -> u32,
+            bind_to_handler: usize,
+            get_parent: usize,
+            get_display_name: unsafe extern "system" fn(*mut c_void, u32, *mut *mut u16) -> i32,
         }
         #[link(name = "ole32")]
         unsafe extern "system" {
+            fn CoInitializeEx(reserved: *mut c_void, coinit: u32) -> i32;
+            fn CoUninitialize();
+            fn CoCreateInstance(
+                rclsid: *const Guid,
+                outer: *mut c_void,
+                ctx: u32,
+                riid: *const Guid,
+                out: *mut *mut c_void,
+            ) -> i32;
             fn CoTaskMemFree(ptr: *mut c_void);
         }
-        const BIF_RETURNONLYFSDIRS: u32 = 0x0001;
-        const BIF_NEWDIALOGSTYLE: u32 = 0x0040;
-        let title = wide("Pilih folder untuk dipindai");
-        let mut display = [0u16; 260];
-        let mut bi = BrowseInfoW {
-            hwnd_owner: unsafe { GetActiveWindow() as *mut c_void },
-            pidl_root: null(),
-            psz_display_name: display.as_mut_ptr(),
-            lpsz_title: title.as_ptr(),
-            ul_flags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE,
-            lpfn: null(),
-            lparam: 0,
-            i_image: 0,
+        const CLSID_FILE_OPEN_DIALOG: Guid = Guid {
+            data1: 0xDC1C_5A9C,
+            data2: 0xE88A,
+            data3: 0x4DDE,
+            data4: [0xA5, 0xA1, 0x60, 0xF8, 0x2A, 0x20, 0xAE, 0xF7],
         };
-        let pidl = unsafe { SHBrowseForFolderW(&mut bi) };
-        if pidl.is_null() {
-            return None;
+        const IID_IFILE_OPEN_DIALOG: Guid = Guid {
+            data1: 0xD57C_7288,
+            data2: 0xD4AD,
+            data3: 0x4768,
+            data4: [0xBE, 0x02, 0x9D, 0x96, 0x95, 0x32, 0xD9, 0x60],
+        };
+        const COINIT_APARTMENTTHREADED: u32 = 0x2;
+        const CLSCTX_INPROC_SERVER: u32 = 0x1;
+        const FOS_NOCHANGEDIR: u32 = 0x8;
+        const FOS_PICKFOLDERS: u32 = 0x20;
+        const FOS_FORCEFILESYSTEM: u32 = 0x40;
+        const SIGDN_FILESYSPATH: u32 = 0x8005_8000;
+
+        unsafe {
+            let co_rc = CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED);
+            let need_uninit = co_rc >= 0;
+            let mut dialog: *mut c_void = null_mut();
+            let hr = CoCreateInstance(
+                &CLSID_FILE_OPEN_DIALOG,
+                null_mut(),
+                CLSCTX_INPROC_SERVER,
+                &IID_IFILE_OPEN_DIALOG,
+                &mut dialog,
+            );
+            if hr < 0 || dialog.is_null() {
+                if need_uninit {
+                    CoUninitialize();
+                }
+                return None;
+            }
+            let dvt = &*(*(dialog as *const *const IFileOpenDialogVtbl));
+            let _ = (dvt.set_options)(
+                dialog,
+                FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR,
+            );
+            let title = wide("Pilih folder untuk dipindai");
+            let _ = (dvt.set_title)(dialog, title.as_ptr());
+            let show_hr = (dvt.show)(dialog, GetActiveWindow() as *mut c_void);
+            let mut out_path = None;
+            if show_hr >= 0 {
+                let mut item: *mut c_void = null_mut();
+                if (dvt.get_result)(dialog, &mut item) >= 0 && !item.is_null() {
+                    let ivt = &*(*(item as *const *const IShellItemVtbl));
+                    let mut raw_name: *mut u16 = null_mut();
+                    if (ivt.get_display_name)(item, SIGDN_FILESYSPATH, &mut raw_name) >= 0
+                        && !raw_name.is_null()
+                    {
+                        let mut len = 0usize;
+                        while *raw_name.add(len) != 0 && len < 32_768 {
+                            len += 1;
+                        }
+                        let slice = std::slice::from_raw_parts(raw_name, len);
+                        out_path = Some(String::from_utf16_lossy(slice));
+                        CoTaskMemFree(raw_name as *mut c_void);
+                    }
+                    (ivt.release)(item);
+                }
+            }
+            (dvt.release)(dialog);
+            if need_uninit {
+                CoUninitialize();
+            }
+            out_path
         }
-        let mut buf = [0u16; 1024];
-        let ok = unsafe { SHGetPathFromIDListW(pidl, buf.as_mut_ptr()) } != 0;
-        unsafe { CoTaskMemFree(pidl) };
-        if !ok {
-            return None;
-        }
-        let len = buf.iter().position(|&c| c == 0)?;
-        Some(String::from_utf16_lossy(&buf[..len]))
     }
 }
 

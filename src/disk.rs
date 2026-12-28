@@ -520,14 +520,15 @@ pub fn compute_treemap(res: &ScanResult, zoom_idx: usize, max_items: usize) -> V
         return Vec::new();
     };
     let total_size = root.size.max(1);
-    let mut out = Vec::with_capacity(max_items.min(140));
+    let cap = max_items.min(420);
+    let mut out = Vec::with_capacity(cap);
     squarify_children(
         res,
         &root.children,
         (0.0, 0.0, 1.0, 1.0),
         total_size,
         0,
-        max_items.min(140),
+        cap,
         &mut out,
     );
     out
@@ -546,10 +547,10 @@ fn squarify_children(
         .iter()
         .copied()
         .filter(|&i| res.nodes[i].size > 0 && !res.nodes[i].path.is_empty())
-        .take(40)
+        .take(60)
         .map(|i| (i, res.nodes[i].size as f64))
         .collect();
-    if items.is_empty() || bounds.2 <= 0.004 || bounds.3 <= 0.008 || out.len() >= budget {
+    if items.is_empty() || bounds.2 <= 0.0025 || bounds.3 <= 0.005 || out.len() >= budget {
         return;
     }
     let sum: f64 = items.iter().map(|it| it.1).sum();
@@ -564,16 +565,27 @@ fn squarify_children(
 
     let mut rects: Vec<(usize, f32, f32, f32, f32)> = Vec::with_capacity(scaled.len());
     squarify_step(&scaled, bounds, &mut rects);
+    let entry_budget = budget.saturating_sub(out.len());
+    if entry_budget == 0 {
+        return;
+    }
 
-    for (idx, x, y, w, h) in rects {
-        if out.len() >= budget {
+    for (ri, (idx, x, y, w, h)) in rects.iter().copied().enumerate() {
+        let avail = budget.saturating_sub(out.len());
+        if avail == 0 {
             break;
         }
         let n = &res.nodes[idx];
-        // Recurse 1 level into large folders for authentic WizTree nested block detail.
-        if depth == 0 && n.is_dir && !n.children.is_empty() && w > 0.12 && h > 0.14 && out.len() + 2 < budget {
-            let sub_pad_x = 0.0025f32.min(w * 0.03);
-            let sub_pad_y = 0.005f32.min(h * 0.05);
+        // Allocate a proportional block budget per subtree so the first big folder (e.g. Users\name)
+        // never starves sibling folders (Windows, Program Files, pagefile.sys).
+        let remaining_siblings = rects.len().saturating_sub(ri + 1).min(8);
+        let max_for_this = avail.saturating_sub(remaining_siblings).max(1);
+        let area_frac = ((w * h) as f64 / area_total).clamp(0.0, 1.0);
+        let sub_budget = ((area_frac * entry_budget as f64).round() as usize).clamp(1, max_for_this);
+        // Deep recursive descent into folders so huge subtrees break into dense WizTree blocks.
+        if sub_budget >= 2 && depth < 5 && n.is_dir && !n.children.is_empty() && w > 0.032 && h > 0.045 {
+            let sub_pad_x = 0.0018f32.min(w * 0.03);
+            let sub_pad_y = 0.0035f32.min(h * 0.05);
             let before = out.len();
             squarify_children(
                 res,
@@ -581,7 +593,7 @@ fn squarify_children(
                 (x + sub_pad_x, y + sub_pad_y, (w - sub_pad_x * 2.0).max(0.0), (h - sub_pad_y * 2.0).max(0.0)),
                 root_total,
                 depth + 1,
-                budget,
+                out.len() + sub_budget,
                 out,
             );
             if out.len() > before {
@@ -609,7 +621,7 @@ fn squarify_children(
             size_label: format_bytes(n.size),
             pct_label: format!("{pct:.1}%"),
             is_dir: n.is_dir,
-            show_label: w >= 0.08 && h >= 0.09,
+            show_label: w >= 0.048 && h >= 0.06,
             color_rgb,
         });
     }

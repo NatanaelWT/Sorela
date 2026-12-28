@@ -1981,7 +1981,7 @@ impl App {
         );
         let to_color = |(r, g, b): (u8, u8, u8)| slint::Color::from_rgb_u8(r, g, b);
         let tree_rows: Vec<DiskTreeRow> =
-            disk::build_tree_rows(res, self.disk_zoom_idx, &self.disk_expanded, 350)
+            disk::build_tree_rows(res, self.disk_zoom_idx, &self.disk_expanded, 600)
                 .into_iter()
                 .map(|r| DiskTreeRow {
                     node_idx: r.node_idx as i32,
@@ -2010,7 +2010,7 @@ impl App {
                 .collect();
         ui.set_disk_tree_rows(model(tree_rows));
 
-        let rects: Vec<DiskRectItem> = disk::compute_treemap(res, self.disk_zoom_idx, 120)
+        let rects: Vec<DiskRectItem> = disk::compute_treemap(res, self.disk_zoom_idx, 420)
             .into_iter()
             .map(|r| DiskRectItem {
                 node_idx: r.node_idx as i32,
