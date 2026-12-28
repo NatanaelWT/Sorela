@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 mod ambient;
 mod audio;
+mod disk;
 mod focus;
 mod island;
 mod layout;
@@ -303,6 +304,7 @@ enum ConfirmAction {
     RemoveItem(Item),
     ClearDoneTasks,
     ResetWorkToday,
+    TrashDiskPath(String),
 }
 enum ToastAction {
     Restore(Entry),
@@ -319,6 +321,12 @@ struct App {
     ambient: ambient::AmbientEngine,
     media: media::MediaEngine,
     sysmon: sysmon::SysMon,
+    disk_scanner: disk::DiskScanner,
+    disk_drives: Vec<disk::DriveInfo>,
+    disk_custom_root: Option<String>,
+    disk_scan: Option<disk::ScanResult>,
+    disk_zoom_idx: usize,
+    disk_expanded: std::collections::HashSet<usize>,
     island_ui: slint::Weak<IslandWindow>,
     island_enter_at: Option<Instant>,
     island_leave_at: Option<Instant>,
@@ -992,6 +1000,9 @@ impl App {
         if ui.get_page() == 10 {
             self.refresh_audio_devices(ui);
             self.sync_audio_sessions(ui);
+        }
+        if ui.get_page() == 11 && self.disk_drives.is_empty() {
+            self.refresh_disk_drives(ui);
         }
         self.next_alarm = self.db.next_alarm()?;
         ui.set_tray(self.prefs.tray);
@@ -1823,6 +1834,28 @@ impl App {
                         self.info(ui, "Waktu kerja hari ini direset.", false);
                         return Ok(());
                     }
+                    Some(ConfirmAction::TrashDiskPath(target)) => {
+                        ui.set_popup(0);
+                        disk::move_to_recycle_bin(&target)?;
+                        if let Some(ref mut scan) = self.disk_scan {
+                            disk::remove_path_from_scan(scan, &target);
+                            if self.disk_zoom_idx >= scan.nodes.len()
+                                || scan.nodes[self.disk_zoom_idx].path.is_empty()
+                            {
+                                self.disk_zoom_idx = 0;
+                            }
+                            self.disk_expanded.retain(|&idx| {
+                                scan.nodes.get(idx).is_some_and(|n| !n.path.is_empty())
+                            });
+                        }
+                        if ui.get_disk_selected_path().as_str().eq_ignore_ascii_case(&target) {
+                            ui.set_disk_selected_path("".into());
+                        }
+                        self.sync_disk_views(ui);
+                        self.refresh_disk_drives(ui);
+                        self.info(ui, "Dipindahkan ke Recycle Bin.", false);
+                        return Ok(());
+                    }
                     None => {}
                 }
                 ui.set_popup(0);
@@ -1900,6 +1933,167 @@ impl App {
         Ok(())
     }
 
+    fn refresh_disk_drives(&mut self, ui: &MainWindow) {
+        self.disk_drives = disk::list_drives();
+        let mut labels: Vec<SharedString> = self
+            .disk_drives
+            .iter()
+            .map(|d| d.display_label().into())
+            .collect();
+        if let Some(ref custom) = self.disk_custom_root {
+            labels.push(format!("Folder: {custom}").into());
+        }
+        let max_idx = labels.len().saturating_sub(1) as i32;
+        let idx = ui.get_disk_drive_index().clamp(0, max_idx);
+        ui.set_disk_drive_labels(model(labels));
+        ui.set_disk_drive_index(idx);
+        self.sync_disk_drive_header(ui, idx);
+    }
+    fn sync_disk_drive_header(&self, ui: &MainWindow, idx: i32) {
+        if let Some(d) = self.disk_drives.get(idx.max(0) as usize) {
+            ui.set_disk_drive_used_ratio(d.used_ratio());
+            ui.set_disk_drive_summary(
+                format!(
+                    "{} terpakai · {} bebas",
+                    disk::format_bytes(d.used_bytes()),
+                    disk::format_bytes(d.free_bytes)
+                )
+                .into(),
+            );
+        } else {
+            ui.set_disk_drive_used_ratio(0.0);
+            ui.set_disk_drive_summary("".into());
+        }
+    }
+    fn selected_disk_target(&self, ui: &MainWindow) -> Option<String> {
+        let idx = ui.get_disk_drive_index().max(0) as usize;
+        if let Some(d) = self.disk_drives.get(idx) {
+            Some(d.path.clone())
+        } else {
+            self.disk_custom_root.clone()
+        }
+    }
+    fn sync_disk_views(&self, ui: &MainWindow) {
+        let Some(ref res) = self.disk_scan else {
+            ui.set_disk_has_scan(false);
+            ui.set_disk_tree_rows(model(Vec::new()));
+            ui.set_disk_treemap_rects(model(Vec::new()));
+            ui.set_disk_ext_rows(model(Vec::new()));
+            ui.set_disk_file_rows(model(Vec::new()));
+            return;
+        };
+        ui.set_disk_has_scan(true);
+        ui.set_disk_root_path(res.root_path.as_str().into());
+        let zoom_node = res.nodes.get(self.disk_zoom_idx);
+        ui.set_disk_zoom_path(
+            zoom_node
+                .map(|n| n.path.as_str())
+                .unwrap_or(&res.root_path)
+                .into(),
+        );
+        ui.set_disk_can_up(self.disk_zoom_idx > 0 && zoom_node.and_then(|n| n.parent).is_some());
+        let secs = res.elapsed_ms as f64 / 1000.0;
+        let tag = if res.cancelled { "Dibatalkan" } else { "Selesai" };
+        ui.set_disk_scan_status(
+            format!(
+                "{tag} · {} · {} file · {} folder · {:.1} dtk",
+                disk::format_bytes(res.root_size),
+                disk::format_count(res.total_files),
+                disk::format_count(res.total_folders),
+                secs
+            )
+            .into(),
+        );
+        let to_color = |(r, g, b): (u8, u8, u8)| slint::Color::from_rgb_u8(r, g, b);
+        let tree_rows: Vec<DiskTreeRow> =
+            disk::build_tree_rows(res, self.disk_zoom_idx, &self.disk_expanded, 350)
+                .into_iter()
+                .map(|r| DiskTreeRow {
+                    node_idx: r.node_idx as i32,
+                    depth: r.depth,
+                    name: r.name.into(),
+                    path: r.path.into(),
+                    size_label: r.size_label.into(),
+                    pct: r.pct_parent,
+                    pct_label: r.pct_label.into(),
+                    files_label: if r.is_dir {
+                        disk::format_count(r.files).into()
+                    } else {
+                        "1".into()
+                    },
+                    folders_label: if r.is_dir {
+                        disk::format_count(r.folders).into()
+                    } else {
+                        "-".into()
+                    },
+                    modified: r.modified_label.into(),
+                    is_dir: r.is_dir,
+                    expanded: r.expanded,
+                    has_children: r.has_children,
+                    accent: to_color(r.color_rgb),
+                })
+                .collect();
+        ui.set_disk_tree_rows(model(tree_rows));
+
+        let rects: Vec<DiskRectItem> = disk::compute_treemap(res, self.disk_zoom_idx, 120)
+            .into_iter()
+            .map(|r| DiskRectItem {
+                node_idx: r.node_idx as i32,
+                nx: r.nx,
+                ny: r.ny,
+                nw: r.nw,
+                nh: r.nh,
+                name: r.name.into(),
+                path: r.path.into(),
+                size_label: r.size_label.into(),
+                pct_label: r.pct_label.into(),
+                is_dir: r.is_dir,
+                show_label: r.show_label,
+                accent: to_color(r.color_rgb),
+            })
+            .collect();
+        ui.set_disk_treemap_rects(model(rects));
+
+        let exts: Vec<DiskExtRow> = res
+            .exts
+            .iter()
+            .map(|e| DiskExtRow {
+                ext: e.ext.as_str().into(),
+                category: e.category.into(),
+                size_label: e.size_label.as_str().into(),
+                count_label: disk::format_count(e.count).into(),
+                pct: e.pct,
+                pct_label: e.pct_label.as_str().into(),
+                accent: to_color(e.color_rgb),
+            })
+            .collect();
+        ui.set_disk_ext_rows(model(exts));
+        self.sync_disk_files(ui, ui.get_disk_file_filter().as_str());
+    }
+    fn sync_disk_files(&self, ui: &MainWindow, filter: &str) {
+        let Some(ref res) = self.disk_scan else {
+            ui.set_disk_file_rows(model(Vec::new()));
+            return;
+        };
+        let to_color = |(r, g, b): (u8, u8, u8)| slint::Color::from_rgb_u8(r, g, b);
+        let rows: Vec<DiskFileRow> = disk::build_file_rows(res, filter, 500)
+            .into_iter()
+            .map(|f| DiskFileRow {
+                node_idx: f.node_idx as i32,
+                name: f.name.into(),
+                dir_path: f.dir_path.into(),
+                path: f.path.into(),
+                ext: f.ext.into(),
+                size_label: f.size_label.into(),
+                pct: f.pct,
+                pct_label: f.pct_label.into(),
+                modified: f.modified_label.into(),
+                accent: to_color(f.color_rgb),
+            })
+            .collect();
+        ui.set_disk_file_rows(model(rows));
+    }
+
     fn tick(&mut self, ui: &MainWindow) -> Result<()> {
         if let Some(text) = windows::take_notice() {
             if !ui.window().is_visible() {
@@ -1962,6 +2156,30 @@ impl App {
         if ui.get_page() == 10 && ui.window().is_visible() && self.prefs.audio.enabled {
             let snap = self.audio.snapshot(&self.prefs.audio, &self.audio_devices);
             ui.set_audio_level(snap.level);
+        }
+        if let Some(done) = self.disk_scanner.take_result() {
+            ui.set_disk_scanning(false);
+            self.disk_zoom_idx = 0;
+            self.disk_expanded.clear();
+            self.disk_scan = Some(done);
+            ui.set_disk_selected_path("".into());
+            self.sync_disk_views(ui);
+        } else {
+            let prog = self.disk_scanner.progress();
+            if prog.scanning {
+                ui.set_disk_scanning(true);
+                ui.set_disk_scan_status(
+                    format!(
+                        "Memindai {} · {} file · {} folder · {} · {:.1} dtk",
+                        prog.root_path,
+                        disk::format_count(prog.files),
+                        disk::format_count(prog.folders),
+                        disk::format_bytes(prog.bytes),
+                        prog.elapsed_ms as f64 / 1000.0
+                    )
+                    .into(),
+                );
+            }
         }
         if let Some(at) = self.auto_update_at
             && now >= at
@@ -2116,6 +2334,12 @@ fn start() -> Result<()> {
         ambient: ambient::AmbientEngine::new(),
         media: media::MediaEngine::new(),
         sysmon: sysmon::SysMon::new(),
+        disk_scanner: disk::DiskScanner::new(),
+        disk_drives: Vec::new(),
+        disk_custom_root: None,
+        disk_scan: None,
+        disk_zoom_idx: 0,
+        disk_expanded: std::collections::HashSet::new(),
         island_ui: island_ui.as_weak(),
         island_enter_at: None,
         island_leave_at: None,
@@ -2169,6 +2393,10 @@ fn start() -> Result<()> {
     }
     let state = Rc::new(RefCell::new(app));
     macro_rules! bind {
+        ($event:ident, || $func:expr)=>{
+            {let state=state.clone();let weak=ui.as_weak();
+            ui.$event(move ||with_app(&state,&weak,$func));}
+        };
         ($event:ident, |$($arg:ident),*| $func:expr)=>{
             {let state=state.clone();let weak=ui.as_weak();
             ui.$event(move |$($arg),*|with_app(&state,&weak,$func));}
@@ -2699,6 +2927,126 @@ fn start() -> Result<()> {
         Ok(())
     });
     bind!(on_set_focus_target, |m| |app, ui| app.set_focus_target(ui, m));
+    bind!(on_disk_drive_changed, |idx| |app, ui| {
+        app.sync_disk_drive_header(ui, idx);
+        Ok(())
+    });
+    bind!(on_disk_pick_folder, || |app, ui| {
+        if let Some(folder) = native::pick_folder() {
+            app.disk_custom_root = Some(folder.clone());
+            app.refresh_disk_drives(ui);
+            let idx = app.disk_drives.len() as i32;
+            ui.set_disk_drive_index(idx);
+            app.sync_disk_drive_header(ui, idx);
+            app.disk_scanner.start(folder);
+            ui.set_disk_scanning(true);
+            ui.set_disk_tab(0);
+        }
+        Ok(())
+    });
+    bind!(on_disk_start_scan, || |app, ui| {
+        if app.disk_drives.is_empty() {
+            app.refresh_disk_drives(ui);
+        }
+        if let Some(target) = app.selected_disk_target(ui) {
+            app.disk_scanner.start(target);
+            ui.set_disk_scanning(true);
+            ui.set_disk_scan_status("Menyiapkan pemindaian…".into());
+        }
+        Ok(())
+    });
+    bind!(on_disk_cancel_scan, || |app, ui| {
+        app.disk_scanner.cancel();
+        ui.set_disk_scan_status("Membatalkan pemindaian…".into());
+        Ok(())
+    });
+    bind!(on_disk_export_csv, || |app, ui| {
+        let Some(ref res) = app.disk_scan else {
+            return Ok(());
+        };
+        let label = res
+            .root_path
+            .replace(['\\', ':', '/'], "_")
+            .trim_matches('_')
+            .to_string();
+        let default = format!("sorela-disk-{label}.csv");
+        if let Some(dest) = native::pick_csv_save_path(&default)? {
+            disk::export_csv(res, std::path::Path::new(&dest))?;
+            app.info(ui, "Laporan CSV berhasil disimpan.", false);
+        }
+        Ok(())
+    });
+    bind!(on_disk_toggle_dir, |idx| |app, ui| {
+        let k = idx.max(0) as usize;
+        if !app.disk_expanded.insert(k) {
+            app.disk_expanded.remove(&k);
+        }
+        app.sync_disk_views(ui);
+        Ok(())
+    });
+    bind!(on_disk_zoom_dir, |idx| |app, ui| {
+        let k = idx.max(0) as usize;
+        if app
+            .disk_scan
+            .as_ref()
+            .and_then(|s| s.nodes.get(k))
+            .is_some_and(|n| n.is_dir && !n.path.is_empty())
+        {
+            app.disk_zoom_idx = k;
+            app.sync_disk_views(ui);
+        }
+        Ok(())
+    });
+    bind!(on_disk_go_up, || |app, ui| {
+        if let Some(p) = app
+            .disk_scan
+            .as_ref()
+            .and_then(|s| s.nodes.get(app.disk_zoom_idx))
+            .and_then(|n| n.parent)
+        {
+            app.disk_zoom_idx = p;
+            app.sync_disk_views(ui);
+        }
+        Ok(())
+    });
+    bind!(on_disk_open_selected, || |_app, ui| {
+        let p = ui.get_disk_selected_path().to_string();
+        if !p.is_empty() {
+            disk::open_local_path(&p);
+        }
+        Ok(())
+    });
+    bind!(on_disk_reveal_selected, || |_app, ui| {
+        let p = ui.get_disk_selected_path().to_string();
+        if !p.is_empty() {
+            disk::reveal_in_explorer(&p);
+        }
+        Ok(())
+    });
+    bind!(on_disk_copy_selected, || |app, ui| {
+        let p = ui.get_disk_selected_path().to_string();
+        if !p.is_empty() {
+            app.native.copy(&p)?;
+            app.info(ui, "Path disalin ke clipboard.", false);
+        }
+        Ok(())
+    });
+    bind!(on_disk_trash_selected, || |app, ui| {
+        let p = ui.get_disk_selected_path().to_string();
+        if !p.is_empty() {
+            let short: String = p.chars().take(90).collect();
+            ui.set_warning(
+                format!("Pindahkan “{short}” ke Recycle Bin? Anda tetap bisa memulihkannya dari Recycle Bin.").into(),
+            );
+            app.confirm = Some(ConfirmAction::TrashDiskPath(p));
+            ui.set_popup(2);
+        }
+        Ok(())
+    });
+    bind!(on_disk_filter_changed, |s| |app, ui| {
+        app.sync_disk_files(ui, s.as_str());
+        Ok(())
+    });
     bind!(on_set_focus_task, |idx| |app, ui| {
         let id = app
             .focus_task_ids
@@ -3349,6 +3697,7 @@ fn start() -> Result<()> {
     #[cfg(feature = "ui-test")]
     let _test = ui_test::exercise(&ui, &island_ui, &state);
     let result = slint::run_event_loop_until_quit();
+    state.borrow_mut().disk_scanner.cancel();
     {
         let app = state.borrow();
         let _ = app

@@ -703,6 +703,85 @@ pub fn installed_apps() -> Vec<InstalledApp> {
     out
 }
 
+pub fn pick_folder() -> Option<String> {
+    #[cfg(feature = "ui-test")]
+    {
+        None
+    }
+    #[cfg(not(feature = "ui-test"))]
+    {
+        use std::ffi::c_void;
+        #[repr(C)]
+        struct BrowseInfoW {
+            hwnd_owner: *mut c_void,
+            pidl_root: *const c_void,
+            psz_display_name: *mut u16,
+            lpsz_title: *const u16,
+            ul_flags: u32,
+            lpfn: *const c_void,
+            lparam: isize,
+            i_image: i32,
+        }
+        #[link(name = "shell32")]
+        unsafe extern "system" {
+            fn SHBrowseForFolderW(bi: *mut BrowseInfoW) -> *mut c_void;
+            fn SHGetPathFromIDListW(pidl: *const c_void, path: *mut u16) -> i32;
+        }
+        #[link(name = "ole32")]
+        unsafe extern "system" {
+            fn CoTaskMemFree(ptr: *mut c_void);
+        }
+        const BIF_RETURNONLYFSDIRS: u32 = 0x0001;
+        const BIF_NEWDIALOGSTYLE: u32 = 0x0040;
+        let title = wide("Pilih folder untuk dipindai");
+        let mut display = [0u16; 260];
+        let mut bi = BrowseInfoW {
+            hwnd_owner: unsafe { GetActiveWindow() as *mut c_void },
+            pidl_root: null(),
+            psz_display_name: display.as_mut_ptr(),
+            lpsz_title: title.as_ptr(),
+            ul_flags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE,
+            lpfn: null(),
+            lparam: 0,
+            i_image: 0,
+        };
+        let pidl = unsafe { SHBrowseForFolderW(&mut bi) };
+        if pidl.is_null() {
+            return None;
+        }
+        let mut buf = [0u16; 1024];
+        let ok = unsafe { SHGetPathFromIDListW(pidl, buf.as_mut_ptr()) } != 0;
+        unsafe { CoTaskMemFree(pidl) };
+        if !ok {
+            return None;
+        }
+        let len = buf.iter().position(|&c| c == 0)?;
+        Some(String::from_utf16_lossy(&buf[..len]))
+    }
+}
+
+pub fn pick_csv_save_path(default_name: &str) -> Result<Option<String>> {
+    let mut path = [0u16; 4096];
+    fill(&mut path, default_name);
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: unsafe { GetActiveWindow() },
+        lpstrFilter: w!("CSV (*.csv)\0*.csv\0Semua file (*.*)\0*.*\0"),
+        lpstrFile: path.as_mut_ptr(),
+        nMaxFile: path.len() as u32,
+        lpstrDefExt: w!("csv"),
+        Flags: OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR | OFN_EXPLORER,
+        ..Default::default()
+    };
+    if unsafe { GetSaveFileNameW(&mut ofn) } == 0 {
+        return Ok(None);
+    }
+    let Some(end) = path.iter().position(|&c| c == 0) else {
+        return Ok(None);
+    };
+    Ok(Some(String::from_utf16_lossy(&path[..end])))
+}
+
 pub fn save_note_file(title: &str, content: &str) -> Result<Option<String>> {
     let sanitized: String = title
         .chars()

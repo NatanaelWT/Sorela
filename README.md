@@ -1,4 +1,4 @@
-# Sorela 0.15.0
+# Sorela 0.16.0
 
 *Sela tenang untuk fokus, jendela, dan suara.*
 
@@ -12,6 +12,8 @@ Pasang ke `%LOCALAPPDATA%\Programs\Sorela\Sorela.exe` dan buat shortcut Start Me
 - Di **Agenda**, tugas, catatan, dan pengingat digabung dalam satu daftar dengan filter **Semua**, **Perlu**, **Jadwal**, **Disematkan**, dan **Selesai**. Satu editor mendukung mode **Bisa dicentang**, **Pengingat** (Sekali/Harian/Hari kerja/Mingguan), **Sematkan**, pratinjau Markdown (`# Judul`, daftar, checklist `- [ ]` / `- [x]`), tenggat, label, **Salin**, dan **Ekspor `.md`**.
 - Di **Ruang Kerja** (gabungan **Peluncur** dan **Jendela**), susun aplikasi ke bidang tata letak per monitor (**Penuh**, **Dua kolom**, **Dua baris**, **Tiga kolom**, **Utama kiri**, **Empat bidang**, **Utama tengah**) dengan **drag-and-drop** dari rak aplikasi ke bidang, **tukar posisi antar bidang**, **geser garis pemisah (*splitter*)** pada pola berbobot, dropdown **Profil Google Chrome**, **Tangkap jendela terbuka**, serta tombol **Luncurkan** untuk membuka seluruh aplikasi lintas monitor sekaligus ke koordinat masing-masing. Tab **Pintasan** menyimpan daftar pintasan lama dan tab **Sematan & Zona** mengelola Always on Top (`Win + T`), preset tata letak, dan pintasan `Ctrl + Alt + 1–4`.
 - Di **Pengaturan**, tersedia sakelar **Mulai bersama Windows**, **Tema** (*Terang*, *Gelap*, atau *Otomatis sore 17:30–05:30*), **Jam tenang**, **Sorela Island** (bar tepi penuh selebar Monitor 1 setinggi `6 px` *click-through*: kiri progres Fokus/Hari, tengah 5 bar warna identitas `CPU` Teal / `RAM` Ungu / `DSK` Biru / `NET` Amber / `GPU` Rose, kanan progres Media SMTC & indikator Audio; hover zona tengah menurunkan strip legenda angka `468 × 28 px` dan klik membuka panel `468 × 242 px`), **Pembaruan (GitHub Releases)** dengan pengecekan otomatis dan verifikasi SHA-256 sebelum memasang, fitur latar belakang, serta **Keluar dari aplikasi**.
+
+- Di **Ruang Disk** (gaya WizTree, tanpa UAC/Admin), pindai drive (`C:\`, `D:\`, dll.) atau folder pilihan secara paralel memakai Win32 `FindFirstFileExW`. Tersedia tab **Pohon & Peta** (tabel folder + *squarified treemap* berwarna per kategori file dengan hover tooltip & klik ganda untuk *zoom*), **File Terbesar** (500 file terbesar dengan filter ekstensi), **Tipe File** (ringkasan per ekstensi — klik untuk memfilter), **Ekspor CSV**, buka di Explorer, salin path, dan hapus aman ke **Recycle Bin** dengan konfirmasi.
 
 ## Jendela
 

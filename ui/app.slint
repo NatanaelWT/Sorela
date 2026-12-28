@@ -1,6 +1,7 @@
 import { WindowsPanel, PinnedItem, PresetItem } from "zones.slint";
 import { WorkspacePanel, WsItem, WsMonitorItem, WsZone, RackApp } from "workspace.slint";
 import { AudioPanel, AudioOutput, AudioPresetItem, AppSessionItem } from "audio.slint";
+import { DiskPanel, DiskTreeRow, DiskRectItem, DiskExtRow, DiskFileRow } from "disk.slint";
 import { IslandWindow, IslandTask } from "island.slint";
 import { ComboBox, TextEdit, ListView, ScrollView, Palette } from "std-widgets.slint";
 import { C, Item, DayBar, NoteLine, Chip, T, Mono, Panel, Btn, Nav, Field, SwitchRow, Toggle, SegTrack, SegBtn, Stepper, Keycap, WeekChart, Row, Empty } from "parts.slint";
@@ -8,7 +9,7 @@ export struct AppPick { name: string, target: string, icon: image }
 export struct MonitorChoice { index: int, label: string }
 export struct ChromeProfileChoice { dir: string, label: string }
 export struct GroupLaunch { name: string, count: int }
-export { Item, DayBar, NoteLine, AudioOutput, AudioPresetItem, AppSessionItem, PinnedItem, PresetItem, IslandWindow, IslandTask, WsItem, WsMonitorItem, WsZone, RackApp }
+export { Item, DayBar, NoteLine, AudioOutput, AudioPresetItem, AppSessionItem, PinnedItem, PresetItem, IslandWindow, IslandTask, WsItem, WsMonitorItem, WsZone, RackApp, DiskTreeRow, DiskRectItem, DiskExtRow, DiskFileRow }
 
 component MiniPill inherits Rectangle {
     in property <string> label;
@@ -285,6 +286,41 @@ export component MainWindow inherits Window {
     in-out property <[AudioOutput]> audio-outputs;
     in-out property <[AudioPresetItem]> audio-presets;
     in-out property <[AppSessionItem]> audio-sessions;
+    // Disk Analyzer (Ruang Disk / WizTree-style) properties & callbacks
+    in-out property <[string]> disk-drive-labels;
+    in-out property <int> disk-drive-index: 0;
+    in-out property <float> disk-drive-used-ratio: 0.0;
+    in-out property <string> disk-drive-summary: "";
+    in-out property <bool> disk-scanning: false;
+    in-out property <bool> disk-has-scan: false;
+    in-out property <string> disk-scan-status: "Pilih drive atau folder lalu klik Pindai.";
+    in-out property <string> disk-root-path: "";
+    in-out property <string> disk-zoom-path: "";
+    in-out property <bool> disk-can-up: false;
+    in-out property <int> disk-tab: 0;
+    in-out property <string> disk-file-filter: "";
+    in-out property <[DiskTreeRow]> disk-tree-rows;
+    in-out property <[DiskRectItem]> disk-treemap-rects;
+    in-out property <[DiskExtRow]> disk-ext-rows;
+    in-out property <[DiskFileRow]> disk-file-rows;
+    in-out property <string> disk-selected-path: "";
+    in-out property <string> disk-selected-size: "";
+    in-out property <color> disk-selected-color: C.teal;
+    in-out property <bool> disk-selected-is-dir: false;
+    callback disk-drive-changed(int);
+    callback disk-pick-folder();
+    callback disk-start-scan();
+    callback disk-cancel-scan();
+    callback disk-export-csv();
+    callback disk-toggle-dir(int);
+    callback disk-zoom-dir(int);
+    callback disk-go-up();
+    callback disk-open-selected();
+    callback disk-reveal-selected();
+    callback disk-copy-selected();
+    callback disk-trash-selected();
+    callback disk-filter-changed(string);
+    callback disk-pick-ext(string);
     in-out property <int> audio-active-count;
     in-out property <bool> audio-all-muted;
     callback audio-toggle();
@@ -362,12 +398,12 @@ export component MainWindow inherits Window {
     callback draft-edited();
     callback toast-action();
 
-    property <[string]> names: ["Ringkasan", "Tugas", "Fokus", "Catatan", "Pengingat", "Ruang Kerja", "", "", "Pengaturan", "Ruang Kerja", "Audio"];
+    property <[string]> names: ["Ringkasan", "Tugas", "Fokus", "Catatan", "Pengingat", "Ruang Kerja", "", "", "Pengaturan", "Ruang Kerja", "Audio", "Ruang Disk"];
     property <[image]> icons: [
         @image-url("icons/home.svg"), @image-url("icons/tasks.svg"), @image-url("icons/focus.svg"),
         @image-url("icons/note.svg"), @image-url("icons/bell.svg"), @image-url("icons/windows.svg"),
         @image-url("icons/settings.svg"), @image-url("icons/settings.svg"), @image-url("icons/settings.svg"),
-        @image-url("icons/windows.svg"), @image-url("icons/audio.svg")
+        @image-url("icons/windows.svg"), @image-url("icons/audio.svg"), @image-url("icons/disk.svg")
     ];
     property <[string]> singular: ["", "tugas", "", "catatan", "pengingat", "pintasan"];
     property <[string]> hints: [
@@ -381,7 +417,8 @@ export component MainWindow inherits Window {
         "",
         "Privasi, suasana visual, pembaruan, dan data lokal.",
         "Sematkan jendela dengan Win + T dan simpan preset tata letak.",
-        "Arahkan 1 sumber playback Windows ke beberapa output sekaligus."
+        "Arahkan 1 sumber playback Windows ke beberapa output sekaligus.",
+        "Analisa ruang penyimpanan cepat dengan pohon folder & peta blok (treemap)."
     ];
     property <bool> list-page: page == 1 || page == 3 || page == 4 || (page == 5 && ws-tab == 1);
     property <bool> agenda-page: page == 1 || page == 3 || page == 4;
@@ -445,6 +482,7 @@ export component MainWindow inherits Window {
                         compact: root.height < 690px; clicked(n) => { root.ws-tab = 0; root.navigate(n); }
                     }
                     Nav { page: 10; selected: root.page; label: "Audio"; glyph: root.icons[10]; compact: root.height < 690px; clicked(n) => { root.navigate(n); } }
+                    Nav { page: 11; selected: root.page; label: "Ruang Disk"; glyph: root.icons[11]; compact: root.height < 690px; clicked(n) => { root.navigate(n); } }
                     Rectangle { vertical-stretch: 1; }
                     if root.running && root.page != 0 : Rectangle {
                         background: C.amber-bg; border-radius: 7px; height: 32px; border-width: 1px; border-color: C.line;
@@ -571,7 +609,7 @@ export component MainWindow inherits Window {
                         Image {
                             width: 16px; height: 16px;
                             source: root.agenda-page ? root.icons[1] : root.icons[root.page];
-                            colorize: root.agenda-page ? C.teal : (root.page == 5 || root.page == 9 || root.page == 10) ? C.teal : C.ink;
+                            colorize: root.agenda-page ? C.teal : (root.page == 5 || root.page == 9 || root.page == 10 || root.page == 11) ? C.teal : C.ink;
                         }
                     }
                     VerticalLayout {
@@ -907,6 +945,54 @@ export component MainWindow inherits Window {
                 refresh-sessions => { root.audio-refresh-sessions(); }
                 set-app-volume(p, v) => { root.audio-set-app-volume(p, v); }
                 set-app-mute(p, m) => { root.audio-set-app-mute(p, m); }
+            }
+
+            if root.page == 11 : DiskPanel {
+                vertical-stretch: 1;
+                drive-labels: root.disk-drive-labels;
+                drive-index <=> root.disk-drive-index;
+                drive-used-ratio: root.disk-drive-used-ratio;
+                drive-summary: root.disk-drive-summary;
+                scanning: root.disk-scanning;
+                has-scan: root.disk-has-scan;
+                scan-status: root.disk-scan-status;
+                root-path: root.disk-root-path;
+                zoom-path: root.disk-zoom-path;
+                can-up: root.disk-can-up;
+                tab <=> root.disk-tab;
+                file-filter <=> root.disk-file-filter;
+                tree-rows: root.disk-tree-rows;
+                treemap-rects: root.disk-treemap-rects;
+                ext-rows: root.disk-ext-rows;
+                file-rows: root.disk-file-rows;
+                selected-path <=> root.disk-selected-path;
+                selected-size <=> root.disk-selected-size;
+                selected-color <=> root.disk-selected-color;
+                selected-is-dir <=> root.disk-selected-is-dir;
+                drive-changed(i) => { root.disk-drive-changed(i); }
+                pick-folder => { root.disk-pick-folder(); }
+                start-scan => { root.disk-start-scan(); }
+                cancel-scan => { root.disk-cancel-scan(); }
+                export-csv => { root.disk-export-csv(); }
+                toggle-dir(i) => { root.disk-toggle-dir(i); }
+                zoom-dir(i) => { root.disk-zoom-dir(i); }
+                go-up => { root.disk-go-up(); }
+                select-item(p, s, c, d) => {
+                    root.disk-selected-path = p;
+                    root.disk-selected-size = s;
+                    root.disk-selected-color = c;
+                    root.disk-selected-is-dir = d;
+                }
+                open-selected => { root.disk-open-selected(); }
+                reveal-selected => { root.disk-reveal-selected(); }
+                copy-selected => { root.disk-copy-selected(); }
+                trash-selected => { root.disk-trash-selected(); }
+                filter-changed(s) => { root.disk-filter-changed(s); }
+                pick-ext(e) => {
+                    root.disk-file-filter = e;
+                    root.disk-tab = 1;
+                    root.disk-filter-changed(e);
+                }
             }
 
             // PAGE 8: PENGATURAN (macOS / Linear constrained 680px measure)
@@ -1628,7 +1714,7 @@ export component MainWindow inherits Window {
     // TOAST
     if root.toast != "" : Rectangle {
         x: max(16px, parent.width - self.width - 24px);
-        y: parent.height - self.height - 20px;
+        y: parent.height - self.height - (root.page == 11 && root.disk-selected-path != "" ? 72px : 20px);
         width: min(parent.width - 32px, max(240px, toast-row.preferred-width + 28px));
         height: 42px;
         border-radius: 9px;

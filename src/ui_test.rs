@@ -347,6 +347,53 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                 snapshot(&ui, "autostart-dark");
                 ui.invoke_autostart_answer(false);
                 ui.invoke_set_theme_mode(0);
+                // Populate sample Disk Analyzer scan to visually verify WizTree-style UI.
+                {
+                    let mut a = state.borrow_mut();
+                    a.refresh_disk_drives(&ui);
+                    let mk = |parent: Option<usize>, ch: Vec<usize>, name: &str, path: &str, ext: &str, size: u64, is_dir: bool| disk::DiskNode {
+                        parent, children: ch, name: name.into(), path: path.into(), ext: ext.into(),
+                        size, files: u64::from(!is_dir), folders: 0, modified_unix: 1798400000, is_dir,
+                    };
+                    let nodes = vec![
+                        mk(None, vec![1, 2, 3, 4], "C:\\", "C:\\", "", 0, true),
+                        mk(Some(0), vec![5, 6, 7], "Users", "C:\\Users", "", 0, true),
+                        mk(Some(0), vec![8, 9], "Program Files", "C:\\Program Files", "", 0, true),
+                        mk(Some(0), vec![10], "Windows", "C:\\Windows", "", 0, true),
+                        mk(Some(0), vec![], "pagefile.sys", "C:\\pagefile.sys", ".sys", 16 * 1024 * 1024 * 1024, false),
+                        mk(Some(1), vec![], "Proyek_Film_4K.mp4", "C:\\Users\\Proyek_Film_4K.mp4", ".mp4", 68 * 1024 * 1024 * 1024, false),
+                        mk(Some(1), vec![], "Arsip_Kerja_2026.zip", "C:\\Users\\Arsip_Kerja_2026.zip", ".zip", 38 * 1024 * 1024 * 1024, false),
+                        mk(Some(1), vec![], "Dokumentasi.pdf", "C:\\Users\\Dokumentasi.pdf", ".pdf", 18 * 1024 * 1024 * 1024, false),
+                        mk(Some(2), vec![], "Editor_Suite.exe", "C:\\Program Files\\Editor_Suite.exe", ".exe", 42 * 1024 * 1024 * 1024, false),
+                        mk(Some(2), vec![], "Aset_Foto.psd", "C:\\Program Files\\Aset_Foto.psd", ".psd", 28 * 1024 * 1024 * 1024, false),
+                        mk(Some(3), vec![], "kernel_bundle.dll", "C:\\Windows\\kernel_bundle.dll", ".dll", 31 * 1024 * 1024 * 1024, false),
+                    ];
+                    let res = disk::finalize_scan("C:\\".into(), nodes, 1420, false);
+                    a.disk_zoom_idx = 0;
+                    a.disk_expanded.clear();
+                    a.disk_expanded.insert(1);
+                    a.disk_scan = Some(res);
+                    a.sync_disk_views(&ui);
+                    ui.set_disk_selected_path("C:\\Users\\Proyek_Film_4K.mp4".into());
+                    ui.set_disk_selected_size("68.0 GB".into());
+                    ui.set_disk_selected_color(slint::Color::from_rgb_u8(224, 108, 117));
+                    ui.set_disk_selected_is_dir(false);
+                }
+                ui.invoke_set_theme_mode(1);
+                ui.set_disk_tab(0);
+                ui.invoke_navigate(11);
+            }
+            33 => {
+                snapshot(&ui, "disk-split");
+                ui.set_disk_tab(1);
+            }
+            34 => {
+                snapshot(&ui, "disk-files");
+                ui.set_disk_tab(2);
+            }
+            35 => {
+                snapshot(&ui, "disk-types");
+                ui.invoke_set_theme_mode(0);
                 let a = state.borrow();
                 let saved = Settings::read(&a.dir).unwrap();
                 assert_eq!(saved.windows, a.prefs.windows);

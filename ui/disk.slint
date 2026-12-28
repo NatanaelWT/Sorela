@@ -1,0 +1,505 @@
+import { ComboBox, ListView } from "std-widgets.slint";
+import { C, T, Mono, Panel, Btn, Field, SegTrack, SegBtn, Empty } from "parts.slint";
+
+export struct DiskTreeRow {
+    node-idx: int,
+    depth: int,
+    name: string,
+    path: string,
+    size-label: string,
+    pct: float,
+    pct-label: string,
+    files-label: string,
+    folders-label: string,
+    modified: string,
+    is-dir: bool,
+    expanded: bool,
+    has-children: bool,
+    accent: color,
+}
+
+export struct DiskRectItem {
+    node-idx: int,
+    nx: float,
+    ny: float,
+    nw: float,
+    nh: float,
+    name: string,
+    path: string,
+    size-label: string,
+    pct-label: string,
+    is-dir: bool,
+    show-label: bool,
+    accent: color,
+}
+
+export struct DiskExtRow {
+    ext: string,
+    category: string,
+    size-label: string,
+    count-label: string,
+    pct: float,
+    pct-label: string,
+    accent: color,
+}
+
+export struct DiskFileRow {
+    node-idx: int,
+    name: string,
+    dir-path: string,
+    path: string,
+    ext: string,
+    size-label: string,
+    pct: float,
+    pct-label: string,
+    modified: string,
+    accent: color,
+}
+
+export component DiskPanel inherits VerticalLayout {
+    in-out property <[string]> drive-labels;
+    in-out property <int> drive-index: 0;
+    in-out property <float> drive-used-ratio: 0.0;
+    in-out property <string> drive-summary: "";
+    in-out property <bool> scanning: false;
+    in-out property <bool> has-scan: false;
+    in-out property <string> scan-status: "Pilih drive atau folder lalu klik Pindai.";
+    in-out property <string> root-path: "";
+    in-out property <string> zoom-path: "";
+    in-out property <bool> can-up: false;
+    in-out property <int> tab: 0; // 0=Pohon & Peta, 1=File Terbesar, 2=Tipe File
+    in-out property <string> file-filter: "";
+    in-out property <[DiskTreeRow]> tree-rows;
+    in-out property <[DiskRectItem]> treemap-rects;
+    in-out property <[DiskExtRow]> ext-rows;
+    in-out property <[DiskFileRow]> file-rows;
+    in-out property <string> selected-path: "";
+    in-out property <string> selected-size: "";
+    in-out property <color> selected-color: C.teal;
+    in-out property <bool> selected-is-dir: false;
+    property <string> hover-text: "";
+
+    callback drive-changed(int);
+    callback pick-folder();
+    callback start-scan();
+    callback cancel-scan();
+    callback export-csv();
+    callback toggle-dir(int);
+    callback zoom-dir(int);
+    callback go-up();
+    callback select-item(string, string, color, bool);
+    callback open-selected();
+    callback reveal-selected();
+    callback copy-selected();
+    callback trash-selected();
+    callback filter-changed(string);
+    callback pick-ext(string);
+
+    spacing: 10px;
+
+    // Row 1: Drive selector + scan controls
+    HorizontalLayout {
+        height: 36px; spacing: 8px; cross-axis-alignment: center;
+        ComboBox {
+            horizontal-stretch: 1; height: 34px;
+            model: root.drive-labels;
+            current-index: root.drive-index;
+            selected(_) => { root.drive-changed(self.current-index); }
+        }
+        Btn {
+            height: 34px; label: "Folder…"; glyph: @image-url("icons/note.svg");
+            clicked => { root.pick-folder(); }
+        }
+        if !root.scanning : Btn {
+            height: 34px; primary: true; label: "Pindai"; glyph: @image-url("icons/search.svg");
+            clicked => { root.start-scan(); }
+        }
+        if root.scanning : Btn {
+            height: 34px; danger: true; label: "Batal"; glyph: @image-url("icons/close.svg");
+            clicked => { root.cancel-scan(); }
+        }
+        Btn {
+            height: 34px; label: "CSV"; glyph: @image-url("icons/copy.svg");
+            enabled: root.has-scan && !root.scanning;
+            clicked => { root.export-csv(); }
+        }
+    }
+
+    // Row 2: Drive usage rail + live scan telemetry + view switcher
+    Panel {
+        height: 46px;
+        HorizontalLayout {
+            x: 12px; y: 0px; width: parent.width - 24px; height: parent.height;
+            spacing: 14px; cross-axis-alignment: center;
+            VerticalLayout {
+                horizontal-stretch: 1; alignment: center; spacing: 5px;
+                HorizontalLayout {
+                    spacing: 8px; cross-axis-alignment: center;
+                    T { text: root.scan-status; font-size: 11.5px; font-weight: 550; horizontal-stretch: 1; }
+                    if root.drive-summary != "" : Mono { text: root.drive-summary; font-size: 10.5px; color: C.muted; }
+                }
+                Rectangle {
+                    height: 4px; border-radius: 2px; background: C.track; clip: true;
+                    Rectangle {
+                        x: 0px; y: 0px; height: parent.height; border-radius: 2px;
+                        width: parent.width * max(root.scanning ? 0.18 : 0.0, min(1.0, root.drive-used-ratio));
+                        background: root.scanning ? C.amber : (root.drive-used-ratio >= 0.88 ? C.coral : (root.drive-used-ratio >= 0.72 ? C.amber : C.teal));
+                        animate width { duration: 280ms; easing: ease-out; }
+                    }
+                }
+            }
+            SegTrack {
+                SegBtn { label: "Pohon & Peta"; active: root.tab == 0; clicked => { root.tab = 0; } }
+                SegBtn { label: "File Terbesar"; active: root.tab == 1; clicked => { root.tab = 1; } }
+                SegBtn { label: "Tipe File"; active: root.tab == 2; clicked => { root.tab = 2; } }
+            }
+        }
+    }
+
+    // Empty state before first scan
+    if !root.has-scan && !root.scanning : Panel {
+        vertical-stretch: 1;
+        Empty {
+            glyph: @image-url("icons/disk.svg");
+            title: "Belum ada hasil pindai";
+            detail: "Pilih drive atau folder di atas, lalu klik Pindai untuk melihat pohon ukuran & treemap seperti WizTree.";
+        }
+    }
+
+    // TAB 0: WIZTREE SIGNATURE SPLIT VIEW (Tree Table + Interactive Squarified Treemap)
+    if (root.has-scan || root.scanning) && root.tab == 0 : VerticalLayout {
+        vertical-stretch: 1; spacing: 8px;
+
+        // Top Pane: Hierarchical Folder/File Tree
+        Panel {
+            vertical-stretch: 46; clip: true;
+            VerticalLayout {
+                padding: 0px; spacing: 0px;
+                // Breadcrumb + column header bar
+                Rectangle {
+                    height: 30px; background: C.subtle;
+                    HorizontalLayout {
+                        x: 10px; y: 0px; width: parent.width - 20px; height: parent.height;
+                        spacing: 8px; cross-axis-alignment: center;
+                        if root.can-up : Btn {
+                            height: 22px; quiet: true; label: "← Naik";
+                            clicked => { root.go-up(); }
+                        }
+                        Mono {
+                            text: root.zoom-path == "" ? root.root-path : root.zoom-path;
+                            font-size: 11px; font-weight: 600; color: C.ink; horizontal-stretch: 1;
+                        }
+                        T { text: "Ukuran"; width: 82px; font-size: 10.5px; font-weight: 650; color: C.muted; horizontal-alignment: right; }
+                        T { text: "% Induk"; width: 96px; font-size: 10.5px; font-weight: 650; color: C.muted; horizontal-alignment: center; }
+                        T { text: "File"; width: 62px; font-size: 10.5px; font-weight: 650; color: C.muted; horizontal-alignment: right; }
+                        T { text: "Folder"; width: 58px; font-size: 10.5px; font-weight: 650; color: C.muted; horizontal-alignment: right; }
+                        T { text: "Diubah"; width: 108px; font-size: 10.5px; font-weight: 650; color: C.muted; horizontal-alignment: right; }
+                    }
+                    Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: C.line; }
+                }
+                ListView {
+                    vertical-stretch: 1;
+                    for row in root.tree-rows : Rectangle {
+                        height: 26px;
+                        background: row.path == root.selected-path ? C.pale : (rt.has-hover ? C.hover : transparent);
+                        rt := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.select-item(row.path, row.size-label, row.accent, row.is-dir);
+                            }
+                            double-clicked => {
+                                if (row.is-dir) {
+                                    root.zoom-dir(row.node-idx);
+                                } else {
+                                    root.select-item(row.path, row.size-label, row.accent, false);
+                                    root.reveal-selected();
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            x: 10px; y: 0px; width: parent.width - 20px; height: parent.height;
+                            spacing: 8px; cross-axis-alignment: center;
+                            // Indented name + expand chevron + color swatch
+                            HorizontalLayout {
+                                horizontal-stretch: 1; spacing: 5px; cross-axis-alignment: center;
+                                Rectangle { width: min(row.depth, 8) * 14px; }
+                                Rectangle {
+                                    width: 16px; height: 22px; background: transparent;
+                                    if row.has-children : T {
+                                        text: row.expanded ? "▾" : "▸";
+                                        font-size: 11px; color: C.muted;
+                                        horizontal-alignment: center; vertical-alignment: center;
+                                    }
+                                    if row.has-children : TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.toggle-dir(row.node-idx); }
+                                    }
+                                }
+                                Rectangle {
+                                    width: 8px; height: 8px; border-radius: row.is-dir ? 2px : 4px;
+                                    background: row.accent;
+                                }
+                                T {
+                                    text: row.name; font-size: 12px;
+                                    font-weight: row.is-dir ? 550 : 400;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+                            Mono { text: row.size-label; width: 82px; font-size: 11px; horizontal-alignment: right; }
+                            // % of parent colored bar
+                            HorizontalLayout {
+                                width: 96px; spacing: 5px; cross-axis-alignment: center;
+                                Rectangle {
+                                    width: 52px; height: 6px; border-radius: 3px; background: C.track; clip: true;
+                                    Rectangle {
+                                        x: 0px; y: 0px; height: parent.height; border-radius: 3px;
+                                        width: parent.width * max(0.02, min(1.0, row.pct));
+                                        background: row.accent;
+                                    }
+                                }
+                                Mono { text: row.pct-label; width: 39px; font-size: 10px; color: C.muted; horizontal-alignment: right; }
+                            }
+                            Mono { text: row.files-label; width: 62px; font-size: 10.5px; color: C.muted; horizontal-alignment: right; }
+                            Mono { text: row.folders-label; width: 58px; font-size: 10.5px; color: C.muted; horizontal-alignment: right; }
+                            Mono { text: row.modified; width: 108px; font-size: 10px; color: C.muted; horizontal-alignment: right; }
+                        }
+                        Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: C.line; opacity: 0.35; }
+                    }
+                }
+            }
+        }
+
+        // Bottom Pane: Interactive Squarified Treemap (WizTree style)
+        Rectangle {
+            vertical-stretch: 54;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: C.line;
+            background: C.dark ? #0b0e0d : #e6e2da;
+            clip: true;
+
+            Rectangle {
+                x: 3px; y: 3px; width: parent.width - 6px; height: parent.height - 6px;
+                for r in root.treemap-rects : Rectangle {
+                    x: r.nx * parent.width + 0.8px;
+                    y: r.ny * parent.height + 0.8px;
+                    width: max(1px, r.nw * parent.width - 1.6px);
+                    height: max(1px, r.nh * parent.height - 1.6px);
+                    border-radius: 2px;
+                    background: r.accent;
+                    opacity: r.path == root.selected-path ? 1.0 : (tm.has-hover ? 0.96 : 0.84);
+                    border-width: (r.path == root.selected-path || tm.has-hover) ? 1.5px : 0px;
+                    border-color: r.path == root.selected-path ? #ffffff : #ffffffcc;
+                    clip: true;
+
+                    // Soft bevel shade so blocks read clearly like WizTree
+                    Rectangle {
+                        x: 0px; y: 0px; width: parent.width; height: parent.height;
+                        background: @linear-gradient(180deg, #ffffff28 0%, #00000038 100%);
+                    }
+
+                    if r.show-label && parent.width >= 56px && parent.height >= 20px : VerticalLayout {
+                        x: 4px; y: 2px; width: parent.width - 8px; height: parent.height - 4px;
+                        spacing: 0px; alignment: start;
+                        Text {
+                            text: r.name; font-size: 10px; font-weight: 700;
+                            color: #0e1110; overflow: elide;
+                        }
+                        if parent.height >= 34px : Text {
+                            text: r.size-label + " · " + r.pct-label;
+                            font-family: "Cascadia Mono"; font-size: 9px; font-weight: 600;
+                            color: #151b19; overflow: elide;
+                        }
+                    }
+
+                    tm := TouchArea {
+                        mouse-cursor: pointer;
+                        changed has-hover => {
+                            if (self.has-hover) {
+                                root.hover-text = r.path + "  ·  " + r.size-label + " (" + r.pct-label + ")";
+                            } else if (root.hover-text != "") {
+                                root.hover-text = "";
+                            }
+                        }
+                        clicked => {
+                            root.select-item(r.path, r.size-label, r.accent, r.is-dir);
+                        }
+                        double-clicked => {
+                            if (r.is-dir) {
+                                root.zoom-dir(r.node-idx);
+                            } else {
+                                root.select-item(r.path, r.size-label, r.accent, false);
+                                root.reveal-selected();
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Live hover tooltip pill inside treemap
+            if root.hover-text != "" : Rectangle {
+                x: 8px; y: parent.height - 28px;
+                height: 22px; width: min(parent.width - 16px, htt.preferred-width + 16px);
+                border-radius: 6px;
+                background: #0b0e0de6;
+                border-width: 1px; border-color: #ffffff28;
+                htt := Mono {
+                    x: 8px; y: 0px; height: 22px; width: parent.width - 16px;
+                    text: root.hover-text; font-size: 10px; color: #f4f7f6;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+
+    // TAB 1: FILE TERBESAR (WizTree File View)
+    if (root.has-scan || root.scanning) && root.tab == 1 : VerticalLayout {
+        vertical-stretch: 1; spacing: 8px;
+        HorizontalLayout {
+            height: 34px; spacing: 8px; cross-axis-alignment: center;
+            Field {
+                height: 34px; value <=> root.file-filter; search: true;
+                hint: "Filter nama file atau ekstensi (mis. .mp4, .iso, .zip)…";
+                edited => { root.filter-changed(root.file-filter); }
+            }
+            if root.file-filter != "" : Btn {
+                height: 34px; quiet: true; label: "Bersihkan";
+                clicked => { root.file-filter = ""; root.filter-changed(""); }
+            }
+        }
+        Panel {
+            vertical-stretch: 1; clip: true;
+            VerticalLayout {
+                padding: 0px; spacing: 0px;
+                Rectangle {
+                    height: 28px; background: C.subtle;
+                    HorizontalLayout {
+                        x: 10px; y: 0px; width: parent.width - 20px; height: parent.height;
+                        spacing: 8px; cross-axis-alignment: center;
+                        T { text: "Nama File"; horizontal-stretch: 1; font-size: 10.5px; font-weight: 650; color: C.muted; horizontal-alignment: left; }
+                        T { text: "Folder"; width: 240px; font-size: 10.5px; font-weight: 650; color: C.muted; horizontal-alignment: left; }
+                        T { text: "Ekstensi"; width: 64px; font-size: 10.5px; font-weight: 650; color: C.muted; horizontal-alignment: left; }
+                        T { text: "Ukuran"; width: 82px; font-size: 10.5px; font-weight: 650; color: C.muted; horizontal-alignment: right; }
+                        T { text: "% Total"; width: 86px; font-size: 10.5px; font-weight: 650; color: C.muted; horizontal-alignment: center; }
+                        T { text: "Diubah"; width: 108px; font-size: 10.5px; font-weight: 650; color: C.muted; horizontal-alignment: right; }
+                    }
+                    Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: C.line; }
+                }
+                ListView {
+                    vertical-stretch: 1;
+                    for f in root.file-rows : Rectangle {
+                        height: 28px;
+                        background: f.path == root.selected-path ? C.pale : (ft.has-hover ? C.hover : transparent);
+                        ft := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.select-item(f.path, f.size-label, f.accent, false); }
+                            double-clicked => { root.select-item(f.path, f.size-label, f.accent, false); root.reveal-selected(); }
+                        }
+                        HorizontalLayout {
+                            x: 10px; y: 0px; width: parent.width - 20px; height: parent.height;
+                            spacing: 8px; cross-axis-alignment: center;
+                            HorizontalLayout {
+                                horizontal-stretch: 1; spacing: 6px; cross-axis-alignment: center;
+                                Rectangle { width: 7px; height: 7px; border-radius: 3.5px; background: f.accent; }
+                                T { text: f.name; font-size: 12px; font-weight: 500; horizontal-stretch: 1; }
+                            }
+                            Mono { text: f.dir-path; width: 240px; font-size: 10.5px; color: C.muted; horizontal-alignment: left; }
+                            Mono { text: f.ext; width: 64px; font-size: 10.5px; color: C.muted; horizontal-alignment: left; }
+                            Mono { text: f.size-label; width: 82px; font-size: 11px; horizontal-alignment: right; }
+                            HorizontalLayout {
+                                width: 86px; spacing: 4px; cross-axis-alignment: center;
+                                Rectangle {
+                                    width: 44px; height: 6px; border-radius: 3px; background: C.track; clip: true;
+                                    Rectangle {
+                                        x: 0px; y: 0px; height: parent.height; border-radius: 3px;
+                                        width: parent.width * max(0.02, min(1.0, f.pct));
+                                        background: f.accent;
+                                    }
+                                }
+                                Mono { text: f.pct-label; width: 38px; font-size: 10px; color: C.muted; horizontal-alignment: right; }
+                            }
+                            Mono { text: f.modified; width: 108px; font-size: 10px; color: C.muted; horizontal-alignment: right; }
+                        }
+                        Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: C.line; opacity: 0.35; }
+                    }
+                }
+            }
+        }
+    }
+
+    // TAB 2: TIPE FILE (Extension Breakdown — click row to filter File Terbesar)
+    if (root.has-scan || root.scanning) && root.tab == 2 : Panel {
+        vertical-stretch: 1; clip: true;
+        VerticalLayout {
+            padding: 0px; spacing: 0px;
+            Rectangle {
+                height: 28px; background: C.subtle;
+                HorizontalLayout {
+                    x: 12px; y: 0px; width: parent.width - 24px; height: parent.height;
+                    spacing: 10px; cross-axis-alignment: center;
+                    T { text: "Ekstensi"; width: 130px; font-size: 10.5px; font-weight: 650; color: C.muted; }
+                    T { text: "Kategori"; horizontal-stretch: 1; font-size: 10.5px; font-weight: 650; color: C.muted; }
+                    T { text: "Proporsi"; width: 220px; font-size: 10.5px; font-weight: 650; color: C.muted; }
+                    T { text: "Ukuran Total"; width: 100px; font-size: 10.5px; font-weight: 650; color: C.muted; horizontal-alignment: right; }
+                    T { text: "Jumlah File"; width: 92px; font-size: 10.5px; font-weight: 650; color: C.muted; horizontal-alignment: right; }
+                }
+                Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: C.line; }
+            }
+            ListView {
+                vertical-stretch: 1;
+                for ex in root.ext-rows : Rectangle {
+                    height: 30px;
+                    background: ext-t.has-hover ? C.hover : transparent;
+                    ext-t := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.pick-ext(ex.ext); }
+                    }
+                    HorizontalLayout {
+                        x: 12px; y: 0px; width: parent.width - 24px; height: parent.height;
+                        spacing: 10px; cross-axis-alignment: center;
+                        HorizontalLayout {
+                            width: 130px; spacing: 8px; cross-axis-alignment: center;
+                            Rectangle { width: 10px; height: 10px; border-radius: 3px; background: ex.accent; }
+                            Mono { text: ex.ext; font-size: 11.5px; font-weight: 650; }
+                        }
+                        T { text: ex.category; horizontal-stretch: 1; font-size: 11.5px; color: C.muted; }
+                        HorizontalLayout {
+                            width: 220px; spacing: 8px; cross-axis-alignment: center;
+                            Rectangle {
+                                width: 168px; height: 7px; border-radius: 3.5px; background: C.track; clip: true;
+                                Rectangle {
+                                    x: 0px; y: 0px; height: parent.height; border-radius: 3.5px;
+                                    width: parent.width * max(0.02, min(1.0, ex.pct));
+                                    background: ex.accent;
+                                }
+                            }
+                            Mono { text: ex.pct-label; width: 44px; font-size: 10.5px; color: C.muted; horizontal-alignment: right; }
+                        }
+                        Mono { text: ex.size-label; width: 100px; font-size: 11.5px; font-weight: 600; horizontal-alignment: right; }
+                        Mono { text: ex.count-label; width: 92px; font-size: 11px; color: C.muted; horizontal-alignment: right; }
+                    }
+                    Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: C.line; opacity: 0.35; }
+                }
+            }
+        }
+    }
+
+    // Selected Item Action Dock (bottom)
+    if root.selected-path != "" : Panel {
+        height: 40px;
+        HorizontalLayout {
+            x: 12px; y: 0px; width: parent.width - 24px; height: parent.height;
+            spacing: 8px; cross-axis-alignment: center;
+            Rectangle {
+                width: 9px; height: 9px; border-radius: root.selected-is-dir ? 2px : 4.5px;
+                background: root.selected-color;
+            }
+            Mono { text: root.selected-path; font-size: 11px; horizontal-stretch: 1; }
+            Mono { text: root.selected-size; font-size: 11px; font-weight: 650; color: C.teal; }
+            Btn { height: 26px; label: "Buka"; clicked => { root.open-selected(); } }
+            Btn { height: 26px; label: "Explorer"; clicked => { root.reveal-selected(); } }
+            Btn { height: 26px; label: "Salin"; glyph: @image-url("icons/copy.svg"); clicked => { root.copy-selected(); } }
+            Btn { height: 26px; danger: true; label: "Recycle Bin"; glyph: @image-url("icons/delete.svg"); clicked => { root.trash-selected(); } }
+        }
+    }
+}
