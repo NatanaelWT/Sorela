@@ -29,6 +29,8 @@ export struct DiskRectItem {
     size-label: string,
     pct-label: string,
     is-dir: bool,
+    is-frame: bool,
+    light-text: bool,
     show-label: bool,
     accent: color,
 }
@@ -192,8 +194,8 @@ export component DiskPanel inherits VerticalLayout {
                             }
                             T { text: "Ukuran"; width: 64px; font-size: 10px; font-weight: 650; color: C.muted; horizontal-alignment: right; }
                             T { text: "% Induk"; width: 74px; font-size: 10px; font-weight: 650; color: C.muted; horizontal-alignment: center; }
-                            T { text: "File"; width: 48px; font-size: 10px; font-weight: 650; color: C.muted; horizontal-alignment: right; }
-                            T { text: "Folder"; width: 44px; font-size: 10px; font-weight: 650; color: C.muted; horizontal-alignment: right; }
+                            T { text: "File"; width: 64px; font-size: 10px; font-weight: 650; color: C.muted; horizontal-alignment: right; }
+                            T { text: "Folder"; width: 52px; font-size: 10px; font-weight: 650; color: C.muted; horizontal-alignment: right; }
                             T { text: "Diubah"; width: 88px; font-size: 10px; font-weight: 650; color: C.muted; horizontal-alignment: right; }
                         }
                         Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: C.line; }
@@ -262,8 +264,8 @@ export component DiskPanel inherits VerticalLayout {
                                     }
                                     Mono { text: row.pct-label; width: 33px; font-size: 9px; color: C.muted; horizontal-alignment: right; }
                                 }
-                                Mono { text: row.files-label; width: 48px; font-size: 9.5px; color: C.muted; horizontal-alignment: right; }
-                                Mono { text: row.folders-label; width: 44px; font-size: 9.5px; color: C.muted; horizontal-alignment: right; }
+                                Mono { text: row.files-label; width: 64px; font-size: 9.5px; color: C.muted; horizontal-alignment: right; }
+                                Mono { text: row.folders-label; width: 52px; font-size: 9.5px; color: C.muted; horizontal-alignment: right; }
                                 Mono { text: row.modified; width: 88px; font-size: 9px; color: C.muted; horizontal-alignment: right; }
                             }
                         }
@@ -327,38 +329,53 @@ export component DiskPanel inherits VerticalLayout {
             Rectangle {
                 x: 2px; y: 2px; width: parent.width - 4px; height: parent.height - 4px;
                 for r in root.treemap-rects : Rectangle {
-                    x: r.nx * parent.width + 0.5px;
-                    y: r.ny * parent.height + 0.5px;
-                    width: max(1px, r.nw * parent.width - 1px);
-                    height: max(1px, r.nh * parent.height - 1px);
-                    border-radius: 1.5px;
-                    background: r.accent;
-                    opacity: r.path == root.selected-path ? 1.0 : (tm.has-hover ? 0.96 : 0.88);
-                    border-width: (r.path == root.selected-path || tm.has-hover) ? 1.5px : 0px;
-                    border-color: r.path == root.selected-path ? #ffffff : #ffffffcc;
+                    x: r.nx * parent.width + (r.is-frame ? 0px : 0.5px);
+                    y: r.ny * parent.height + (r.is-frame ? 0px : 0.5px);
+                    width: max(1px, r.nw * parent.width - (r.is-frame ? 0px : 1px));
+                    height: max(1px, r.nh * parent.height - (r.is-frame ? 0px : 1px));
+                    border-radius: r.is-frame ? 2px : 1px;
+                    background: r.is-frame ? (C.dark ? #191e1d : #d8d3ca) : r.accent;
+                    opacity: r.is-frame ? 1.0 : (r.path == root.selected-path ? 1.0 : (tm.has-hover ? 0.98 : 0.92));
+                    border-width: r.is-frame ? (r.path == root.selected-path ? 1.5px : 1px) :
+                        ((r.path == root.selected-path || tm.has-hover) ? 1.5px : 0.5px);
+                    border-color: r.path == root.selected-path ? #ffffff :
+                        (r.is-frame ? (C.dark ? #3c4643 : #a8a194) : (tm.has-hover ? #ffffffdd : #00000066));
                     clip: true;
 
-                    // Soft bevel shade so dense blocks read sharply like WizTree
-                    Rectangle {
-                        x: 0px; y: 0px; width: parent.width; height: parent.height;
-                        background: @linear-gradient(180deg, #ffffff28 0%, #00000038 100%);
+                    // WizTree-style folder header label on container frames
+                    if r.is-frame && parent.width >= 38px : Text {
+                        x: 4px; y: 1px; width: parent.width - 8px; height: 12px;
+                        text: r.name + " (" + r.size-label + ")";
+                        font-size: 8.5px; font-weight: 700;
+                        color: C.dark ? #e4eae8 : #1c2220;
+                        overflow: elide; vertical-alignment: center;
                     }
 
-                    if r.show-label && parent.width >= 48px && parent.height >= 17px : VerticalLayout {
+                    // Diagonal cushion bevel shading on leaf files / compact folders
+                    if !r.is-frame : Rectangle {
+                        x: 0px; y: 0px; width: parent.width; height: parent.height;
+                        background: @linear-gradient(135deg, #ffffff3c 0%, #00000000 42%, #0000005c 100%);
+                    }
+
+                    if !r.is-frame && r.show-label && parent.width >= 44px && parent.height >= 16px : VerticalLayout {
                         x: 3px; y: 1px; width: parent.width - 6px; height: parent.height - 2px;
                         spacing: 0px; alignment: start;
                         Text {
-                            text: r.name; font-size: 9.5px; font-weight: 700;
-                            color: #0d100f; overflow: elide;
+                            text: r.name; font-size: 9px; font-weight: 700;
+                            color: r.light-text ? #f6f9f8 : #0d1210;
+                            overflow: elide;
                         }
-                        if parent.height >= 30px : Text {
+                        if parent.height >= 28px : Text {
                             text: r.size-label + " · " + r.pct-label;
-                            font-family: "Cascadia Mono"; font-size: 8.5px; font-weight: 600;
-                            color: #151b19; overflow: elide;
+                            font-family: "Cascadia Mono"; font-size: 8px; font-weight: 600;
+                            color: r.light-text ? #e2e8e6 : #151c19;
+                            overflow: elide;
                         }
                     }
 
                     tm := TouchArea {
+                        x: 0px; y: 0px; width: parent.width;
+                        height: r.is-frame ? min(parent.height, 14px) : parent.height;
                         mouse-cursor: pointer;
                         changed has-hover => {
                             if (self.has-hover) {

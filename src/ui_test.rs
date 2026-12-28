@@ -361,18 +361,20 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                         mk(Some(0), vec![12, 13, 14], "Program Files", "C:\\Program Files", "", 0, true),
                         mk(Some(0), vec![15, 16], "Windows", "C:\\Windows", "", 0, true),
                         mk(Some(0), vec![], "pagefile.sys", "C:\\pagefile.sys", ".sys", 16 * 1024 * 1024 * 1024, false),
-                        mk(Some(1), vec![6, 7, 8, 9], "kuron", "C:\\Users\\kuron", "", 0, true),
+                        mk(Some(1), vec![6, 7, 8, 9, 17], "kuron", "C:\\Users\\kuron", "", 0, true),
                         mk(Some(5), vec![10, 11], "Videos", "C:\\Users\\kuron\\Videos", "", 0, true),
-                        mk(Some(5), vec![], "Arsip_Kerja_2026.zip", "C:\\Users\\kuron\\Arsip_Kerja_2026.zip", ".zip", 32 * 1024 * 1024 * 1024, false),
+                        mk(Some(5), vec![], "Arsip_Kerja_2026.zip", "C:\\Users\\kuron\\Arsip_Kerja_2026.zip", ".zip", 24 * 1024 * 1024 * 1024, false),
                         mk(Some(5), vec![], "Dokumentasi.pdf", "C:\\Users\\kuron\\Dokumentasi.pdf", ".pdf", 18 * 1024 * 1024 * 1024, false),
                         mk(Some(5), vec![], "cache_bundle.db", "C:\\Users\\kuron\\cache_bundle.db", ".db", 12 * 1024 * 1024 * 1024, false),
-                        mk(Some(6), vec![], "Proyek_Film_4K.mp4", "C:\\Users\\kuron\\Videos\\Proyek_Film_4K.mp4", ".mp4", 46 * 1024 * 1024 * 1024, false),
-                        mk(Some(6), vec![], "B_Roll_RAW.mkv", "C:\\Users\\kuron\\Videos\\B_Roll_RAW.mkv", ".mkv", 22 * 1024 * 1024 * 1024, false),
+                        mk(Some(6), vec![], "Proyek_Film_4K.mp4", "C:\\Users\\kuron\\Videos\\Proyek_Film_4K.mp4", ".mp4", 36 * 1024 * 1024 * 1024, false),
+                        mk(Some(6), vec![], "B_Roll_RAW.mkv", "C:\\Users\\kuron\\Videos\\B_Roll_RAW.mkv", ".mkv", 18 * 1024 * 1024 * 1024, false),
                         mk(Some(2), vec![], "Editor_Suite.exe", "C:\\Program Files\\Editor_Suite.exe", ".exe", 34 * 1024 * 1024 * 1024, false),
                         mk(Some(2), vec![], "Aset_Foto.psd", "C:\\Program Files\\Aset_Foto.psd", ".psd", 20 * 1024 * 1024 * 1024, false),
-                        mk(Some(2), vec![], "runtime.iso", "C:\\Program Files\\runtime.iso", ".iso", 10 * 1024 * 1024 * 1024, false),
+                        mk(Some(2), vec![], "Foto_Liburan.jpg", "C:\\Program Files\\Foto_Liburan.jpg", ".jpg", 12 * 1024 * 1024 * 1024, false),
                         mk(Some(3), vec![], "kernel_bundle.dll", "C:\\Windows\\kernel_bundle.dll", ".dll", 24 * 1024 * 1024 * 1024, false),
                         mk(Some(3), vec![], "WinSxS_pkg.cab", "C:\\Windows\\WinSxS_pkg.cab", ".cab", 14 * 1024 * 1024 * 1024, false),
+                        mk(Some(5), vec![18], "wsl", "C:\\Users\\kuron\\wsl", "", 0, true),
+                        mk(Some(17), vec![], "ext4.vhdx", "C:\\Users\\kuron\\wsl\\ext4.vhdx", ".vhdx", 44 * 1024 * 1024 * 1024, false),
                     ];
                     let res = disk::finalize_scan("C:\\".into(), nodes, 1420, false);
                     a.disk_zoom_idx = 0;
@@ -382,7 +384,7 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                     a.disk_scan = Some(res);
                     a.sync_disk_views(&ui);
                     ui.set_disk_selected_path("C:\\Users\\kuron\\Videos\\Proyek_Film_4K.mp4".into());
-                    ui.set_disk_selected_size("46.0 GB".into());
+                    ui.set_disk_selected_size("36.0 GB".into());
                     ui.set_disk_selected_color(slint::Color::from_rgb_u8(224, 108, 117));
                     ui.set_disk_selected_is_dir(false);
                 }

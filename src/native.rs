@@ -1134,6 +1134,38 @@ pub fn alert(message: &str) {
     }
 }
 
+/// Batch-extract RGBA icons on a background worker using a single COM STA apartment init.
+#[cfg(not(feature = "ui-test"))]
+pub fn extract_icons_batch(paths: &[String]) -> Vec<(String, Option<(u32, u32, Vec<u8>)>)> {
+    struct StaGuard(bool);
+    impl Drop for StaGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { windows::Win32::System::Com::CoUninitialize() };
+            }
+        }
+    }
+    let _sta = StaGuard(unsafe {
+        windows::Win32::System::Com::CoInitializeEx(
+            None,
+            windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+        )
+        .is_ok()
+    });
+    paths
+        .iter()
+        .map(|p| (p.trim().to_lowercase(), extract_icon_rgba(p)))
+        .collect()
+}
+
+#[cfg(feature = "ui-test")]
+pub fn extract_icons_batch(paths: &[String]) -> Vec<(String, Option<(u32, u32, Vec<u8>)>)> {
+    paths
+        .iter()
+        .map(|p| (p.trim().to_lowercase(), extract_icon_rgba(p)))
+        .collect()
+}
+
 /// Extract a 32-bit RGBA icon for `.exe`, `.lnk`, `.ico`, or folder paths via Windows Shell.
 /// Returns `None` for URLs or missing/unreadable targets; all GDI/icon handles are freed safely.
 #[cfg(not(feature = "ui-test"))]

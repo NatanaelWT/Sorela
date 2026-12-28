@@ -312,6 +312,11 @@ enum ToastAction {
     SnoozeAlarm(i32),
 }
 
+enum AppsBgEvent {
+    Apps(Vec<native::InstalledApp>),
+    Icons(Vec<(String, Option<(u32, u32, Vec<u8>)>)>),
+}
+
 struct App {
     db: Store,
     dir: PathBuf,
@@ -345,7 +350,13 @@ struct App {
     audio_sources: Vec<String>,
     audio_devices: Vec<audio::DeviceInfo>,
     installed_apps: Vec<native::InstalledApp>,
+    installed_apps_loaded: bool,
+    rack_dirty: bool,
+    apps_loading: bool,
     icon_cache: HashMap<String, Option<slint::Image>>,
+    pending_icon_keys: std::collections::HashSet<String>,
+    bg_tx: std::sync::mpsc::Sender<AppsBgEvent>,
+    bg_rx: std::sync::mpsc::Receiver<AppsBgEvent>,
     launcher_select_mode: bool,
     selected_link_ids: std::collections::HashSet<i32>,
     focus: Focus,
@@ -814,6 +825,115 @@ impl App {
             .clone()
             .unwrap_or_default()
     }
+    fn cached_icon(&mut self, target: &str, missing: &mut Vec<String>) -> slint::Image {
+        let key = target.trim().to_lowercase();
+        if key.is_empty() {
+            return slint::Image::default();
+        }
+        if cfg!(feature = "ui-test") {
+            return self.app_icon(target);
+        }
+        if let Some(cached) = self.icon_cache.get(&key) {
+            return cached.clone().unwrap_or_default();
+        }
+        if !self.pending_icon_keys.contains(&key) {
+            missing.push(target.trim().to_string());
+        }
+        slint::Image::default()
+    }
+    fn ensure_apps_loaded(&mut self, force: bool) {
+        if cfg!(feature = "ui-test") {
+            if force || !self.installed_apps_loaded {
+                self.installed_apps = native::installed_apps();
+                self.installed_apps_loaded = true;
+                self.rack_dirty = true;
+            }
+            return;
+        }
+        if (!force && self.installed_apps_loaded) || self.apps_loading {
+            return;
+        }
+        self.apps_loading = true;
+        let tx = self.bg_tx.clone();
+        std::thread::spawn(move || {
+            let apps = native::installed_apps();
+            let icon_paths: Vec<String> = apps.iter().take(60).map(|a| a.target.clone()).collect();
+            let _ = tx.send(AppsBgEvent::Apps(apps));
+            if !icon_paths.is_empty() {
+                let icons = native::extract_icons_batch(&icon_paths);
+                let _ = tx.send(AppsBgEvent::Icons(icons));
+            }
+        });
+    }
+    fn queue_missing_icons(&mut self, paths: Vec<String>) {
+        if cfg!(feature = "ui-test") || paths.is_empty() {
+            return;
+        }
+        let mut todo = Vec::new();
+        for p in paths {
+            let trimmed = p.trim();
+            if trimmed.is_empty()
+                || trimmed.starts_with("http://")
+                || trimmed.starts_with("https://")
+            {
+                continue;
+            }
+            let key = trimmed.to_lowercase();
+            if !self.icon_cache.contains_key(&key) && self.pending_icon_keys.insert(key) {
+                todo.push(trimmed.to_string());
+            }
+        }
+        if todo.is_empty() {
+            return;
+        }
+        let tx = self.bg_tx.clone();
+        std::thread::spawn(move || {
+            let icons = native::extract_icons_batch(&todo);
+            let _ = tx.send(AppsBgEvent::Icons(icons));
+        });
+    }
+    fn poll_bg_apps(&mut self, ui: &MainWindow) {
+        let mut got_apps = false;
+        let mut got_icons = false;
+        while let Ok(ev) = self.bg_rx.try_recv() {
+            match ev {
+                AppsBgEvent::Apps(list) => {
+                    self.installed_apps = list;
+                    self.installed_apps_loaded = true;
+                    self.apps_loading = false;
+                    self.rack_dirty = true;
+                    got_apps = true;
+                }
+                AppsBgEvent::Icons(batch) => {
+                    for (key, img) in batch {
+                        self.pending_icon_keys.remove(&key);
+                        let slint_img = img.map(|(w, h, rgba)| {
+                            let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                                &rgba, w, h,
+                            );
+                            slint::Image::from_rgba8(buf)
+                        });
+                        self.icon_cache.insert(key, slint_img);
+                    }
+                    self.rack_dirty = true;
+                    got_icons = true;
+                }
+            }
+        }
+        if !got_apps && !got_icons {
+            return;
+        }
+        if ui.get_popup() == 3 {
+            self.filter_apps(ui);
+        }
+        if ui.get_page() == LINK {
+            if ui.get_ws_tab() == 0 {
+                let _ = self.sync_workspace(ui);
+            } else if ui.get_ws_tab() == 1 {
+                let _ = self.refresh(ui);
+            }
+        }
+    }
     fn filter_apps(&mut self, ui: &MainWindow) {
         let q = ui.get_app_query().trim().to_lowercase();
         let matches: Vec<(String, String)> = self
@@ -822,10 +942,11 @@ impl App {
             .filter(|a| q.is_empty() || a.name.to_lowercase().contains(&q))
             .map(|a| (a.name.clone(), a.target.clone()))
             .collect();
+        let mut missing = Vec::new();
         let picks: Vec<AppPick> = matches
             .into_iter()
             .map(|(name, target)| {
-                let icon = self.app_icon(&target);
+                let icon = self.cached_icon(&target, &mut missing);
                 AppPick {
                     name: name.into(),
                     target: target.into(),
@@ -833,6 +954,7 @@ impl App {
                 }
             })
             .collect();
+        self.queue_missing_icons(missing);
         ui.set_app_picks(model(picks));
     }
     fn change_windows(&mut self, ui: &MainWindow, what: &str, value: i32) -> Result<()> {
@@ -1147,9 +1269,12 @@ impl App {
                         it
                     })
                     .collect();
+                let mut missing = Vec::new();
                 for row in &mut list {
-                    row.icon = self.app_icon(row.body.as_str());
+                    row.icon = self.cached_icon(row.body.as_str(), &mut missing);
                 }
+                self.queue_missing_icons(missing);
+                self.rack_dirty = true;
                 ui.set_launcher_selected_count(self.selected_link_ids.len() as i32);
                 list
             }
@@ -1272,6 +1397,7 @@ impl App {
         }
         .areas(layout::Area::new(0, 0, canvas_w, canvas_h));
 
+        let mut missing = Vec::new();
         let zones: Vec<WsZone> = areas
             .into_iter()
             .enumerate()
@@ -1300,7 +1426,7 @@ impl App {
                         target: s.target.as_str().into(),
                         chrome_profile: s.chrome_profile.as_str().into(),
                         subtitle: subtitle.into(),
-                        icon: self.app_icon(&s.target),
+                        icon: self.cached_icon(&s.target, &mut missing),
                     }
                 } else {
                     WsZone {
@@ -1319,14 +1445,15 @@ impl App {
                 }
             })
             .collect();
+        self.queue_missing_icons(missing);
         ui.set_ws_zones(model(zones));
-        self.sync_rack(ui)?;
+        if self.rack_dirty || ui.get_ws_rack_apps().row_count() == 0 {
+            self.sync_rack(ui)?;
+        }
         Ok(())
     }
     fn sync_rack(&mut self, ui: &MainWindow) -> Result<()> {
-        if self.installed_apps.is_empty() {
-            self.installed_apps = native::installed_apps();
-        }
+        self.ensure_apps_loaded(false);
         let q = ui.get_ws_rack_query().trim().to_lowercase();
         let mut combined: Vec<(String, String, String)> = Vec::new();
         // Saved custom shortcuts (including URLs & Chrome profiles) appear first in rack.
@@ -1348,11 +1475,12 @@ impl App {
                 }
             }
         }
+        let mut missing = Vec::new();
         let rack: Vec<RackApp> = combined
             .into_iter()
             .take(60)
             .map(|(title, target, chrome_profile)| {
-                let icon = self.app_icon(&target);
+                let icon = self.cached_icon(&target, &mut missing);
                 RackApp {
                     title: title.into(),
                     target: target.into(),
@@ -1361,6 +1489,8 @@ impl App {
                 }
             })
             .collect();
+        self.queue_missing_icons(missing);
+        self.rack_dirty = false;
         ui.set_ws_rack_apps(model(rack));
         Ok(())
     }
@@ -2010,7 +2140,7 @@ impl App {
                 .collect();
         ui.set_disk_tree_rows(model(tree_rows));
 
-        let rects: Vec<DiskRectItem> = disk::compute_treemap(res, self.disk_zoom_idx, 420)
+        let rects: Vec<DiskRectItem> = disk::compute_treemap(res, self.disk_zoom_idx, 700)
             .into_iter()
             .map(|r| DiskRectItem {
                 node_idx: r.node_idx as i32,
@@ -2023,6 +2153,8 @@ impl App {
                 size_label: r.size_label.into(),
                 pct_label: r.pct_label.into(),
                 is_dir: r.is_dir,
+                is_frame: r.is_frame,
+                light_text: r.light_text,
                 show_label: r.show_label,
                 accent: to_color(r.color_rgb),
             })
@@ -2132,10 +2264,22 @@ impl App {
             let snap = self.audio.snapshot(&self.prefs.audio, &self.audio_devices);
             ui.set_audio_level(snap.level);
         }
+        self.poll_bg_apps(ui);
         if let Some(done) = self.disk_scanner.take_result() {
             ui.set_disk_scanning(false);
             self.disk_zoom_idx = 0;
             self.disk_expanded.clear();
+            // Auto-expand the largest top folder + its largest child so subfolders/files show immediately.
+            if let Some(&first) = done.nodes.first().and_then(|n| n.children.first())
+                && done.nodes.get(first).is_some_and(|n| n.is_dir)
+            {
+                self.disk_expanded.insert(first);
+                if let Some(&sub) = done.nodes[first].children.first()
+                    && done.nodes.get(sub).is_some_and(|n| n.is_dir)
+                {
+                    self.disk_expanded.insert(sub);
+                }
+            }
             self.disk_scan = Some(done);
             ui.set_disk_selected_path("".into());
             self.sync_disk_views(ui);
@@ -2301,6 +2445,7 @@ fn start() -> Result<()> {
     let db = Store::open(&dir.join("sorela.sqlite3"))?;
     let today_key = Local::now().date_naive().to_string();
     let initial_secs = db.focus_seconds(&today_key)?;
+    let (bg_tx, bg_rx) = std::sync::mpsc::channel();
     let mut app = App {
         db,
         dir,
@@ -2333,7 +2478,13 @@ fn start() -> Result<()> {
         audio_sources: Vec::new(),
         audio_devices: Vec::new(),
         installed_apps: Vec::new(),
+        installed_apps_loaded: false,
+        rack_dirty: true,
+        apps_loading: false,
         icon_cache: HashMap::new(),
+        pending_icon_keys: std::collections::HashSet::new(),
+        bg_tx,
+        bg_rx,
         launcher_select_mode: false,
         selected_link_ids: std::collections::HashSet::new(),
         focus: Focus::new(initial_secs, prefs.focus_target_minutes),
@@ -2457,9 +2608,7 @@ fn start() -> Result<()> {
         Ok(())
     });
     bind!(on_open_app_picker, |return_popup| |app, ui| {
-        if app.installed_apps.is_empty() {
-            app.installed_apps = native::installed_apps();
-        }
+        app.ensure_apps_loaded(false);
         ui.set_app_query("".into());
         ui.set_app_return_popup(return_popup);
         app.filter_apps(ui);
@@ -2481,10 +2630,17 @@ fn start() -> Result<()> {
         ui.on_refresh_app_picker(move || {
             if let (Some(ui), Ok(mut app)) = (weak.upgrade(), state.try_borrow_mut()) {
                 app.icon_cache.clear();
-                app.installed_apps = native::installed_apps();
+                app.pending_icon_keys.clear();
+                app.installed_apps_loaded = false;
+                app.rack_dirty = true;
+                app.ensure_apps_loaded(true);
                 app.filter_apps(&ui);
-                let count = app.installed_apps.len();
-                app.info(&ui, &format!("{count} aplikasi ditemukan."), false);
+                if cfg!(feature = "ui-test") {
+                    let count = app.installed_apps.len();
+                    app.info(&ui, &format!("{count} aplikasi ditemukan."), false);
+                } else {
+                    app.info(&ui, "Memindai ulang daftar aplikasi…", false);
+                }
             }
         });
     }
@@ -3414,9 +3570,7 @@ fn start() -> Result<()> {
         let weak = ui.as_weak();
         ui.on_ws_open_app_picker_for_slot(move || {
             with_app(&state, &weak, |app, ui| {
-                if app.installed_apps.is_empty() {
-                    app.installed_apps = native::installed_apps();
-                }
+                app.ensure_apps_loaded(false);
                 ui.set_app_query("".into());
                 ui.set_app_return_popup(2);
                 app.filter_apps(ui);

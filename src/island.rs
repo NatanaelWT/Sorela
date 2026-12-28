@@ -191,7 +191,7 @@ mod win {
             Graphics::{
                 Dwm::{
                     DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
-                    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+                    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
                     DwmSetWindowAttribute,
                 },
                 Gdi::{

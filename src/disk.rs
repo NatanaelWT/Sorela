@@ -92,6 +92,8 @@ pub struct TreemapRect {
     pub size_label: String,
     pub pct_label: String,
     pub is_dir: bool,
+    pub is_frame: bool,
+    pub light_text: bool,
     pub show_label: bool,
     pub color_rgb: (u8, u8, u8),
 }
@@ -207,27 +209,35 @@ pub fn ext_of_name(name: &str) -> String {
 pub fn ext_category_and_color(ext: &str) -> (&'static str, (u8, u8, u8)) {
     match ext {
         ".mp4" | ".mkv" | ".avi" | ".mov" | ".webm" | ".flv" | ".wmv" | ".m4v" => {
-            ("Video", (224, 108, 117))
+            ("Video", (220, 78, 86))
         }
         ".mp3" | ".flac" | ".wav" | ".m4a" | ".ogg" | ".aac" | ".wma" | ".opus" => {
-            ("Audio", (209, 154, 102))
+            ("Audio", (235, 165, 52))
         }
-        ".png" | ".jpg" | ".jpeg" | ".webp" | ".gif" | ".bmp" | ".svg" | ".ico" | ".psd"
-        | ".tif" | ".tiff" | ".heic" | ".raw" | ".cr2" | ".nef" => ("Gambar", (97, 175, 239)),
-        ".zip" | ".rar" | ".7z" | ".tar" | ".gz" | ".xz" | ".bz2" | ".iso" | ".vhdx" | ".vhd"
-        | ".wim" | ".img" | ".cab" => ("Arsip & Image", (198, 120, 221)),
-        ".exe" | ".dll" | ".sys" | ".msi" | ".msix" | ".bin" | ".pak" | ".dat" | ".drv"
-        | ".ocx" => ("Aplikasi & Sistem", (86, 182, 194)),
+        ".png" | ".jpg" | ".jpeg" | ".webp" | ".gif" | ".bmp" | ".svg" | ".ico"
+        | ".tif" | ".tiff" | ".heic" => ("Gambar", (196, 192, 52)),
+        ".psd" | ".raw" | ".cr2" | ".nef" | ".arw" | ".dng" | ".ai" | ".fig" => {
+            ("Gambar Pro", (198, 66, 132))
+        }
+        ".vhdx" | ".vhd" | ".vmdk" | ".vdi" => ("Disk Virtual", (42, 196, 214)),
+        ".zip" | ".rar" | ".7z" | ".tar" | ".gz" | ".xz" | ".bz2" | ".iso" | ".wim"
+        | ".img" | ".cab" | ".ppkg" => ("Arsip & Image", (52, 168, 178)),
+        ".exe" | ".msi" | ".msix" | ".appx" | ".com" | ".bat" | ".ps1" => {
+            ("Aplikasi", (222, 118, 28))
+        }
+        ".dll" | ".sys" | ".drv" | ".ocx" | ".efi" | ".inf" | ".cat" => {
+            ("Sistem", (50, 166, 86))
+        }
         ".pdf" | ".doc" | ".docx" | ".xls" | ".xlsx" | ".ppt" | ".pptx" | ".txt" | ".md"
-        | ".csv" | ".json" | ".xml" | ".toml" | ".yaml" | ".yml" | ".sqlite" | ".sqlite3"
-        | ".db" | ".log" => ("Dokumen & Data", (152, 195, 121)),
-        ".rs" | ".js" | ".mjs" | ".jsx" | ".ts" | ".tsx" | ".py" | ".go" | ".java" | ".kt"
-        | ".c" | ".h" | ".cpp" | ".hpp" | ".cs" | ".php" | ".html" | ".css" | ".scss"
-        | ".vue" | ".svelte" | ".rlib" | ".rmeta" | ".lib" | ".obj" | ".pdb" | ".o" => {
-            ("Kode & Build", (229, 192, 123))
-        }
-        "" => ("Tanpa ekstensi", (118, 132, 130)),
-        _ => ("Lainnya", (107, 122, 120)),
+        | ".rtf" | ".csv" => ("Dokumen", (142, 76, 194)),
+        ".sqlite" | ".sqlite3" | ".db" | ".ldb" | ".dat" | ".bin" | ".pak" | ".json"
+        | ".xml" | ".toml" | ".yaml" | ".yml" | ".log" => ("Data & DB", (64, 124, 224)),
+        ".rs" | ".js" | ".mjs" | ".jsx" | ".ts" | ".tsx" | ".py" | ".pyd" | ".go" | ".java"
+        | ".kt" | ".c" | ".h" | ".cpp" | ".hpp" | ".cs" | ".php" | ".html" | ".css"
+        | ".scss" | ".vue" | ".svelte" | ".rlib" | ".rmeta" | ".lib" | ".obj" | ".pdb"
+        | ".o" => ("Kode & Build", (112, 186, 56)),
+        "" => ("Tanpa ekstensi", (114, 126, 138)),
+        _ => ("Lainnya", (104, 116, 126)),
     }
 }
 
@@ -237,6 +247,34 @@ pub fn node_color(node: &DiskNode) -> (u8, u8, u8) {
     } else {
         ext_category_and_color(&node.ext).1
     }
+}
+
+fn dominant_leaf_color(res: &ScanResult, start_idx: usize) -> (u8, u8, u8) {
+    let mut cur = start_idx;
+    for _ in 0..18 {
+        let Some(n) = res.nodes.get(cur) else {
+            break;
+        };
+        if !n.is_dir {
+            return ext_category_and_color(&n.ext).1;
+        }
+        // Prefer the biggest direct child that isn't empty; fallback to teal only on empty dirs.
+        if let Some(&next) = n
+            .children
+            .iter()
+            .find(|&&c| res.nodes.get(c).is_some_and(|x| x.size > 0 && !x.path.is_empty()))
+        {
+            cur = next;
+        } else {
+            break;
+        }
+    }
+    (84, 136, 148)
+}
+
+fn needs_light_text((r, g, b): (u8, u8, u8)) -> bool {
+    let lum = 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32;
+    lum < 146.0
 }
 
 fn dir_of_path(path: &str) -> String {
@@ -515,12 +553,13 @@ pub fn build_file_rows(res: &ScanResult, filter: &str, max_rows: usize) -> Vec<F
 }
 
 /// Squarified treemap layout returning normalized 0..=1 rectangles (scales instantaneously on resize).
+/// Renders WizTree-style folder header frames around large directories and recurses deep into leaf files.
 pub fn compute_treemap(res: &ScanResult, zoom_idx: usize, max_items: usize) -> Vec<TreemapRect> {
     let Some(root) = res.nodes.get(zoom_idx) else {
         return Vec::new();
     };
     let total_size = root.size.max(1);
-    let cap = max_items.min(420);
+    let cap = max_items.min(720);
     let mut out = Vec::with_capacity(cap);
     squarify_children(
         res,
@@ -547,10 +586,10 @@ fn squarify_children(
         .iter()
         .copied()
         .filter(|&i| res.nodes[i].size > 0 && !res.nodes[i].path.is_empty())
-        .take(60)
+        .take(64)
         .map(|i| (i, res.nodes[i].size as f64))
         .collect();
-    if items.is_empty() || bounds.2 <= 0.0025 || bounds.3 <= 0.005 || out.len() >= budget {
+    if items.is_empty() || bounds.2 <= 0.0022 || bounds.3 <= 0.004 || out.len() >= budget {
         return;
     }
     let sum: f64 = items.iter().map(|it| it.1).sum();
@@ -576,37 +615,76 @@ fn squarify_children(
             break;
         }
         let n = &res.nodes[idx];
-        // Allocate a proportional block budget per subtree so the first big folder (e.g. Users\name)
-        // never starves sibling folders (Windows, Program Files, pagefile.sys).
+        // Allocate a proportional block budget per subtree so big folders never starve siblings.
         let remaining_siblings = rects.len().saturating_sub(ri + 1).min(8);
         let max_for_this = avail.saturating_sub(remaining_siblings).max(1);
         let area_frac = ((w * h) as f64 / area_total).clamp(0.0, 1.0);
         let sub_budget = ((area_frac * entry_budget as f64).round() as usize).clamp(1, max_for_this);
-        // Deep recursive descent into folders so huge subtrees break into dense WizTree blocks.
-        if sub_budget >= 2 && depth < 5 && n.is_dir && !n.children.is_empty() && w > 0.032 && h > 0.045 {
-            let sub_pad_x = 0.0018f32.min(w * 0.03);
-            let sub_pad_y = 0.0035f32.min(h * 0.05);
+        let pct = (n.size as f64 / root_total as f64 * 100.0).clamp(0.0, 100.0) as f32;
+
+        // Recurse deep (up to 12 levels) so folders always break down into real colored leaf files.
+        let can_descend =
+            sub_budget >= 2 && depth < 12 && n.is_dir && !n.children.is_empty() && w > 0.015 && h > 0.022;
+        if can_descend {
+            // Draw WizTree-style dark folder header frame on major container folders before recursing.
+            let show_frame = depth < 4 && w >= 0.06 && h >= 0.15 && sub_budget >= 3;
+            let (inner, reserve) = if show_frame {
+                let hh = 0.056f32.min(h * 0.28);
+                let px = 0.0025f32.min(w * 0.025);
+                let py = 0.0040f32.min(h * 0.03);
+                (
+                    (x + px, y + hh, (w - px * 2.0).max(0.0), (h - hh - py).max(0.0)),
+                    1usize,
+                )
+            } else {
+                let px = 0.0010f32.min(w * 0.02);
+                let py = 0.0015f32.min(h * 0.025);
+                (
+                    (x + px, y + py, (w - px * 2.0).max(0.0), (h - py * 2.0).max(0.0)),
+                    0usize,
+                )
+            };
+            let frame_pos = if show_frame {
+                let pos = out.len();
+                out.push(TreemapRect {
+                    node_idx: idx,
+                    nx: x,
+                    ny: y,
+                    nw: w,
+                    nh: h,
+                    name: format!("{}\\", n.name),
+                    path: n.path.clone(),
+                    size_label: format_bytes(n.size),
+                    pct_label: format!("{pct:.1}%"),
+                    is_dir: true,
+                    is_frame: true,
+                    light_text: true,
+                    show_label: true,
+                    color_rgb: (26, 31, 30),
+                });
+                Some(pos)
+            } else {
+                None
+            };
             let before = out.len();
             squarify_children(
                 res,
                 &n.children,
-                (x + sub_pad_x, y + sub_pad_y, (w - sub_pad_x * 2.0).max(0.0), (h - sub_pad_y * 2.0).max(0.0)),
+                inner,
                 root_total,
                 depth + 1,
-                out.len() + sub_budget,
+                out.len() + sub_budget.saturating_sub(reserve).max(1),
                 out,
             );
             if out.len() > before {
                 continue;
             }
+            if let Some(pos) = frame_pos {
+                out.truncate(pos);
+            }
         }
-        let pct = (n.size as f64 / root_total as f64 * 100.0).clamp(0.0, 100.0) as f32;
         let color_rgb = if n.is_dir {
-            // Inherit dominant child extension color when a folder isn't expanded further.
-            n.children
-                .first()
-                .map(|&c| node_color(&res.nodes[c]))
-                .unwrap_or((86, 150, 140))
+            dominant_leaf_color(res, idx)
         } else {
             ext_category_and_color(&n.ext).1
         };
@@ -621,7 +699,9 @@ fn squarify_children(
             size_label: format_bytes(n.size),
             pct_label: format!("{pct:.1}%"),
             is_dir: n.is_dir,
-            show_label: w >= 0.048 && h >= 0.06,
+            is_frame: false,
+            light_text: needs_light_text(color_rgb),
+            show_label: w >= 0.044 && h >= 0.055,
             color_rgb,
         });
     }
