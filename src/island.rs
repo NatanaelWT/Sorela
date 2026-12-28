@@ -52,6 +52,23 @@ pub fn is_true_fullscreen(
     is_rect_fullscreen(fg, full_monitor)
 }
 
+/// Trigger zone for the full-width 6px edge bar: center 44% only (never tabs/close button).
+pub fn is_cursor_in_center_edge(work: Area, px: i32, py: i32, dpi_scale: f32) -> bool {
+    if work.w <= 0 || work.h <= 0 {
+        return false;
+    }
+    let scale = dpi_scale.clamp(0.75, 4.0);
+    let trigger_h = (8.0 * scale).round().max(8.0) as i32;
+    let half = ((work.w as f32) * 0.22).max(160.0 * scale) as i32;
+    let cx = work.x + work.w / 2;
+    py >= work.y && py <= work.y + trigger_h && px >= (cx - half).max(work.x) && px <= (cx + half).min(work.x + work.w)
+}
+
+#[cfg(feature = "ui-test")]
+pub fn monitor_logical_width(_monitor_index: i32) -> f32 {
+    1280.0
+}
+
 #[cfg(feature = "ui-test")]
 pub fn initial_island_pos(
     _monitor_index: i32,
@@ -121,7 +138,7 @@ pub fn should_collapse_island(
 }
 
 #[cfg(feature = "ui-test")]
-pub fn is_cursor_inside_island() -> bool {
+pub fn is_cursor_inside_island(_monitor_index: i32, _mode: i32, _alert_active: bool) -> bool {
     false
 }
 
@@ -150,7 +167,7 @@ mod win {
             Graphics::{
                 Dwm::{
                     DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
-                    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWMWCP_ROUNDSMALL,
+                    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
                     DwmSetWindowAttribute,
                 },
                 Gdi::{
@@ -171,7 +188,8 @@ mod win {
                     SetWindowLongPtrW, SetWindowLongW, SetWindowPos,
                     ShowWindow, WM_NCACTIVATE, WM_NCPAINT, WNDPROC, WS_BORDER, WS_CAPTION,
                     WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME,
-                    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_WINDOWEDGE,
+                    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+                    WS_EX_WINDOWEDGE,
                     WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
                     WS_THICKFRAME,
                 },
@@ -335,15 +353,43 @@ mod win {
         }
     }
 
-    pub fn is_cursor_inside_island() -> bool {
+    pub fn monitor_logical_width(monitor_index: i32) -> f32 {
+        let Some((_, work, _)) = monitor_info(monitor_index) else {
+            return 1280.0;
+        };
         let hwnd = island_hwnd();
-        if hwnd.is_null() {
-            return false;
-        }
+        let dpi = if !hwnd.is_null() {
+            unsafe { GetDpiForWindow(hwnd) }
+        } else {
+            unsafe { GetDpiForSystem() }
+        };
+        let scale = (dpi.max(96) as f32 / 96.0).clamp(0.75, 4.0);
+        (work.w as f32 / scale).max(640.0)
+    }
+
+    pub fn is_cursor_inside_island(monitor_index: i32, mode: i32, alert_active: bool) -> bool {
+        let hwnd = island_hwnd();
         unsafe {
             let mut p = POINT::default();
+            if GetCursorPos(&mut p) == 0 {
+                return false;
+            }
+            if mode == 0 && !alert_active {
+                let Some((_, work, _)) = monitor_info(monitor_index) else {
+                    return false;
+                };
+                let dpi = if !hwnd.is_null() {
+                    GetDpiForWindow(hwnd)
+                } else {
+                    GetDpiForSystem()
+                };
+                return super::is_cursor_in_center_edge(work, p.x, p.y, dpi.max(96) as f32 / 96.0);
+            }
+            if hwnd.is_null() {
+                return false;
+            }
             let mut r = RECT::default();
-            if GetCursorPos(&mut p) == 0 || GetWindowRect(hwnd, &mut r) == 0 {
+            if GetWindowRect(hwnd, &mut r) == 0 {
                 return false;
             }
             p.x >= r.left - 4 && p.x <= r.right + 4 && p.y >= r.top - 4 && p.y <= r.bottom + 4
@@ -370,8 +416,13 @@ mod win {
     const STRIP_EXSTYLE: u32 =
         WS_EX_APPWINDOW | WS_EX_WINDOWEDGE | WS_EX_DLGMODALFRAME | WS_EX_CLIENTEDGE;
 
-    pub(super) fn sanitize_island_styles(style: u32, ex_style: u32, allow_focus: bool) -> (u32, u32) {
-        // Strip caption/frame chrome so SetWindowRgn never triggers legacy white titlebars.
+    pub(super) fn sanitize_island_styles(
+        style: u32,
+        ex_style: u32,
+        allow_focus: bool,
+        click_through: bool,
+    ) -> (u32, u32) {
+        // Strip caption/frame chrome; make the 6px edge bar click-through so tabs & close buttons work.
         let clean_style = (style & !STRIP_STYLE) | WS_POPUP;
         let mut clean_ex = (ex_style & !STRIP_EXSTYLE) | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
         if allow_focus {
@@ -379,14 +430,20 @@ mod win {
         } else {
             clean_ex |= WS_EX_NOACTIVATE;
         }
+        if click_through {
+            clean_ex |= WS_EX_TRANSPARENT;
+        } else {
+            clean_ex &= !WS_EX_TRANSPARENT;
+        }
         (clean_style, clean_ex)
     }
 
-    fn ensure_island_styles(hwnd: HWND, allow_focus: bool) -> bool {
+    fn ensure_island_styles(hwnd: HWND, allow_focus: bool, click_through: bool) -> bool {
         unsafe {
             let cur_style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
             let cur_ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-            let (new_style, new_ex) = sanitize_island_styles(cur_style, cur_ex, allow_focus);
+            let (new_style, new_ex) =
+                sanitize_island_styles(cur_style, cur_ex, allow_focus, click_through);
             let mut changed = false;
             if cur_style != new_style {
                 SetWindowLongW(hwnd, GWL_STYLE, new_style as i32);
@@ -409,9 +466,9 @@ mod win {
                 (&dark as *const i32).cast(),
                 size_of::<i32>() as u32,
             );
-            let hairline = logical_h <= 10.0;
-            let corner: i32 = if hairline {
-                DWMWCP_ROUNDSMALL
+            let full_edge = logical_h <= 10.0;
+            let corner: i32 = if full_edge {
+                DWMWCP_DONOTROUND
             } else {
                 DWMWCP_ROUND
             };
@@ -421,8 +478,8 @@ mod win {
                 (&corner as *const i32).cast(),
                 size_of::<i32>() as u32,
             );
-            // COLORREF is 0x00BBGGRR; DWMWA_COLOR_NONE (0xFFFFFFFE) keeps the 6px hairline unpinched.
-            let border: u32 = if hairline {
+            // COLORREF is 0x00BBGGRR; DWMWA_COLOR_NONE (0xFFFFFFFE) keeps the 6px edge bar flush.
+            let border: u32 = if full_edge {
                 0xFFFF_FFFE
             } else if alert_active {
                 0x002B_587C
@@ -447,6 +504,7 @@ mod win {
         let (_, work, _) = monitor_info(monitor_index)?;
         let scale = unsafe { GetDpiForSystem().max(96) as f32 / 96.0 };
         let (x, y, _, _) = compute_island_rect(work, logical_w, logical_h, scale, top_offset);
+        let x = if logical_h <= 10.0 { work.x } else { x };
         Some((x, y))
     }
 
@@ -475,13 +533,15 @@ mod win {
         }
         unsafe {
             ensure_subclass(hwnd);
-            let style_changed = ensure_island_styles(hwnd, allow_focus);
+            let click_through = logical_h <= 10.0 && !alert_active;
+            let style_changed = ensure_island_styles(hwnd, allow_focus, click_through);
             let Some((_, work, _)) = monitor_info(monitor_index) else {
                 return false;
             };
             let dpi = GetDpiForWindow(hwnd).max(96) as f32;
             let scale = dpi / 96.0;
             let (x, y, w, h) = compute_island_rect(work, logical_w, logical_h, scale, top_offset);
+            let (x, w) = if logical_h <= 10.0 { (work.x, work.w) } else { (x, w) };
             let mut r = RECT::default();
             let rect_drifted = GetWindowRect(hwnd, &mut r) == 0
                 || (r.left - x).abs() > 1
@@ -536,7 +596,8 @@ mod win {
                 return true;
             }
             ensure_subclass(hwnd);
-            let style_changed = ensure_island_styles(hwnd, allow_focus);
+            let click_through = logical_h <= 10.0 && !alert_active;
+            let style_changed = ensure_island_styles(hwnd, allow_focus, click_through);
             apply_dwm_frame(hwnd, alert_active, logical_h);
             let Some((_, work, _)) = monitor_info(monitor_index) else {
                 return false;
@@ -544,6 +605,7 @@ mod win {
             let dpi = GetDpiForWindow(hwnd).max(96) as f32;
             let scale = dpi / 96.0;
             let (x, y, w, h) = compute_island_rect(work, logical_w, logical_h, scale, top_offset);
+            let (x, w) = if logical_h <= 10.0 { (work.x, work.w) } else { (x, w) };
             let mut flags = SWP_NOACTIVATE;
             if style_changed {
                 flags |= SWP_FRAMECHANGED;
@@ -561,7 +623,7 @@ mod win {
 #[cfg(not(feature = "ui-test"))]
 pub use win::{
     foreground_hwnd, initial_island_pos, is_cursor_inside_island, is_monitor_fullscreen,
-    is_mouse_button_down, sync_island_window, verify_island_window,
+    is_mouse_button_down, monitor_logical_width, sync_island_window, verify_island_window,
 };
 
 #[cfg(test)]
@@ -604,6 +666,18 @@ mod tests {
     }
 
     #[test]
+    fn full_edge_and_center_trigger_geometry() {
+        let mon = Area::new(0, 0, 1920, 1080);
+        assert!(is_cursor_in_center_edge(mon, 960, 2, 1.0));
+        assert!(!is_cursor_in_center_edge(mon, 200, 2, 1.0)); // Chrome left tabs
+        assert!(!is_cursor_in_center_edge(mon, 1900, 2, 1.0)); // Chrome close button
+        assert!(!is_cursor_in_center_edge(mon, 960, 24, 1.0)); // Below edge bar
+        let neg = Area::new(-1920, 0, 1920, 1080);
+        assert!(is_cursor_in_center_edge(neg, -960, 3, 1.0));
+        assert!(!is_cursor_in_center_edge(neg, -100, 3, 1.0));
+    }
+
+    #[test]
     fn hairline_rect_and_hover_delay() {
         let mon = Area::new(0, 0, 1920, 1080);
         let (x, y, w, h) = compute_island_rect(mon, 300.0, 6.0, 1.0, 0);
@@ -631,11 +705,12 @@ mod tests {
     fn strip_caption_styles_keeps_visible() {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             WS_CAPTION, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-            WS_EX_WINDOWEDGE, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
+            WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
         };
         let (st, ex) = win::sanitize_island_styles(
             WS_VISIBLE | WS_CAPTION | WS_THICKFRAME | WS_SYSMENU,
             WS_EX_APPWINDOW | WS_EX_WINDOWEDGE,
+            false,
             false,
         );
         assert_ne!(st & WS_VISIBLE, 0);
@@ -644,8 +719,11 @@ mod tests {
         assert_ne!(ex & WS_EX_TOOLWINDOW, 0);
         assert_ne!(ex & WS_EX_TOPMOST, 0);
         assert_ne!(ex & WS_EX_NOACTIVATE, 0);
+        assert_eq!(ex & WS_EX_TRANSPARENT, 0);
         assert_eq!(ex & (WS_EX_APPWINDOW | WS_EX_WINDOWEDGE), 0);
-        let (_, ex_focus) = win::sanitize_island_styles(st, ex, true);
+        let (_, ex_focus) = win::sanitize_island_styles(st, ex, true, false);
         assert_eq!(ex_focus & WS_EX_NOACTIVATE, 0);
+        let (_, ex_pass) = win::sanitize_island_styles(st, ex, false, true);
+        assert_ne!(ex_pass & WS_EX_TRANSPARENT, 0);
     }
 }

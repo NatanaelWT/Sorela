@@ -145,19 +145,22 @@ component HairlineSeg inherits Rectangle {
     in property <int> pct: -1;
     in property <bool> net;
     in property <bool> active-net;
-    horizontal-stretch: net ? 1.25 : 1.0;
+    in property <color> accent: #4eb9a2;
+    in property <bool> pulse-on;
+    horizontal-stretch: net ? 1.2 : 1.0;
     height: 3px;
     border-radius: 1.5px;
-    background: #161b1c;
+    background: #14191a;
     clip: true;
 
     Rectangle {
         x: 0px; y: 0px; height: parent.height; border-radius: 1.5px;
-        width: parent.width * max(net ? (active-net ? 0.14 : 0.06) : 0.06, min(1.0, root.ratio));
-        background: net ? (active-net ? #61c9b2 : #2e564e) :
-            (pct >= 88 ? #ee886f : (pct >= 70 ? #f0b36a : #4eb9a2));
+        width: parent.width * max(net ? (active-net ? 0.12 : 0.05) : 0.05, min(1.0, root.ratio));
+        background: pct >= 90 ? (root.pulse-on ? #ee886f : root.accent) : root.accent;
+        opacity: (net && !active-net) ? 0.35 : 1.0;
         animate width { duration: 480ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-        animate background { duration: 320ms; easing: ease-in-out; }
+        animate background { duration: 300ms; easing: ease-in-out; }
+        animate opacity { duration: 280ms; easing: ease-in-out; }
     }
 }
 
@@ -168,13 +171,19 @@ component MiniMetric inherits Rectangle {
     in property <int> pct: -1;
     in property <bool> net;
     in property <bool> active-net;
+    in property <color> accent: #4eb9a2;
     height: 24px;
-    horizontal-stretch: net ? 1.55 : 1.0;
+    horizontal-stretch: net ? 1.5 : 1.0;
     background: transparent;
 
     HorizontalLayout {
         x: 0px; y: 2px; width: parent.width; height: 15px;
         spacing: 3px; cross-axis-alignment: center; alignment: center;
+        Rectangle {
+            width: 4px; height: 4px; border-radius: 2px;
+            background: root.accent;
+            opacity: (net && !active-net) ? 0.45 : 1.0;
+        }
         Text {
             text: root.label;
             font-size: 9px; font-weight: 650; color: #7e8683;
@@ -183,7 +192,7 @@ component MiniMetric inherits Rectangle {
         Text {
             text: root.value;
             font-family: "Cascadia Mono"; font-size: 10px; font-weight: 650;
-            color: pct >= 85 ? #ee886f : (pct >= 65 ? #f0b36a : #f4f7f6);
+            color: pct >= 90 ? #ee886f : #f4f7f6;
             vertical-alignment: center;
             animate color { duration: 300ms; easing: ease-in-out; }
         }
@@ -194,9 +203,9 @@ component MiniMetric inherits Rectangle {
         border-radius: 1px; background: #1d2223; clip: true;
         Rectangle {
             x: 0px; y: 0px; height: parent.height; border-radius: 1px;
-            width: parent.width * max(net ? (active-net ? 0.18 : 0.08) : 0.04, min(1.0, root.ratio));
-            background: net ? (active-net ? #61c9b2 : #3b6b61) :
-                (pct >= 85 ? #ee886f : (pct >= 65 ? #f0b36a : #4eb9a2));
+            width: parent.width * max(net ? (active-net ? 0.16 : 0.06) : 0.04, min(1.0, root.ratio));
+            background: pct >= 90 ? #ee886f : root.accent;
+            opacity: (net && !active-net) ? 0.4 : 1.0;
             animate width { duration: 480ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
             animate background { duration: 320ms; easing: ease-in-out; }
         }
@@ -210,7 +219,8 @@ component PerfCell inherits Rectangle {
     in property <int> pct: -1;
     in property <bool> net;
     in property <bool> active-net;
-    horizontal-stretch: net ? 1.55 : 1.0;
+    in property <color> accent: #4eb9a2;
+    horizontal-stretch: net ? 1.5 : 1.0;
     height: 36px;
     border-radius: 8px;
     background: #121617;
@@ -219,7 +229,12 @@ component PerfCell inherits Rectangle {
         x: 8px; y: 5px; width: parent.width - 16px; height: parent.height - 10px;
         spacing: 4px; alignment: center;
         HorizontalLayout {
-            spacing: 2px; cross-axis-alignment: center;
+            spacing: 4px; cross-axis-alignment: center;
+            Rectangle {
+                width: 4px; height: 4px; border-radius: 2px;
+                background: root.accent;
+                opacity: (net && !active-net) ? 0.45 : 1.0;
+            }
             Text {
                 text: root.label; font-size: 8.5px; font-weight: 700; letter-spacing: 0.4px;
                 color: #7c8481; horizontal-stretch: 1;
@@ -227,7 +242,7 @@ component PerfCell inherits Rectangle {
             Text {
                 text: root.value;
                 font-family: "Cascadia Mono"; font-size: 10px; font-weight: 650;
-                color: pct >= 85 ? #ee886f : (pct >= 65 ? #f0b36a : #f4f6f5);
+                color: pct >= 90 ? #ee886f : #f4f6f5;
                 animate color { duration: 300ms; easing: ease-in-out; }
             }
         }
@@ -235,8 +250,9 @@ component PerfCell inherits Rectangle {
             height: 3px; border-radius: 1.5px; background: #1e2425; clip: true;
             Rectangle {
                 x: 0px; y: 0px; height: parent.height; border-radius: 1.5px;
-                width: parent.width * max(net ? (active-net ? 0.16 : 0.06) : 0.03, min(1.0, root.ratio));
-                background: net ? #61c9b2 : (pct >= 85 ? #ee886f : (pct >= 65 ? #f0b36a : #5cc8b0));
+                width: parent.width * max(net ? (active-net ? 0.14 : 0.06) : 0.03, min(1.0, root.ratio));
+                background: pct >= 90 ? #ee886f : root.accent;
+                opacity: (net && !active-net) ? 0.4 : 1.0;
                 animate width { duration: 480ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
                 animate background { duration: 320ms; easing: ease-in-out; }
             }
@@ -249,10 +265,12 @@ export component IslandWindow inherits Window {
     no-frame: true;
     always-on-top: true;
     background: #070809;
-    width: root.mode == 2 ? 428px : root.mode == 1 ? 428px : (root.alert-active ? 276px : 300px);
+    width: root.mode == 2 ? 468px : root.mode == 1 ? (root.alert-active ? 428px : 468px) : (root.alert-active ? 276px : root.edge-w);
     height: root.mode == 2 ? 242px : root.mode == 1 ? (root.alert-active ? 54px : 28px) : (root.alert-active ? 28px : 6px);
 
-    in-out property <int> mode: 0;      // 0=Mini, 1=Peek, 2=Expanded
+    in-out property <length> edge-w: 1280px;
+    in-out property <float> day-progress: 0.5;
+    in-out property <int> mode: 0;      // 0=Edge Bar, 1=Hover/Peek, 2=Expanded
     in-out property <bool> pulse-on;    // gentle 1Hz breathing beacon toggle
     in-out property <string> timer: "25:00";
     in-out property <bool> focus-running;
@@ -334,26 +352,57 @@ export component IslandWindow inherits Window {
             }
         }
 
-        // MODE 0: 6px HAIRLINE NOTCH (5-segment colored performance bar; auto-drops only on alert)
+        // MODE 0: FULL-WIDTH 6px EDGE BAR (Left: Focus/Day · Center: 5 colored resources · Right: Media/Audio)
         if root.mode == 0 : Rectangle {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
             opacity: root.mode == 0 ? 1.0 : 0.0;
             animate opacity { duration: 160ms; easing: ease-out; }
 
             if !root.alert-active : HorizontalLayout {
-                x: 8px; y: 0px; width: parent.width - 16px; height: parent.height;
-                spacing: 5px; cross-axis-alignment: center;
-                if root.focus-running || (root.show-media && root.media-playing) : Rectangle {
-                    width: 6px; height: 3px; border-radius: 1.5px;
-                    background: root.beacon-color;
-                    opacity: root.pulse-on ? 1.0 : 0.4;
-                    animate opacity { duration: 900ms; easing: ease-in-out; }
+                x: 10px; y: 0px; width: parent.width - 20px; height: parent.height;
+                spacing: 18px; cross-axis-alignment: center;
+
+                // LEFT (~28%): Focus session progress, or ultra-subtle day clock progress
+                Rectangle {
+                    horizontal-stretch: 28; height: 3px; border-radius: 1.5px; background: #101415; clip: true;
+                    Rectangle {
+                        x: 0px; y: 0px; height: parent.height; border-radius: 1.5px;
+                        width: parent.width * max(0.02, min(1.0, root.focus-running ? root.focus-progress : root.day-progress));
+                        background: root.focus-running ? (root.focus-resting ? #61c9b2 : #f0b36a) : #2c3537;
+                        animate width { duration: 480ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                        animate background { duration: 320ms; easing: ease-in-out; }
+                    }
                 }
-                HairlineSeg { ratio: root.cpu-pct / 100.0; pct: root.cpu-pct; }
-                HairlineSeg { ratio: root.ram-pct / 100.0; pct: root.ram-pct; }
-                HairlineSeg { ratio: root.disk-pct / 100.0; pct: root.disk-pct; }
-                HairlineSeg { ratio: root.net-ratio; net: true; active-net: root.net-kbps > 0; }
-                HairlineSeg { ratio: root.gpu-pct / 100.0; pct: root.gpu-pct; }
+
+                // CENTER (~44%): 5 color-coded resource segments (Teal=CPU, Lavender=RAM, Blue=DSK, Amber=NET, Rose=GPU)
+                HorizontalLayout {
+                    horizontal-stretch: 44; spacing: 8px; cross-axis-alignment: center;
+                    HairlineSeg { ratio: root.cpu-pct / 100.0; pct: root.cpu-pct; accent: #4eb9a2; pulse-on: root.pulse-on; }
+                    HairlineSeg { ratio: root.ram-pct / 100.0; pct: root.ram-pct; accent: #a78bfa; pulse-on: root.pulse-on; }
+                    HairlineSeg { ratio: root.disk-pct / 100.0; pct: root.disk-pct; accent: #60a5fa; pulse-on: root.pulse-on; }
+                    HairlineSeg { ratio: root.net-ratio; net: true; active-net: root.net-kbps > 0; accent: #f0b36a; pulse-on: root.pulse-on; }
+                    HairlineSeg { ratio: root.gpu-pct / 100.0; pct: root.gpu-pct; accent: #f472b6; pulse-on: root.pulse-on; }
+                }
+
+                // RIGHT (~28%): SMTC Media progress + Sorela multi-output audio tick
+                HorizontalLayout {
+                    horizontal-stretch: 28; spacing: 6px; cross-axis-alignment: center;
+                    Rectangle {
+                        horizontal-stretch: 1; height: 3px; border-radius: 1.5px; background: #101415; clip: true;
+                        if root.show-media && root.media-playing : Rectangle {
+                            x: parent.width - self.width; y: 0px; height: parent.height; border-radius: 1.5px;
+                            width: parent.width * max(0.06, min(1.0, root.media-has-timeline ? root.media-progress : 0.35));
+                            background: #61c9b2;
+                            opacity: root.media-has-timeline ? 1.0 : (root.pulse-on ? 0.9 : 0.35);
+                            animate width { duration: 480ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                            animate opacity { duration: 850ms; easing: ease-in-out; }
+                        }
+                    }
+                    if root.audio-on : Rectangle {
+                        width: 18px; height: 3px; border-radius: 1.5px;
+                        background: root.audio-all-muted ? #ee886f : #61c9b2;
+                    }
+                }
             }
 
             // Alert / Pin flash
@@ -369,25 +418,25 @@ export component IslandWindow inherits Window {
             }
         }
 
-        // MODE 1A: HOVER READOUT STRIP (428x28 — live CPU / RAM / Disk / WiFi-LAN / GPU)
+        // MODE 1A: HOVER READOUT STRIP (468x28 — color legend matching the 6px edge bar)
         if root.mode == 1 && !root.alert-active : HorizontalLayout {
             x: 8px; y: 0px; width: parent.width - 16px; height: parent.height;
             spacing: 0px; cross-axis-alignment: center;
             opacity: root.mode == 1 ? 1.0 : 0.0;
             animate opacity { duration: 180ms; easing: ease-out; }
             PulseDot { dot-color: root.beacon-color; pulse-on: root.pulse-on; core: 5px; }
-            MiniMetric { label: "CPU"; value: root.cpu-pct + "%"; ratio: root.cpu-pct / 100.0; pct: root.cpu-pct; }
+            MiniMetric { label: "CPU"; value: root.cpu-pct + "%"; ratio: root.cpu-pct / 100.0; pct: root.cpu-pct; accent: #4eb9a2; }
             Rectangle { width: 1px; height: 12px; background: #1c2122; }
-            MiniMetric { label: "RAM"; value: root.ram-pct + "%"; ratio: root.ram-pct / 100.0; pct: root.ram-pct; }
+            MiniMetric { label: "RAM"; value: root.ram-pct + "%"; ratio: root.ram-pct / 100.0; pct: root.ram-pct; accent: #a78bfa; }
             Rectangle { width: 1px; height: 12px; background: #1c2122; }
-            MiniMetric { label: "DSK"; value: root.disk-pct + "%"; ratio: root.disk-pct / 100.0; pct: root.disk-pct; }
+            MiniMetric { label: "DSK"; value: root.disk-pct + "%"; ratio: root.disk-pct / 100.0; pct: root.disk-pct; accent: #60a5fa; }
             Rectangle { width: 1px; height: 12px; background: #1c2122; }
             MiniMetric {
                 label: root.net-label; value: root.net-speed;
-                ratio: root.net-ratio; pct: -1; net: true; active-net: root.net-kbps > 0;
+                ratio: root.net-ratio; pct: -1; net: true; active-net: root.net-kbps > 0; accent: #f0b36a;
             }
             Rectangle { width: 1px; height: 12px; background: #1c2122; }
-            MiniMetric { label: "GPU"; value: root.gpu-pct + "%"; ratio: root.gpu-pct / 100.0; pct: root.gpu-pct; }
+            MiniMetric { label: "GPU"; value: root.gpu-pct + "%"; ratio: root.gpu-pct / 100.0; pct: root.gpu-pct; accent: #f472b6; }
         }
 
         // MODE 1B: PEEK (Reminder / Update / Pin Flash)
@@ -512,14 +561,14 @@ export component IslandWindow inherits Window {
             // 5-tile animated performance dashboard strip
             HorizontalLayout {
                 height: 36px; spacing: 6px;
-                PerfCell { label: "CPU"; value: root.cpu-pct + "%"; ratio: root.cpu-pct / 100.0; pct: root.cpu-pct; }
-                PerfCell { label: "RAM"; value: root.ram-pct + "%"; ratio: root.ram-pct / 100.0; pct: root.ram-pct; }
-                PerfCell { label: "DSK"; value: root.disk-pct + "%"; ratio: root.disk-pct / 100.0; pct: root.disk-pct; }
+                PerfCell { label: "CPU"; value: root.cpu-pct + "%"; ratio: root.cpu-pct / 100.0; pct: root.cpu-pct; accent: #4eb9a2; }
+                PerfCell { label: "RAM"; value: root.ram-pct + "%"; ratio: root.ram-pct / 100.0; pct: root.ram-pct; accent: #a78bfa; }
+                PerfCell { label: "DSK"; value: root.disk-pct + "%"; ratio: root.disk-pct / 100.0; pct: root.disk-pct; accent: #60a5fa; }
                 PerfCell {
                     label: root.net-label; value: root.net-speed;
-                    ratio: root.net-ratio; pct: -1; net: true; active-net: root.net-kbps > 0;
+                    ratio: root.net-ratio; pct: -1; net: true; active-net: root.net-kbps > 0; accent: #f0b36a;
                 }
-                PerfCell { label: "GPU"; value: root.gpu-pct + "%"; ratio: root.gpu-pct / 100.0; pct: root.gpu-pct; }
+                PerfCell { label: "GPU"; value: root.gpu-pct + "%"; ratio: root.gpu-pct / 100.0; pct: root.gpu-pct; accent: #f472b6; }
             }
 
             // CASE A: Focus running AND Media session active
@@ -567,13 +616,13 @@ export component IslandWindow inherits Window {
                         }
                     }
                     VerticalLayout {
-                        x: 48px; y: 0px; width: 202px; height: 44px; alignment: center; spacing: 1px;
+                        x: 48px; y: 0px; width: 242px; height: 44px; alignment: center; spacing: 1px;
                         Text {
-                            text: root.media-title; width: 202px; font-size: 11.5px; font-weight: 600;
+                            text: root.media-title; width: 242px; font-size: 11.5px; font-weight: 600;
                             color: #f4f6f5; overflow: elide;
                         }
                         Text {
-                            text: root.media-source; width: 202px; font-size: 9.5px; color: #8c9390; overflow: elide;
+                            text: root.media-source; width: 242px; font-size: 9.5px; color: #8c9390; overflow: elide;
                         }
                     }
                     HorizontalLayout {
@@ -608,14 +657,14 @@ export component IslandWindow inherits Window {
                         }
                     }
                     VerticalLayout {
-                        x: 58px; y: 0px; width: 338px; height: 46px; alignment: center; spacing: 2px;
+                        x: 58px; y: 0px; width: 378px; height: 46px; alignment: center; spacing: 2px;
                         Text {
-                            text: root.media-title; width: 338px; font-size: 12.5px; font-weight: 650;
+                            text: root.media-title; width: 378px; font-size: 12.5px; font-weight: 650;
                             color: #ffffff; overflow: elide;
                         }
                         Text {
                             text: root.media-artist == "" ? root.media-source : (root.media-artist + " · " + root.media-source);
-                            width: 338px; font-size: 10.5px; color: #8c9390; overflow: elide;
+                            width: 378px; font-size: 10.5px; color: #8c9390; overflow: elide;
                         }
                     }
                 }

@@ -448,7 +448,7 @@ impl App {
             isl.set_alert_active(false);
             isl.set_alert_kind(0);
             isl.set_alert_text("".into());
-            if isl.get_mode() == 1 && !island::is_cursor_inside_island() {
+            if isl.get_mode() == 1 && !island::is_cursor_inside_island(0, 1, false) {
                 isl.set_mode(0);
             }
         }
@@ -534,13 +534,20 @@ impl App {
             let _ = active_outputs;
         }
 
-        let island_mon = 0; // Locked to Monitor 1 (primary) Top-Edge Notch.
+        let island_mon = 0; // Locked to Monitor 1 (primary) Full-Width Edge Bar.
+        let edge_w = island::monitor_logical_width(island_mon);
+        isl.set_edge_w(edge_w);
+        let lt = chrono::Local::now();
+        {
+            use chrono::Timelike;
+            isl.set_day_progress((lt.num_seconds_from_midnight() as f32 / 86_400.0).clamp(0.0, 1.0));
+        }
         let visible = self.prefs.island_enabled
             && !(self.prefs.island_hide_fullscreen && island::is_monitor_fullscreen(island_mon));
         #[cfg(not(feature = "ui-test"))]
         if visible && !alert_active {
-            let inside = island::is_cursor_inside_island();
             let cur_mode = isl.get_mode();
+            let inside = island::is_cursor_inside_island(island_mon, cur_mode, alert_active);
             let fg_now = island::foreground_hwnd();
             let fg_changed = cur_mode == 2 && self.island_open_fg != 0 && fg_now != self.island_open_fg;
             let clicked_outside = cur_mode == 2 && !inside && island::is_mouse_button_down();
@@ -577,11 +584,11 @@ impl App {
 
         let mode = isl.get_mode();
         let (lw, lh) = match mode {
-            2 => (428.0f32, 242.0f32),
+            2 => (468.0f32, 242.0f32),
             1 if alert_active => (428.0, 54.0),
-            1 => (428.0, 28.0),
+            1 => (468.0, 28.0),
             _ if alert_active => (276.0, 28.0),
-            _ => (300.0, 6.0),
+            _ => (edge_w, 6.0),
         };
         let key = (lw as i32, lh as i32, island_mon, visible, alert_active);
         if force_geom || self.island_last_geom != key {
@@ -620,7 +627,7 @@ impl App {
             self.island_enter_at = None;
             return;
         };
-        if isl.get_mode() != 0 {
+        if isl.get_mode() != 0 || !island::is_cursor_inside_island(0, 0, isl.get_alert_active()) {
             self.island_enter_at = None;
             return;
         }
@@ -2100,9 +2107,9 @@ fn start() -> Result<()> {
         island_pulse_step: 0,
         island_topmost_step: 0,
         island_open_fg: 0,
-        island_anim_from: (300.0, 6.0),
-        island_anim_cur: (300.0, 6.0),
-        island_anim_target: (300.0, 6.0),
+        island_anim_from: (1280.0, 6.0),
+        island_anim_cur: (1280.0, 6.0),
+        island_anim_target: (1280.0, 6.0),
         island_anim_start: None,
         island_last_geom: (0, 0, -1, false, false),
         audio_sources: Vec::new(),
@@ -3113,7 +3120,7 @@ fn start() -> Result<()> {
         let weak = ui.as_weak();
         let isl_w = island_ui.as_weak();
         island_ui.on_hover_changed(move |inside| {
-            if let (Some(ui), Some(isl), Ok(mut app)) =
+            if let (Some(_ui), Some(isl), Ok(mut app)) =
                 (weak.upgrade(), isl_w.upgrade(), state.try_borrow_mut())
             {
                 if inside {
@@ -3281,6 +3288,20 @@ fn start() -> Result<()> {
     let morph_weak = ui.as_weak();
     morph_timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
         if let Ok(mut app) = morph_state.try_borrow_mut() {
+            #[cfg(not(feature = "ui-test"))]
+            if app.island_last_geom.3
+                && app.island_anim_start.is_none()
+                && let Some(isl) = app.island_ui.upgrade()
+                && isl.get_mode() == 0
+                && !isl.get_alert_active()
+            {
+                // Poll center edge trigger because the 6px bar uses WS_EX_TRANSPARENT click-through.
+                if island::is_cursor_inside_island(0, 0, false) {
+                    app.island_enter_at.get_or_insert_with(Instant::now);
+                } else {
+                    app.island_enter_at = None;
+                }
+            }
             if app.island_enter_at.is_some() {
                 app.check_island_hover(&morph_weak);
             }
@@ -3298,7 +3319,8 @@ fn start() -> Result<()> {
     ui.show()?;
     state.borrow().sync_suasana(&ui);
     if state.borrow().prefs.island_enabled || cfg!(feature = "ui-test") {
-        if let Some((ix, iy)) = island::initial_island_pos(0, 300.0, 6.0, 0) {
+        let ew = island::monitor_logical_width(0);
+        if let Some((ix, iy)) = island::initial_island_pos(0, ew, 6.0, 0) {
             island_ui
                 .window()
                 .set_position(slint::WindowPosition::Physical(slint::PhysicalPosition::new(
