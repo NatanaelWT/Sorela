@@ -47,10 +47,10 @@ component FocusCard inherits Rectangle {
     in property <string> task-label;
     in property <string> badge;
     in property <string> ambient-label;
-    in property <int> sessions;
-    in property <int> goal;
+    in property <int> elapsed-secs;
     in property <bool> running;
-    in property <bool> resting;
+    in property <bool> target-reached;
+    in property <bool> has-target;
     in property <bool> big;
     in property <float> progress;
     callback command(string);
@@ -69,15 +69,9 @@ component FocusCard inherits Rectangle {
         HorizontalLayout {
             cross-axis-alignment: center; spacing: 8px; height: 22px;
             T {
-                text: root.resting ? "WAKTU ISTIRAHAT" : "SESI FOKUS";
-                color: #f3dcc0; font-size: 10.5px; letter-spacing: 1.5px; font-weight: 700;
-            }
-            if root.goal > 0 : HorizontalLayout {
-                spacing: 4px; cross-axis-alignment: center; alignment: start;
-                for _[idx] in min(root.goal, 8) : Rectangle {
-                    width: 6px; height: 6px; border-radius: 3px;
-                    background: idx < root.sessions ? #f2b46d : #ffffff30;
-                }
+                text: root.target-reached ? "TARGET TERCAPAI" : (!root.running && root.elapsed-secs > 0) ? "WAKTU KERJA · DIJEDA" : "WAKTU KERJA HARI INI";
+                color: root.target-reached ? #7ee0cb : #f3dcc0;
+                font-size: 10.5px; letter-spacing: 1.4px; font-weight: 700;
             }
             Rectangle { horizontal-stretch: 1; }
             if root.ambient-label != "" : Rectangle {
@@ -85,7 +79,7 @@ component FocusCard inherits Rectangle {
                 amb-t := T { x: 6px; height: 19px; text: root.ambient-label; color: #f2d4ab; font-size: 10px; font-weight: 600; }
             }
             if root.badge != "" : Mono {
-                text: root.badge; color: #f2d4ab; font-size: 11px; font-weight: 600;
+                text: root.badge; color: root.target-reached ? #7ee0cb : #f2d4ab; font-size: 11px; font-weight: 600;
             }
         }
         if root.task-label != "" : T {
@@ -94,32 +88,38 @@ component FocusCard inherits Rectangle {
         }
         Mono {
             text: root.timer; color: #fffaf2;
-            font-size: root.big ? 60px : 40px;
-            font-weight: 600; letter-spacing: -1.5px;
+            font-size: root.big ? 52px : 35px;
+            font-weight: 600; letter-spacing: -1px;
         }
-        Rectangle {
-            height: 3px; width: root.big ? 228px : 146px; border-radius: 1.5px; background: #ffffff28;
-            Rectangle { x: 0px; height: 3px; width: parent.width * root.progress; background: #f0b36a; border-radius: 1.5px; }
+        HorizontalLayout {
+            height: 14px; spacing: 8px; cross-axis-alignment: center;
+            Rectangle {
+                height: 3px; width: root.big ? 228px : 152px; border-radius: 1.5px; background: #ffffff28; clip: true;
+                Rectangle {
+                    x: 0px; height: 3px; border-radius: 1.5px;
+                    width: parent.width * max(root.running || root.elapsed-secs > 0 ? 0.02 : 0.0, min(1.0, root.has-target ? root.progress : (root.running ? 1.0 : 0.0)));
+                    background: root.target-reached ? #61c9b2 : #f0b36a;
+                    opacity: (!root.running && root.elapsed-secs > 0) ? 0.5 : 1.0;
+                }
+            }
+            if root.has-target : Mono {
+                text: Math.round(root.progress * 100) + "%";
+                font-size: 10.5px; color: root.target-reached ? #7ee0cb : #d8e5df;
+            }
         }
         Rectangle { height: root.big ? 8px : 6px; }
         HorizontalLayout {
-            cross-axis-alignment: center; height: 34px; spacing: 7px; alignment: start;
+            cross-axis-alignment: center; height: 34px; spacing: 8px; alignment: start;
             Btn {
-                height: 34px; width: 114px; accent: true;
+                height: 34px; width: 124px; accent: true;
                 glyph: root.running ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
-                label: root.running ? "Jeda" : root.progress > 0 ? "Lanjutkan" : root.resting ? "Istirahat" : "Mulai fokus";
+                label: root.running ? "Jeda" : (root.elapsed-secs > 0 ? "Lanjut kerja" : "Mulai kerja");
                 clicked => { root.command("play"); }
-            }
-            Btn {
-                height: 34px; width: 34px; inverse: true;
-                glyph: @image-url("icons/reset.svg");
-                accessible-label: "Atur ulang";
-                clicked => { root.command("reset"); }
             }
             Btn {
                 height: 34px; inverse: true; label: "Atur";
                 glyph: @image-url("icons/settings.svg");
-                accessible-label: "Atur sesi fokus";
+                accessible-label: "Atur waktu kerja harian";
                 clicked => { root.open-settings(); }
             }
         }
@@ -164,12 +164,13 @@ export component MainWindow inherits Window {
     in-out property <int> done-task-count;
     in-out property <int> completed;
     in-out property <int> minutes;
-    in-out property <int> sessions;
-    in-out property <int> duration: 25;
-    in-out property <int> break-minutes: 5;
-    in-out property <int> focus-goal: 4;
+    in-out property <int> focus-elapsed-secs;
+    in-out property <int> focus-target-minutes: 480;
+    in-out property <string> focus-target-label: "8j";
+    in-out property <string> today-work-label: "0 mnt";
+    in-out property <string> week-focus-label: "0 mnt";
+    in-out property <bool> focus-target-reached: false;
     in-out property <bool> focus-sound: true;
-    in-out property <bool> focus-auto-break: false;
     in-out property <bool> focus-awake: false;
     in-out property <int> ambient-mode: 0;
     in-out property <int> ambient-volume: 45;
@@ -191,9 +192,8 @@ export component MainWindow inherits Window {
     in-out property <int> focus-task-index;
     in-out property <string> focus-task-title;
     in-out property <int> note-count;
-    in-out property <string> timer: "25:00";
+    in-out property <string> timer: "00:00:00";
     in-out property <bool> running;
-    in-out property <bool> resting;
     in-out property <float> progress;
     in-out property <string> query;
     in-out property <int> filter: 0;
@@ -349,10 +349,8 @@ export component MainWindow inherits Window {
     callback command(string);
     callback refresh();
     callback create(int);
-    callback set-minutes(int);
-    callback set-break(int);
     callback set-focus-task(int);
-    callback set-focus-goal(int);
+    callback set-focus-target(int);
     callback reminder-preset(string);
     callback reminder-shift(int, int);
     callback task-due-preset(string);
@@ -453,7 +451,7 @@ export component MainWindow inherits Window {
                         HorizontalLayout {
                             padding-left: 10px; padding-right: 10px; spacing: 6px; cross-axis-alignment: center;
                             Rectangle { width: 6px; height: 6px; border-radius: 3px; background: C.amber; }
-                            T { text: root.resting ? "Istirahat" : "Fokus"; font-size: 12px; font-weight: 600; color: C.amber-fg; }
+                            T { text: "Kerja"; font-size: 12px; font-weight: 600; color: C.amber-fg; }
                             Mono { text: root.timer; font-size: 11.5px; font-weight: 600; color: C.amber-fg; horizontal-alignment: right; }
                         }
                         TouchArea { mouse-cursor: pointer; clicked => { root.navigate(0); } }
@@ -542,19 +540,18 @@ export component MainWindow inherits Window {
                         Rectangle { width: 1px; height: 13px; background: C.line; }
                         HorizontalLayout {
                             spacing: 6px; cross-axis-alignment: center;
-                            Mono { text: root.minutes + "m"; font-size: 14px; font-weight: 600; color: C.ink; }
-                            T { text: "fokus"; font-size: 12px; color: C.muted; }
-                            Mono { text: root.sessions + "/" + root.focus-goal; font-size: 11.5px; color: C.amber-fg; }
-                            T { text: "sesi"; font-size: 11.5px; color: C.muted; }
+                            Mono { text: root.today-work-label; font-size: 14px; font-weight: 600; color: C.ink; }
+                            T { text: "kerja"; font-size: 12px; color: C.muted; }
+                            if root.focus-target-label != "" : Mono { text: "/ " + root.focus-target-label; font-size: 11.5px; color: root.focus-target-reached ? C.teal : C.amber-fg; }
                         }
                     }
                 }
-                // Bottom seam + razor-thin amber focus-goal rail
+                // Bottom seam + razor-thin daily work progress rail
                 Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: C.line; }
                 Rectangle {
                     x: 0px; y: parent.height - 2px; height: 2px;
-                    width: parent.width * min(1.0, root.focus-goal > 0 ? root.sessions / root.focus-goal : 0.0);
-                    background: C.amber;
+                    width: parent.width * min(1.0, root.focus-target-minutes > 0 ? root.progress : 0.0);
+                    background: root.focus-target-reached ? C.teal : C.amber;
                 }
             }
 
@@ -684,10 +681,11 @@ export component MainWindow inherits Window {
                         FocusCard {
                             height: min(216px, max(184px, root.height * 0.27));
                             timer: root.timer; task-label: root.focus-task-title;
-                            badge: root.sessions + "/" + root.focus-goal;
+                            badge: root.focus-target-reached ? "Tercapai" : (root.focus-target-label == "" ? "Tanpa target" : "Target " + root.focus-target-label);
                             ambient-label: root.ambient-mode == 1 ? "Hujan" : root.ambient-mode == 2 ? "Brown" : root.ambient-mode == 3 ? "Angin" : "";
-                            sessions: root.sessions; goal: root.focus-goal;
-                            running: root.running; resting: root.resting;
+                            elapsed-secs: root.focus-elapsed-secs;
+                            running: root.running; target-reached: root.focus-target-reached;
+                            has-target: root.focus-target-minutes > 0;
                             progress: root.progress;
                             command(a) => { root.command(a); }
                             open-settings => { root.popup = 5; }
@@ -713,8 +711,8 @@ export component MainWindow inherits Window {
                             height: 82px; spacing: 6px;
                             HorizontalLayout {
                                 height: 18px; cross-axis-alignment: center;
-                                SectionLabel { text: "FOKUS 7 HARI"; }
-                                Mono { text: root.week-focus-minutes + " mnt"; font-size: 11px; font-weight: 600; color: C.teal; horizontal-alignment: right; }
+                                SectionLabel { text: "WAKTU KERJA 7 HARI"; }
+                                Mono { text: root.week-focus-label; font-size: 11px; font-weight: 600; color: C.teal; horizontal-alignment: right; }
                             }
                             WeekChart { days: root.focus-week; compact: true; vertical-stretch: 1; }
                         }
@@ -1545,42 +1543,39 @@ export component MainWindow inherits Window {
                 HorizontalLayout {
                     cross-axis-alignment: center; height: 30px; spacing: 8px;
                     Image { source: @image-url("icons/focus.svg"); width: 17px; height: 17px; colorize: C.amber-fg; }
-                    T { text: "Atur sesi fokus"; font-size: 17px; font-weight: 650; horizontal-stretch: 1; }
+                    T { text: "Atur waktu kerja harian"; font-size: 17px; font-weight: 650; horizontal-stretch: 1; }
                     if root.quiet-active : Chip { label: "Jam tenang"; fg: C.amber-fg; bg: C.amber-bg; }
                     Btn { quiet: true; width: 28px; height: 28px; glyph: @image-url("icons/close.svg"); accessible-label: "Tutup"; clicked => { root.popup = 0; } }
                 }
                 Rectangle { height: 1px; background: C.line; }
                 HorizontalLayout {
-                    cross-axis-alignment: center; spacing: 10px; height: 32px;
-                    T { text: "Durasi"; width: 84px; font-size: 12px; color: C.muted; }
+                    cross-axis-alignment: center; spacing: 8px; height: 32px;
+                    T { text: "Target"; width: 84px; font-size: 12px; color: C.muted; }
                     SegTrack {
-                        for m in [15, 25, 45, 60] : SegBtn {
-                            label: m + "m"; active: !root.resting && root.duration == m;
-                            enabled: !root.running; clicked => { root.set-minutes(m); }
-                        }
+                        SegBtn { label: "Tanpa"; active: root.focus-target-minutes == 0; clicked => { root.set-focus-target(0); } }
+                        SegBtn { label: "4j"; active: root.focus-target-minutes == 240; clicked => { root.set-focus-target(240); } }
+                        SegBtn { label: "6j"; active: root.focus-target-minutes == 360; clicked => { root.set-focus-target(360); } }
+                        SegBtn { label: "8j"; active: root.focus-target-minutes == 480; clicked => { root.set-focus-target(480); } }
+                        SegBtn { label: "10j"; active: root.focus-target-minutes == 600; clicked => { root.set-focus-target(600); } }
                     }
                     Stepper {
-                        label: root.duration + " mnt"; value-width: 50px;
-                        enabled: !root.running; can-dec: root.duration > 5; can-inc: root.duration < 120;
-                        dec => { root.set-minutes(root.duration - 5); }
-                        inc => { root.set-minutes(root.duration + 5); }
+                        label: root.focus-target-minutes == 0 ? "Tanpa" : root.focus-target-label; value-width: 56px;
+                        can-dec: root.focus-target-minutes >= 30; can-inc: root.focus-target-minutes < 960;
+                        dec => { root.set-focus-target(max(0, root.focus-target-minutes - 30)); }
+                        inc => { root.set-focus-target(min(960, root.focus-target-minutes + 30)); }
                     }
                     Rectangle { horizontal-stretch: 1; }
                 }
                 HorizontalLayout {
-                    cross-axis-alignment: center; spacing: 10px; height: 32px;
-                    T { text: "Istirahat"; width: 84px; font-size: 12px; color: C.muted; }
-                    SegTrack {
-                        SegBtn { label: "5 menit"; active: root.resting && root.break-minutes == 5; enabled: !root.running; clicked => { root.set-break(5); } }
-                        SegBtn { label: "15 menit"; active: root.resting && root.break-minutes == 15; enabled: !root.running; clicked => { root.set-break(15); } }
-                    }
+                    cross-axis-alignment: center; spacing: 8px; height: 32px;
+                    T { text: "Koreksi"; width: 84px; font-size: 12px; color: C.muted; }
+                    Btn { height: 28px; label: "−15m"; clicked => { root.command("focus-sub15"); } }
+                    Mono { text: root.timer; font-size: 13px; font-weight: 650; color: C.ink; width: 76px; horizontal-alignment: center; }
+                    Btn { height: 28px; label: "+15m"; clicked => { root.command("focus-add15"); } }
                     Rectangle { horizontal-stretch: 1; }
-                    T { text: "Target"; font-size: 12px; color: C.muted; }
-                    Stepper {
-                        label: root.focus-goal + " sesi"; value-width: 48px;
-                        can-dec: root.focus-goal > 1; can-inc: root.focus-goal < 12;
-                        dec => { root.set-focus-goal(root.focus-goal - 1); }
-                        inc => { root.set-focus-goal(root.focus-goal + 1); }
+                    Btn {
+                        height: 28px; label: "Reset hari ini"; glyph: @image-url("icons/reset.svg");
+                        danger: true; clicked => { root.command("reset"); }
                     }
                 }
                 HorizontalLayout {
@@ -1616,15 +1611,14 @@ export component MainWindow inherits Window {
                 }
                 HorizontalLayout {
                     cross-axis-alignment: center; spacing: 6px; height: 30px;
-                    Btn { height: 28px; label: "Suara selesai"; active: root.focus-sound; clicked => { root.command("focus-sound"); } }
+                    Btn { height: 28px; label: "Suara target"; active: root.focus-sound; clicked => { root.command("focus-sound"); } }
                     Btn { height: 28px; label: "Layar tetap nyala"; active: root.focus-awake; clicked => { root.command("focus-awake"); } }
-                    Btn { height: 28px; label: "Auto istirahat"; active: root.focus-auto-break; clicked => { root.command("focus-auto-break"); } }
                     Rectangle { horizontal-stretch: 1; }
                 }
                 Rectangle { vertical-stretch: 1; }
                 HorizontalLayout {
                     height: 34px; cross-axis-alignment: center;
-                    T { text: root.running ? "Jeda timer untuk mengubah durasi." : "Perubahan langsung tersimpan."; font-size: 11.5px; color: C.muted; }
+                    T { text: "Waktu disimpan otomatis dan terjeda saat dibuka ulang."; font-size: 11.5px; color: C.muted; }
                     Btn { height: 32px; primary: true; label: "Selesai"; clicked => { root.popup = 0; } }
                 }
             }

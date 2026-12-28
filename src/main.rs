@@ -302,6 +302,7 @@ fn matches_query(row: &Item, page: i32, filter: i32, q: &str, tag_filter: &str) 
 enum ConfirmAction {
     RemoveItem(Item),
     ClearDoneTasks,
+    ResetWorkToday,
 }
 enum ToastAction {
     Restore(Entry),
@@ -341,6 +342,7 @@ struct App {
     selected_link_ids: std::collections::HashSet<i32>,
     focus_task_ids: Vec<i32>,
     focus: Focus,
+    last_focus_save: Instant,
     day: String,
     next_alarm: Option<i64>,
     last_tick: Instant,
@@ -374,11 +376,11 @@ impl App {
         self.toast_until = Instant::now() + Duration::from_secs(secs);
     }
     fn sync_awake(&self) {
-        native::set_awake(self.focus.running() && !self.focus.rest && self.prefs.focus_awake);
+        native::set_awake(self.focus.running() && self.prefs.focus_awake);
     }
     fn sync_ambient(&mut self) {
         let should_play = if self.prefs.ambient_follow_focus {
-            self.focus.running() && !self.focus.rest
+            self.focus.running()
         } else {
             self.prefs.ambient_mode > 0
         };
@@ -480,13 +482,19 @@ impl App {
                 .all(|o| o.muted);
 
         let sys = self.sysmon.snapshot();
+        let target_m = self.prefs.focus_target_minutes;
+        let target_label = if target_m > 0 {
+            focus::format_duration_short(target_m)
+        } else {
+            String::new()
+        };
         isl.set_timer(ui.get_timer());
         isl.set_focus_running(focus_running);
-        isl.set_focus_resting(self.focus.rest);
-        isl.set_focus_progress(self.focus.display(now).1);
+        isl.set_focus_elapsed_secs(self.focus.elapsed_secs(now) as i32);
+        isl.set_focus_target_reached(self.focus.target_reached(now, target_m));
+        isl.set_focus_progress(self.focus.progress(now, target_m));
         isl.set_focus_task(self.focus.task_title.as_str().into());
-        isl.set_sessions(ui.get_sessions());
-        isl.set_goal(self.prefs.focus_goal);
+        isl.set_focus_target_label(target_label.as_str().into());
         isl.set_ambient_mode(self.prefs.ambient_mode);
         isl.set_audio_on(self.prefs.audio.enabled);
         isl.set_audio_all_muted(all_muted);
@@ -988,17 +996,24 @@ impl App {
         self.next_alarm = self.db.next_alarm()?;
         ui.set_tray(self.prefs.tray);
         ui.set_tray_available(self.native.tray_ok);
-        ui.set_duration(self.prefs.focus_minutes);
-        ui.set_focus_goal(self.prefs.focus_goal);
+        let target_m = self.prefs.focus_target_minutes;
+        ui.set_focus_target_minutes(target_m);
+        ui.set_focus_target_label(
+            if target_m > 0 {
+                focus::format_duration_short(target_m)
+            } else {
+                String::new()
+            }
+            .into(),
+        );
         ui.set_focus_sound(self.prefs.focus_sound);
-        ui.set_focus_auto_break(self.prefs.focus_auto_break);
         ui.set_focus_awake(self.prefs.focus_awake);
-        ui.set_break_minutes(self.focus.break_minutes);
         ui.set_focus_task_title(self.focus.task_title.as_str().into());
-        let (done, min, sessions) = self.db.totals(&self.day)?;
+        let (done, min, _) = self.db.totals(&self.day)?;
+        let elapsed_m = (self.focus.elapsed_secs(Instant::now()) / 60) as i32;
         ui.set_completed(done);
-        ui.set_minutes(min);
-        ui.set_sessions(sessions);
+        ui.set_minutes(min.max(elapsed_m));
+        ui.set_today_work_label(focus::format_duration_short(min.max(elapsed_m)).into());
         let agenda_raw = self.db.agenda_entries()?;
         let done_count = agenda_raw
             .iter()
@@ -1040,15 +1055,24 @@ impl App {
             let sum_m: i32 = week.iter().map(|r| r.1).sum();
             let bars: Vec<DayBar> = week
                 .into_iter()
-                .map(|(d, m, _)| DayBar {
-                    today: d == self.day,
-                    label: store::short_day_label(&d).into(),
-                    value: m,
-                    detail: if m > 0 { format!("{m}m").into() } else { "".into() },
-                    fraction: m as f32 / max_m as f32,
+                .map(|(d, m, _)| {
+                    let is_today = d == self.day;
+                    let eff_m = if is_today { m.max(elapsed_m) } else { m };
+                    DayBar {
+                        today: is_today,
+                        label: store::short_day_label(&d).into(),
+                        value: eff_m,
+                        detail: if eff_m > 0 {
+                            focus::format_duration_short(eff_m).into()
+                        } else {
+                            "".into()
+                        },
+                        fraction: eff_m as f32 / max_m.max(elapsed_m).max(1) as f32,
+                    }
                 })
                 .collect();
-            ui.set_week_focus_minutes(sum_m);
+            let total_week = sum_m.saturating_add((elapsed_m - min).max(0));
+            ui.set_week_focus_label(focus::format_duration_short(total_week).into());
             ui.set_week_tasks_done(self.db.done_tasks_week(&self.day)?);
             ui.set_focus_week(model(bars));
             let next_up: Vec<Item> = agenda
@@ -1514,16 +1538,11 @@ impl App {
                 }
             }
             "focus" => {
-                if self.focus.running() {
-                    self.focus.task_id = row.id;
-                    self.focus.task_title = row.title.to_string();
-                } else {
-                    let mins = self.prefs.focus_minutes;
-                    self.focus = Focus::new_focus(mins).with_task(row.id, row.title.to_string());
-                    self.render_clock(ui);
-                }
+                self.focus.task_id = row.id;
+                self.focus.task_title = row.title.to_string();
+                self.render_clock(ui);
                 ui.invoke_navigate(0);
-                self.info(ui, &format!("Fokus ditautkan: {}", row.title), false);
+                self.info(ui, &format!("Tugas kerja ditautkan: {}", row.title), false);
             }
             "snooze5" | "snooze15" => {
                 let mins = if action == "snooze5" { 5 } else { 15 };
@@ -1601,7 +1620,6 @@ impl App {
         match cmd {
             "tray" => next.tray = !next.tray,
             "focus-sound" => next.focus_sound = !next.focus_sound,
-            "focus-auto-break" => next.focus_auto_break = !next.focus_auto_break,
             "focus-awake" => next.focus_awake = !next.focus_awake,
             "ambient-follow" => next.ambient_follow_focus = !next.ambient_follow_focus,
             "quiet-hours" => next.quiet_hours = !next.quiet_hours,
@@ -1735,26 +1753,36 @@ impl App {
                 }
             }
             "play" => {
-                self.focus.toggle(Instant::now());
+                let now = Instant::now();
+                self.focus.toggle(now);
+                self.db.set_focus_seconds(&self.day, self.focus.elapsed_secs(now))?;
+                self.last_focus_save = now;
                 self.sync_awake();
                 self.sync_ambient();
                 self.render_clock(ui);
+                self.refresh(ui)?;
+            }
+            "focus-add15" | "focus-sub15" => {
+                let now = Instant::now();
+                let delta = if cmd == "focus-add15" { 900 } else { -900 };
+                self.focus
+                    .adjust_secs(now, delta, self.prefs.focus_target_minutes);
+                self.db
+                    .set_focus_seconds(&self.day, self.focus.elapsed_secs(now))?;
+                self.last_focus_save = now;
+                self.render_clock(ui);
+                self.refresh(ui)?;
             }
             "reset" => {
-                let tid = self.focus.task_id;
-                let ttitle = self.focus.task_title.clone();
-                if self.focus.rest {
-                    self.focus = Focus::new_break(self.focus.break_minutes);
-                } else {
-                    self.focus = Focus::new_focus(self.focus.minutes).with_task(tid, ttitle);
-                }
-                self.sync_awake();
-                self.sync_ambient();
-                self.render_clock(ui);
+                self.confirm = Some(ConfirmAction::ResetWorkToday);
+                ui.set_warning(
+                    "Reset waktu kerja hari ini ke 00:00:00? Riwayat hari sebelumnya tidak terpengaruh."
+                        .into(),
+                );
+                ui.set_popup(2);
             }
-            "tray" | "focus-sound" | "focus-auto-break"
-            | "focus-awake" | "ambient-follow" | "quiet-hours" | "autostart"
-            | "auto-update" | "island-enabled" | "island-hide-fullscreen"
+            "tray" | "focus-sound" | "focus-awake" | "ambient-follow" | "quiet-hours"
+            | "autostart" | "auto-update" | "island-enabled" | "island-hide-fullscreen"
             | "island-show-media" => self.change_setting(ui, cmd)?,
             "check-update" => self.start_update_check(ui, true),
             "install-update" => self.start_update_install(ui),
@@ -1781,6 +1809,18 @@ impl App {
                         ui.set_popup(0);
                         self.refresh(ui)?;
                         self.info(ui, &format!("{n} tugas selesai dihapus."), false);
+                        return Ok(());
+                    }
+                    Some(ConfirmAction::ResetWorkToday) => {
+                        self.focus.reset();
+                        self.db.set_focus_seconds(&self.day, 0)?;
+                        self.last_focus_save = Instant::now();
+                        ui.set_popup(0);
+                        self.sync_awake();
+                        self.sync_ambient();
+                        self.render_clock(ui);
+                        self.refresh(ui)?;
+                        self.info(ui, "Waktu kerja hari ini direset.", false);
                         return Ok(());
                     }
                     None => {}
@@ -1822,49 +1862,41 @@ impl App {
         Ok(())
     }
     fn render_clock(&self, ui: &MainWindow) {
-        let (txt, fraction) = self.focus.display(Instant::now());
+        let now = Instant::now();
+        let target_m = self.prefs.focus_target_minutes;
+        let (txt, fraction) = self.focus.display(now, target_m);
         if ui.get_timer().as_str() != txt {
             ui.set_timer(txt.into());
         }
+        let secs = self.focus.elapsed_secs(now);
+        let mins = (secs / 60) as i32;
         ui.set_progress(fraction);
         ui.set_running(self.focus.running());
-        ui.set_resting(self.focus.rest);
-        ui.set_break_minutes(self.focus.break_minutes);
+        ui.set_focus_elapsed_secs(secs as i32);
+        ui.set_focus_target_reached(self.focus.target_reached(now, target_m));
+        ui.set_minutes(mins);
+        ui.set_today_work_label(focus::format_duration_short(mins).into());
         ui.set_focus_task_title(self.focus.task_title.as_str().into());
     }
-    fn set_minutes(&mut self, ui: &MainWindow, minutes: i32) -> Result<()> {
-        if self.focus.running() {
-            return Ok(());
-        }
-        let tid = self.focus.task_id;
-        let ttitle = self.focus.task_title.clone();
-        if minutes > 0 {
-            let mut next = self.prefs.clone();
-            next.focus_minutes = minutes.clamp(1, 120);
-            next.write(&self.dir)?;
-            self.prefs = next;
-            ui.set_duration(self.prefs.focus_minutes);
-            self.focus = Focus::new_focus(self.prefs.focus_minutes).with_task(tid, ttitle);
-        } else {
-            self.focus = Focus::new_break(5);
-        }
-        self.render_clock(ui);
-        Ok(())
-    }
-    fn set_break(&mut self, ui: &MainWindow, minutes: i32) -> Result<()> {
-        if self.focus.running() {
-            return Ok(());
-        }
-        self.focus = Focus::new_break(minutes.clamp(1, 60));
-        self.render_clock(ui);
-        Ok(())
-    }
-    fn set_focus_goal(&mut self, ui: &MainWindow, goal: i32) -> Result<()> {
+    fn set_focus_target(&mut self, ui: &MainWindow, minutes: i32) -> Result<()> {
         let mut next = self.prefs.clone();
-        next.focus_goal = goal.clamp(1, 12);
+        next.focus_target_minutes = minutes.clamp(0, 960);
         next.write(&self.dir)?;
         self.prefs = next;
-        ui.set_focus_goal(self.prefs.focus_goal);
+        let target_m = self.prefs.focus_target_minutes;
+        if target_m <= 0 || self.focus.elapsed_secs(Instant::now()) < target_m as i64 * 60 {
+            self.focus.target_notified = false;
+        }
+        ui.set_focus_target_minutes(target_m);
+        ui.set_focus_target_label(
+            if target_m > 0 {
+                focus::format_duration_short(target_m)
+            } else {
+                String::new()
+            }
+            .into(),
+        );
+        self.render_clock(ui);
         Ok(())
     }
 
@@ -1903,41 +1935,26 @@ impl App {
             ui.set_toast_action_label("".into());
         }
         if self.focus.running() {
-            if self.focus.left(now).is_zero() {
+            let target_m = self.prefs.focus_target_minutes;
+            let secs = self.focus.elapsed_secs(now);
+            if self.last_focus_save.elapsed() >= Duration::from_secs(15) {
+                self.db.set_focus_seconds(&self.day, secs)?;
+                self.last_focus_save = now;
+            }
+            if self.focus.target_reached(now, target_m) && !self.focus.target_notified {
+                self.focus.target_notified = true;
+                self.db.set_focus_seconds(&self.day, secs)?;
+                self.last_focus_save = now;
                 if self.prefs.focus_sound && !self.is_quiet_now() {
                     native::play_chime();
                 }
-                if self.focus.rest {
-                    self.focus = Focus::new_focus(self.prefs.focus_minutes);
-                    self.sync_awake();
-                    self.sync_ambient();
-                    self.set_island_alert(3, "Istirahat selesai", None, 10);
-                    self.notice(ui, "Istirahat selesai", "Siap memulai sesi baru?");
-                } else {
-                    let minutes = self.focus.minutes;
-                    let tid = self.focus.task_id;
-                    let today_str = Local::now().date_naive().to_string();
-                    self.db.complete_focus_task(&today_str, minutes, tid)?;
-                    let (_, _, sess) = self.db.totals(&today_str)?;
-                    let break_mins = if sess > 0 && sess % 4 == 0 { 15 } else { 5 };
-                    self.focus = Focus::new_break(break_mins);
-                    if self.prefs.focus_auto_break {
-                        self.focus.toggle(now);
-                    }
-                    self.sync_awake();
-                    self.sync_ambient();
-                    self.set_island_alert(
-                        3,
-                        &format!("Fokus selesai · istirahat {break_mins}m"),
-                        None,
-                        15,
-                    );
-                    self.notice(
-                        ui,
-                        "Sesi fokus selesai",
-                        &format!("Saatnya istirahat selama {break_mins} menit."),
-                    );
-                }
+                let lbl = focus::format_duration_short(target_m);
+                self.set_island_alert(3, &format!("Target {lbl} tercapai"), None, 8);
+                self.notice(
+                    ui,
+                    "Target kerja tercapai",
+                    &format!("Target {lbl} hari ini tercapai. Timer tetap berjalan jika lanjut."),
+                );
                 self.refresh(ui)?;
             }
             self.render_clock(ui);
@@ -2002,8 +2019,19 @@ impl App {
         }
         let local = Local::now();
         self.sync_suasana(ui);
-        if self.day != local.date_naive().to_string() || local.minute() == 0 && local.second() <= 1
-        {
+        if self.day != local.date_naive().to_string() {
+            let secs = self.focus.elapsed_secs(now);
+            if secs > 0 {
+                self.db.set_focus_seconds(&self.day, secs)?;
+            }
+            self.focus.reset();
+            self.last_focus_save = now;
+            self.sync_awake();
+            self.sync_ambient();
+            self.date(ui);
+            self.render_clock(ui);
+            self.refresh(ui)?;
+        } else if local.minute() == 0 && local.second() <= 1 {
             self.date(ui);
             self.refresh(ui)?;
         }
@@ -2077,8 +2105,11 @@ fn start() -> Result<()> {
     windows::init(native.hwnd, prefs.windows);
     let mut audio_engine = audio::AudioEngine::new();
     audio_engine.configure(prefs.audio.clone());
+    let db = Store::open(&dir.join("sorela.sqlite3"))?;
+    let today_key = Local::now().date_naive().to_string();
+    let initial_secs = db.focus_seconds(&today_key)?;
     let mut app = App {
-        db: Store::open(&dir.join("sorela.sqlite3"))?,
+        db,
         dir,
         native,
         audio: audio_engine,
@@ -2107,7 +2138,8 @@ fn start() -> Result<()> {
         launcher_select_mode: false,
         selected_link_ids: std::collections::HashSet::new(),
         focus_task_ids: Vec::new(),
-        focus: Focus::new(prefs.focus_minutes),
+        focus: Focus::new(initial_secs, prefs.focus_target_minutes),
+        last_focus_save: Instant::now(),
         prefs,
         day: String::new(),
         next_alarm: None,
@@ -2666,9 +2698,7 @@ fn start() -> Result<()> {
         app.create(ui, kind);
         Ok(())
     });
-    bind!(on_set_minutes, |m| |app, ui| app.set_minutes(ui, m));
-    bind!(on_set_break, |m| |app, ui| app.set_break(ui, m));
-    bind!(on_set_focus_goal, |g| |app, ui| app.set_focus_goal(ui, g));
+    bind!(on_set_focus_target, |m| |app, ui| app.set_focus_target(ui, m));
     bind!(on_set_focus_task, |idx| |app, ui| {
         let id = app
             .focus_task_ids
@@ -3301,6 +3331,8 @@ fn start() -> Result<()> {
         ui.invoke_navigate(10);
     }
     ui.show()?;
+    #[cfg(not(feature = "ui-test"))]
+    ui.window().set_maximized(true);
     state.borrow().sync_suasana(&ui);
     if state.borrow().prefs.island_enabled || cfg!(feature = "ui-test") {
         let ew = island::monitor_logical_width(0);
@@ -3317,6 +3349,12 @@ fn start() -> Result<()> {
     #[cfg(feature = "ui-test")]
     let _test = ui_test::exercise(&ui, &island_ui, &state);
     let result = slint::run_event_loop_until_quit();
+    {
+        let app = state.borrow();
+        let _ = app
+            .db
+            .set_focus_seconds(&app.day, app.focus.elapsed_secs(Instant::now()));
+    }
     let _ = island_ui.hide();
     native::set_awake(false);
     state.borrow_mut().ambient.shutdown();

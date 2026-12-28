@@ -8,10 +8,8 @@ pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
 #[serde(default)]
 pub struct Settings {
     pub tray: bool,
-    pub focus_minutes: i32,
-    pub focus_goal: i32,
+    pub focus_target_minutes: i32,
     pub focus_sound: bool,
-    pub focus_auto_break: bool,
     pub focus_awake: bool,
     pub autostart_asked: bool,
     pub theme_mode: i32,
@@ -36,10 +34,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             tray: true,
-            focus_minutes: 25,
-            focus_goal: 4,
+            focus_target_minutes: 480,
             focus_sound: true,
-            focus_auto_break: false,
             focus_awake: false,
             autostart_asked: false,
             theme_mode: 0,
@@ -70,8 +66,7 @@ impl Settings {
         } else {
             Self::default()
         };
-        s.focus_minutes = s.focus_minutes.clamp(1, 120);
-        s.focus_goal = s.focus_goal.clamp(1, 12);
+        s.focus_target_minutes = s.focus_target_minutes.clamp(0, 960);
         s.theme_mode = s.theme_mode.clamp(0, 2);
         s.quiet_start = s.quiet_start.clamp(0, 23);
         s.quiet_end = s.quiet_end.clamp(0, 23);
@@ -198,7 +193,7 @@ impl Store {
                 remind INTEGER NOT NULL DEFAULT 0,launch_monitor INTEGER NOT NULL DEFAULT 0,
                 launch_zone INTEGER NOT NULL DEFAULT 0,launch_profile TEXT NOT NULL DEFAULT '');
             CREATE INDEX IF NOT EXISTS alarm_index ON entries(kind,done,due);
-            CREATE TABLE IF NOT EXISTS focus(day TEXT PRIMARY KEY, minutes INTEGER NOT NULL, sessions INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS focus(day TEXT PRIMARY KEY, minutes INTEGER NOT NULL, sessions INTEGER NOT NULL, seconds INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS workspaces(
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL,
@@ -264,6 +259,18 @@ impl Store {
             }
         }
         db.execute("UPDATE entries SET remind=1 WHERE kind=4 AND remind=0", [])?;
+        let mut focus_cols = Vec::new();
+        {
+            let mut stmt = db.prepare("PRAGMA table_info(focus)")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+            for c in rows {
+                focus_cols.push(c?);
+            }
+        }
+        if !focus_cols.iter().any(|c| c == "seconds") {
+            db.execute("ALTER TABLE focus ADD COLUMN seconds INTEGER NOT NULL DEFAULT 0", [])?;
+            db.execute("UPDATE focus SET seconds = minutes * 60 WHERE seconds = 0 AND minutes > 0", [])?;
+        }
         // Remove retired Aktivitas (`usage` table) and Clipboard Snippet (`kind=2`) data permanently.
         let had_usage: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='usage')",
@@ -823,25 +830,28 @@ impl Store {
         )?;
         Ok(())
     }
-    pub fn complete_focus_task(&self, day: &str, minutes: i32, task_id: i32) -> Result<()> {
+    pub fn focus_seconds(&self, day: &str) -> Result<i64> {
+        Ok(self.0.query_row(
+            "SELECT COALESCE((SELECT CASE WHEN seconds > 0 THEN seconds ELSE minutes * 60 END FROM focus WHERE day=?1), 0)",
+            [day],
+            |r| r.get(0),
+        )?)
+    }
+    pub fn set_focus_seconds(&self, day: &str, secs: i64) -> Result<()> {
+        let s = secs.max(0);
+        let mins = (s / 60) as i32;
         self.0.execute(
-            "INSERT INTO focus(day,minutes,sessions) VALUES(?,?,1)
-            ON CONFLICT(day) DO UPDATE SET minutes=minutes+excluded.minutes,sessions=sessions+1",
-            params![day, minutes],
+            "INSERT INTO focus(day,minutes,sessions,seconds) VALUES(?,?,0,?)
+            ON CONFLICT(day) DO UPDATE SET minutes=excluded.minutes,seconds=excluded.seconds",
+            params![day, mins, s],
         )?;
-        if task_id > 0 {
-            self.0.execute(
-                "UPDATE entries SET sessions=sessions+1 WHERE kind=1 AND id=?",
-                [task_id],
-            )?;
-        }
         Ok(())
     }
     pub fn totals(&self, day: &str) -> Result<(i32, i32, i32)> {
         Ok(self.0.query_row(
             "SELECT
             (SELECT COUNT(*) FROM entries WHERE kind=1 AND finished=?1 AND done=1),
-            COALESCE((SELECT minutes FROM focus WHERE day=?1),0),
+            COALESCE((SELECT CASE WHEN seconds > 0 THEN seconds / 60 ELSE minutes END FROM focus WHERE day=?1),0),
             COALESCE((SELECT sessions FROM focus WHERE day=?1),0)",
             [day],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
@@ -852,7 +862,7 @@ impl Store {
         let start = days[0].as_str();
         let mut stmt = self
             .0
-            .prepare("SELECT day,minutes,sessions FROM focus WHERE day>=? AND day<=?")?;
+            .prepare("SELECT day,CASE WHEN seconds > 0 THEN seconds / 60 ELSE minutes END,sessions FROM focus WHERE day>=? AND day<=?")?;
         let mut map = HashMap::new();
         for row in stmt.query_map(params![start, end_day], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, i32>(1)?, r.get::<_, i32>(2)?))
@@ -1176,14 +1186,15 @@ mod tests {
         let db = mem();
         db.save_entry(0, TASK, "t1", "", false, 0, "Kerja", 0)?;
         let tid = db.entries(TASK)?[0].id;
-        db.complete_focus_task("2026-12-25", 25, tid)?;
-        db.complete_focus_task("2026-12-26", 15, tid)?;
-        assert_eq!(db.entry(tid)?.unwrap().sessions, 2);
-        assert_eq!(db.totals("2026-12-26")?, (0, 15, 1));
+        db.set_focus_seconds("2026-12-25", 25 * 60)?;
+        db.set_focus_seconds("2026-12-26", 15 * 60 + 45)?;
+        assert_eq!(db.focus_seconds("2026-12-26")?, 945);
+        assert_eq!(db.totals("2026-12-26")?.1, 15);
         let week = db.focus_week("2026-12-26")?;
         assert_eq!(week.len(), 7);
         assert_eq!(week[5].1, 25);
         assert_eq!(week[6].1, 15);
+        assert_eq!(tid > 0, true);
         assert_eq!(friendly_app_name("Code.exe"), "VS Code");
         Ok(())
     }
@@ -1233,8 +1244,7 @@ mod tests {
             db.save(0, LINK, "Tes", "https://example.com", false, 0)?;
             let mut prefs = Settings::default();
             prefs.write(&dir)?;
-            prefs.focus_minutes = 45;
-            prefs.focus_goal = 6;
+            prefs.focus_target_minutes = 360;
             prefs.write(&dir)?;
         }
         {
@@ -1243,8 +1253,7 @@ mod tests {
             assert!(db.entries(NOTE)?[0].star);
             assert_eq!(db.entries(LINK)?[0].body, "https://example.com");
             let p = Settings::read(&dir)?;
-            assert_eq!(p.focus_minutes, 45);
-            assert_eq!(p.focus_goal, 6);
+            assert_eq!(p.focus_target_minutes, 360);
         }
         fs::remove_file(file)?;
         fs::remove_file(dir.join("pengaturan.toml"))?;
@@ -1264,7 +1273,7 @@ mod tests {
             assert!(validate_link(s).is_err())
         }
         let d = Settings::default();
-        assert!(d.focus_sound && d.focus_goal == 4 && d.island_enabled);
+        assert!(d.focus_sound && d.focus_target_minutes == 480 && d.island_enabled);
     }
     #[test]
     fn links_layout_presets_and_cleanup_migration() -> Result<()> {

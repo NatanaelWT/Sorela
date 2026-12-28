@@ -273,13 +273,13 @@ export component IslandWindow inherits Window {
     in-out property <float> day-progress: 0.5;
     in-out property <int> mode: 0;      // 0=Edge Bar, 1=Hover/Peek, 2=Expanded
     in-out property <bool> pulse-on;    // gentle 1Hz breathing beacon toggle
-    in-out property <string> timer: "25:00";
+    in-out property <string> timer: "00:00:00";
     in-out property <bool> focus-running;
-    in-out property <bool> focus-resting;
+    in-out property <bool> focus-target-reached;
+    in-out property <int> focus-elapsed-secs;
     in-out property <float> focus-progress;
     in-out property <string> focus-task;
-    in-out property <int> sessions;
-    in-out property <int> goal: 4;
+    in-out property <string> focus-target-label: "8j";
     in-out property <int> ambient-mode;
     in-out property <bool> audio-on;
     in-out property <bool> audio-all-muted;
@@ -320,7 +320,7 @@ export component IslandWindow inherits Window {
     callback open-main(int);
 
     property <color> beacon-color: root.alert-active ? #f0b36a :
-        root.focus-running ? (root.focus-resting ? #61c9b2 : #f0b36a) :
+        root.focus-running ? (root.focus-target-reached ? #61c9b2 : #f0b36a) :
         (root.show-media && root.media-playing) ? #61c9b2 :
         root.audio-on ? (root.audio-all-muted ? #ee886f : #61c9b2) : #eaa552;
 
@@ -336,7 +336,7 @@ export component IslandWindow inherits Window {
             height: root.mode == 2 ? 56px : parent.height;
             background: @linear-gradient(
                 180deg,
-                root.focus-running && !root.focus-resting ? #f0b36a14 :
+                root.focus-running && !root.focus-target-reached ? #f0b36a14 :
                 (root.show-media && root.media-playing) ? #61c9b214 :
                 root.alert-active ? #f0b36a18 : #ffffff08 0%,
                 #00000000 100%
@@ -362,16 +362,21 @@ export component IslandWindow inherits Window {
             if !root.alert-active : Rectangle {
                 x: 0px; y: 0px; width: parent.width; height: parent.height;
 
-                // LEFT: compact 140px Focus session or day clock progress
+                // LEFT: compact 140px daily work progress (or day clock when 00:00:00 & idle)
                 Rectangle {
                     x: 16px; y: (parent.height - 3px) / 2;
                     width: 140px; height: 3px; border-radius: 1.5px; background: #101415; clip: true;
                     Rectangle {
                         x: 0px; y: 0px; height: parent.height; border-radius: 1.5px;
-                        width: parent.width * max(0.03, min(1.0, root.focus-running ? root.focus-progress : root.day-progress));
-                        background: root.focus-running ? (root.focus-resting ? #61c9b2 : #f0b36a) : #2c3537;
+                        width: parent.width * max(0.03, min(1.0,
+                            (root.focus-running || root.focus-elapsed-secs > 0) ?
+                                (root.focus-target-label == "" ? 1.0 : root.focus-progress) : root.day-progress));
+                        background: (root.focus-running || root.focus-elapsed-secs > 0) ?
+                            (root.focus-target-reached ? #61c9b2 : #f0b36a) : #2c3537;
+                        opacity: (!root.focus-running && root.focus-elapsed-secs > 0) ? 0.45 : 1.0;
                         animate width { duration: 480ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
                         animate background { duration: 320ms; easing: ease-in-out; }
+                        animate opacity { duration: 280ms; easing: ease-in-out; }
                     }
                 }
 
@@ -454,7 +459,7 @@ export component IslandWindow inherits Window {
             Rectangle {
                 width: 32px; height: 32px; border-radius: 9px;
                 background: root.alert-active ? (root.alert-kind == 3 ? #142723 : #2b2012) :
-                    root.focus-running ? (root.focus-resting ? #142723 : #2b2012) :
+                    root.focus-running ? (root.focus-target-reached ? #142723 : #2b2012) :
                     (root.show-media && root.media-has-session) ? #142723 : #141819;
 
                 if root.alert-active && root.alert-kind == 3 : Image {
@@ -467,7 +472,7 @@ export component IslandWindow inherits Window {
                 }
                 if !root.alert-active && root.focus-running : Image {
                     width: 14px; height: 14px; source: @image-url("icons/focus.svg");
-                    colorize: root.focus-resting ? #61c9b2 : #f0b36a;
+                    colorize: root.focus-target-reached ? #61c9b2 : #f0b36a;
                 }
                 if !root.alert-active && !root.focus-running && root.show-media && root.media-playing : EqBars {
                     b0: root.eq-0; b1: root.eq-1; b2: root.eq-2; b3: root.eq-3;
@@ -487,7 +492,7 @@ export component IslandWindow inherits Window {
                 horizontal-stretch: 1; alignment: center; spacing: 1px;
                 Text {
                     text: root.alert-active ? root.alert-text :
-                        root.focus-running ? (root.timer + (root.focus-task == "" ? (root.focus-resting ? "  ·  Istirahat" : "  ·  Fokus") : ("  ·  " + root.focus-task))) :
+                        root.focus-running ? (root.timer + (root.focus-task == "" ? "  ·  Kerja" : ("  ·  " + root.focus-task))) :
                         (root.show-media && root.media-has-session) ? root.media-title :
                         ("CPU " + root.cpu-pct + "% · RAM " + root.ram-pct + "% · GPU " + root.gpu-pct + "%");
                     font-size: 12px; font-weight: 600; color: #ffffff;
@@ -545,7 +550,7 @@ export component IslandWindow inherits Window {
                 height: 24px; spacing: 6px; cross-axis-alignment: center;
                 PulseDot { dot-color: root.beacon-color; pulse-on: root.pulse-on; core: 5.5px; }
                 Text {
-                    text: root.focus-running ? (root.focus-resting ? "Istirahat" : "Fokus Aktif") :
+                    text: root.focus-running ? (root.focus-target-reached ? "Target Tercapai" : "Sedang Bekerja") :
                         (root.show-media && root.media-playing) ? "Sekarang Memutar" : "Sekarang";
                     font-size: 11.5px; font-weight: 650; color: #ffffff;
                 }
@@ -581,15 +586,15 @@ export component IslandWindow inherits Window {
                     VerticalLayout {
                         horizontal-stretch: 1; alignment: center; spacing: 4px;
                         Text {
-                            text: root.timer; font-family: "Cascadia Mono"; font-size: 28px; font-weight: 600;
+                            text: root.timer; font-family: "Cascadia Mono"; font-size: 24px; font-weight: 600;
                             color: #ffffff;
                         }
                         Rectangle {
                             height: 3px; border-radius: 1.5px; background: #1d2122; clip: true;
                             Rectangle {
                                 x: 0px; y: 0px; height: parent.height; border-radius: 1.5px;
-                                width: parent.width * max(0.03, min(1.0, root.focus-progress));
-                                background: root.focus-resting ? #61c9b2 : #f0b36a;
+                                width: parent.width * max(0.03, min(1.0, root.focus-target-label == "" ? 1.0 : root.focus-progress));
+                                background: root.focus-target-reached ? #61c9b2 : #f0b36a;
                                 animate width { duration: 320ms; easing: ease-out; }
                             }
                         }
@@ -597,10 +602,6 @@ export component IslandWindow inherits Window {
                     SoftBtn {
                         glyph: @image-url("icons/pause.svg"); accent: true; height: 30px;
                         clicked => { root.focus-cmd("play"); }
-                    }
-                    SoftBtn {
-                        glyph: @image-url("icons/reset.svg"); height: 30px;
-                        clicked => { root.focus-cmd("reset"); }
                     }
                 }
                 Rectangle {
@@ -698,7 +699,7 @@ export component IslandWindow inherits Window {
                     }
                     Rectangle { horizontal-stretch: 1; }
                     SoftBtn {
-                        label: "Fokus " + root.timer;
+                        label: root.timer;
                         glyph: @image-url("icons/focus.svg");
                         subtle: true; height: 28px; text-size: 10.5px; icon-size: 11px;
                         clicked => { root.focus-cmd("play"); }
@@ -727,26 +728,25 @@ export component IslandWindow inherits Window {
                         HorizontalLayout {
                             spacing: 6px; cross-axis-alignment: center;
                             Text {
-                                text: root.focus-resting ? "ISTIRAHAT" : "FOKUS";
-                                font-size: 9px; font-weight: 700; letter-spacing: 1.3px;
-                                color: root.focus-resting ? #61c9b2 : #f0b36a;
+                                text: root.focus-target-reached ? "TARGET TERCAPAI" : (root.focus-running ? "WAKTU KERJA" : (root.focus-elapsed-secs > 0 ? "DIJEDA" : "WAKTU KERJA"));
+                                font-size: 9px; font-weight: 700; letter-spacing: 1.2px;
+                                color: root.focus-target-reached ? #61c9b2 : #f0b36a;
                             }
-                            for _[idx] in min(root.goal, 8) : Rectangle {
-                                width: 5px; height: 5px; border-radius: 2.5px;
-                                background: idx < root.sessions ? (root.focus-resting ? #61c9b2 : #f0b36a) : #262b2c;
-                                animate background { duration: 300ms; easing: ease-in-out; }
+                            if root.focus-target-label != "" : Text {
+                                text: "· Target " + root.focus-target-label;
+                                font-size: 9.5px; font-weight: 500; color: #7e8683;
                             }
                         }
                         Text {
-                            text: root.timer; font-family: "Cascadia Mono"; font-size: 32px; font-weight: 600;
+                            text: root.timer; font-family: "Cascadia Mono"; font-size: 28px; font-weight: 600;
                             color: #ffffff;
                         }
                         Rectangle {
                             height: 3px; border-radius: 1.5px; background: #1d2122; clip: true;
                             Rectangle {
                                 x: 0px; y: 0px; height: parent.height; border-radius: 1.5px;
-                                width: parent.width * max(root.focus-running ? 0.03 : 0.0, min(1.0, root.focus-progress));
-                                background: root.focus-resting ? #61c9b2 : #f0b36a;
+                                width: parent.width * max(root.focus-running || root.focus-elapsed-secs > 0 ? 0.03 : 0.0, min(1.0, root.focus-target-label == "" ? (root.focus-running ? 1.0 : 0.0) : root.focus-progress));
+                                background: root.focus-target-reached ? #61c9b2 : #f0b36a;
                                 animate width { duration: 320ms; easing: ease-out; }
                             }
                         }
@@ -754,14 +754,10 @@ export component IslandWindow inherits Window {
                     VerticalLayout {
                         alignment: center; spacing: 6px;
                         SoftBtn {
-                            label: root.focus-running ? "Jeda" : "Mulai";
+                            label: root.focus-running ? "Jeda" : (root.focus-elapsed-secs > 0 ? "Lanjut" : "Mulai");
                             glyph: root.focus-running ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
-                            accent: true; height: 28px; fixed-w: 78px;
+                            accent: true; height: 32px; fixed-w: 84px;
                             clicked => { root.focus-cmd("play"); }
-                        }
-                        SoftBtn {
-                            label: "Reset"; glyph: @image-url("icons/reset.svg"); height: 26px; fixed-w: 78px;
-                            clicked => { root.focus-cmd("reset"); }
                         }
                     }
                 }

@@ -92,7 +92,7 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                 ui.set_toast("".into());
                 ui.set_toast_action_label("".into());
                 ui.invoke_navigate(0);
-                ui.invoke_set_minutes(15);
+                ui.invoke_command("focus-add15".into());
                 ui.invoke_command("play".into());
                 assert!(ui.get_running());
                 ui.set_popup(5);
