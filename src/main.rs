@@ -307,7 +307,6 @@ enum ToastAction {
     Restore(Entry),
     RevertToggle(i32, String),
     SnoozeAlarm(i32),
-    InstallUpdate,
 }
 
 struct App {
@@ -1819,9 +1818,6 @@ impl App {
                 self.refresh(ui)?;
                 self.info(ui, "Pengingat ditunda 15 menit.", false);
             }
-            ToastAction::InstallUpdate => {
-                self.start_update_install(ui);
-            }
         }
         Ok(())
     }
@@ -1978,14 +1974,6 @@ impl App {
                         self.pending_update = Some(info);
                         ui.set_update_available(true);
                         ui.set_update_status(format!("Versi baru v{ver} tersedia.").into());
-                        self.set_island_alert(2, &format!("Update v{ver} tersedia"), None, 18);
-                        self.info_with_action(
-                            ui,
-                            &format!("Update Sorela v{ver} tersedia."),
-                            "Pasang",
-                            ToastAction::InstallUpdate,
-                            18,
-                        );
                     }
                     updater::UpdateEvent::Installing(ver) => {
                         ui.set_update_status(format!("Memasang v{ver} & membuka ulang…").into());
@@ -3211,10 +3199,6 @@ fn start() -> Result<()> {
                             app.refresh(ui)?;
                         }
                         app.clear_island_alert();
-                    }
-                    "update" => {
-                        app.clear_island_alert();
-                        app.start_update_install(ui);
                     }
                     _ => app.clear_island_alert(),
                 }

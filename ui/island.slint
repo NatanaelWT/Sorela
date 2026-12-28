@@ -489,7 +489,7 @@ export component IslandWindow inherits Window {
                     overflow: elide; vertical-alignment: center;
                 }
                 Text {
-                    text: root.alert-active ? (root.alert-kind == 2 ? "Pembaruan siap dipasang" : root.alert-kind == 3 ? "Status jendela Sorela" : "Pengingat jatuh tempo") :
+                    text: root.alert-active ? (root.alert-kind == 3 ? "Status jendela Sorela" : "Pengingat jatuh tempo") :
                         root.focus-running ? "Klik untuk membuka panel" :
                         (root.show-media && root.media-has-session) ? (root.media-artist == "" ? root.media-source : (root.media-artist + " · " + root.media-source)) :
                         ("Disk " + root.disk-pct + "% · " + root.net-label + " " + root.net-speed);
@@ -499,9 +499,6 @@ export component IslandWindow inherits Window {
 
             if root.alert-active && root.alert-kind == 1 : SoftBtn {
                 label: "+5m"; accent: true; clicked => { root.alert-action("snooze"); }
-            }
-            if root.alert-active && root.alert-kind == 2 : SoftBtn {
-                label: "Pasang"; white-fill: true; clicked => { root.alert-action("update"); }
             }
             if root.alert-active && root.alert-kind != 3 : SoftBtn {
                 label: "OK"; clicked => { root.alert-action("dismiss"); }
