@@ -552,44 +552,123 @@ pub fn build_file_rows(res: &ScanResult, filter: &str, max_rows: usize) -> Vec<F
     out
 }
 
+/// Largest-remainder proportional slot apportionment: every item gets >= 1 slot,
+/// summing strictly to `total_slots` (when `total_slots >= sizes.len()`) so no sibling is ever dropped.
+fn allocate_slots(sizes: &[f64], total_slots: usize) -> Vec<usize> {
+    let n = sizes.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut alloc = vec![1usize; n];
+    if total_slots <= n {
+        return alloc;
+    }
+    let extra = total_slots - n;
+    let sum: f64 = sizes.iter().sum();
+    if sum <= 0.0 {
+        return alloc;
+    }
+    let mut remainders: Vec<(usize, f64)> = Vec::with_capacity(n);
+    let mut used = 0usize;
+    for (i, &sz) in sizes.iter().enumerate() {
+        let exact = (sz / sum) * extra as f64;
+        let whole = exact.floor() as usize;
+        alloc[i] += whole;
+        used += whole;
+        remainders.push((i, exact - whole as f64));
+    }
+    if used < extra {
+        remainders.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
+        for &(i, _) in remainders.iter().take(extra - used) {
+            alloc[i] += 1;
+        }
+    }
+    alloc
+}
+
 /// Squarified treemap layout returning normalized 0..=1 rectangles (scales instantaneously on resize).
-/// Renders WizTree-style folder header frames around large directories and recurses deep into leaf files.
+/// Guarantees gap-free 100% coverage inside every folder with pixel-tight WizTree header frames.
 pub fn compute_treemap(res: &ScanResult, zoom_idx: usize, max_items: usize) -> Vec<TreemapRect> {
+    compute_treemap_sized(res, zoom_idx, max_items, 920.0, 380.0)
+}
+
+pub fn compute_treemap_sized(
+    res: &ScanResult,
+    zoom_idx: usize,
+    max_items: usize,
+    px_w: f32,
+    px_h: f32,
+) -> Vec<TreemapRect> {
     let Some(root) = res.nodes.get(zoom_idx) else {
         return Vec::new();
     };
     let total_size = root.size.max(1);
-    let cap = max_items.min(720);
+    let cap = max_items.clamp(1, 1200);
     let mut out = Vec::with_capacity(cap);
     squarify_children(
         res,
+        zoom_idx,
         &root.children,
         (0.0, 0.0, 1.0, 1.0),
         total_size,
         0,
         cap,
+        px_w.max(240.0),
+        px_h.max(180.0),
         &mut out,
     );
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn squarify_children(
     res: &ScanResult,
+    parent_idx: usize,
     children: &[usize],
     bounds: (f32, f32, f32, f32),
     root_total: u64,
     depth: u32,
-    budget: usize,
+    slot_budget: usize,
+    px_w: f32,
+    px_h: f32,
     out: &mut Vec<TreemapRect>,
 ) {
-    let items: Vec<(usize, f64)> = children
+    if slot_budget == 0 || bounds.2 <= 0.0 || bounds.3 <= 0.0 {
+        return;
+    }
+    let non_empty: Vec<usize> = children
         .iter()
         .copied()
         .filter(|&i| res.nodes[i].size > 0 && !res.nodes[i].path.is_empty())
-        .take(64)
-        .map(|i| (i, res.nodes[i].size as f64))
         .collect();
-    if items.is_empty() || bounds.2 <= 0.0022 || bounds.3 <= 0.004 || out.len() >= budget {
+    if non_empty.is_empty() {
+        return;
+    }
+    // Keep room to recurse into large children while guaranteeing every remaining tail item is summed
+    // into one solid block (zero black holes, 100% faithful area proportions).
+    let max_direct = if depth == 0 {
+        slot_budget.min(64)
+    } else {
+        slot_budget.min(48)
+    };
+    let (direct_slice, tail_slice) = if non_empty.len() > max_direct && max_direct >= 2 {
+        (&non_empty[..max_direct - 1], &non_empty[max_direct - 1..])
+    } else if non_empty.len() > max_direct {
+        (&non_empty[..0], &non_empty[..])
+    } else {
+        (&non_empty[..], &non_empty[0..0])
+    };
+    let tail_size: u64 = tail_slice
+        .iter()
+        .fold(0u64, |acc, &i| acc.saturating_add(res.nodes[i].size));
+    let mut items: Vec<(usize, f64)> = direct_slice
+        .iter()
+        .map(|&i| (i, res.nodes[i].size as f64))
+        .collect();
+    if tail_size > 0 {
+        items.push((usize::MAX, tail_size as f64));
+    }
+    if items.is_empty() {
         return;
     }
     let sum: f64 = items.iter().map(|it| it.1).sum();
@@ -598,49 +677,72 @@ fn squarify_children(
     }
     let area_total = (bounds.2 * bounds.3) as f64;
     let scaled: Vec<(usize, f64)> = items
-        .into_iter()
-        .map(|(i, v)| (i, v / sum * area_total))
+        .iter()
+        .map(|&(i, v)| (i, v / sum * area_total))
         .collect();
+    let sizes_only: Vec<f64> = items.iter().map(|&(_, v)| v).collect();
+    let alloc = allocate_slots(&sizes_only, slot_budget.max(items.len()));
 
     let mut rects: Vec<(usize, f32, f32, f32, f32)> = Vec::with_capacity(scaled.len());
     squarify_step(&scaled, bounds, &mut rects);
-    let entry_budget = budget.saturating_sub(out.len());
-    if entry_budget == 0 {
-        return;
-    }
 
-    for (ri, (idx, x, y, w, h)) in rects.iter().copied().enumerate() {
-        let avail = budget.saturating_sub(out.len());
-        if avail == 0 {
-            break;
+    // Pixel-accurate compact header height (~14px regardless of monitor resolution).
+    let header_h_norm = (14.5 / px_h).clamp(0.020, 0.056);
+
+    for (ri, (idx, x, y, w, h)) in rects.into_iter().enumerate() {
+        let sub_budget = alloc.get(ri).copied().unwrap_or(1);
+        let pct = if idx == usize::MAX {
+            (tail_size as f64 / root_total as f64 * 100.0).clamp(0.0, 100.0) as f32
+        } else {
+            (res.nodes[idx].size as f64 / root_total as f64 * 100.0).clamp(0.0, 100.0) as f32
+        };
+
+        // Merged remainder block: fills leftover proportional bytes edge-to-edge with dominant child color.
+        if idx == usize::MAX {
+            let color_rgb = tail_slice
+                .first()
+                .map(|&c| dominant_leaf_color(res, c))
+                .unwrap_or((84, 136, 148));
+            let parent = &res.nodes[parent_idx];
+            out.push(TreemapRect {
+                node_idx: parent_idx,
+                nx: x,
+                ny: y,
+                nw: w,
+                nh: h,
+                name: format!("{} item lain", tail_slice.len()),
+                path: parent.path.clone(),
+                size_label: format_bytes(tail_size),
+                pct_label: format!("{pct:.1}%"),
+                is_dir: true,
+                is_frame: false,
+                light_text: needs_light_text(color_rgb),
+                show_label: w * px_w >= 54.0 && h * px_h >= 16.0,
+                color_rgb,
+            });
+            continue;
         }
-        let n = &res.nodes[idx];
-        // Allocate a proportional block budget per subtree so big folders never starve siblings.
-        let remaining_siblings = rects.len().saturating_sub(ri + 1).min(8);
-        let max_for_this = avail.saturating_sub(remaining_siblings).max(1);
-        let area_frac = ((w * h) as f64 / area_total).clamp(0.0, 1.0);
-        let sub_budget = ((area_frac * entry_budget as f64).round() as usize).clamp(1, max_for_this);
-        let pct = (n.size as f64 / root_total as f64 * 100.0).clamp(0.0, 100.0) as f32;
 
-        // Recurse deep (up to 12 levels) so folders always break down into real colored leaf files.
+        let n = &res.nodes[idx];
+        let bw = w * px_w;
+        let bh = h * px_h;
+        // Recurse deep (up to 12 levels) until tiny or single-slot so folders reveal real files.
         let can_descend =
-            sub_budget >= 2 && depth < 12 && n.is_dir && !n.children.is_empty() && w > 0.015 && h > 0.022;
+            sub_budget >= 2 && depth < 12 && n.is_dir && !n.children.is_empty() && bw >= 16.0 && bh >= 12.0;
         if can_descend {
-            // Draw WizTree-style dark folder header frame on major container folders before recursing.
-            let show_frame = depth < 4 && w >= 0.06 && h >= 0.15 && sub_budget >= 3;
+            // Draw compact WizTree-style dark folder header frame when container fits >= 14px header + content.
+            let show_frame = depth < 4 && bw >= 66.0 && bh >= 42.0 && sub_budget >= 3;
             let (inner, reserve) = if show_frame {
-                let hh = 0.056f32.min(h * 0.28);
-                let px = 0.0025f32.min(w * 0.025);
-                let py = 0.0040f32.min(h * 0.03);
+                let hh = header_h_norm.min(h * 0.34);
+                let px = (1.5 / px_w).min(w * 0.03);
+                let py = (1.5 / px_h).min(h * 0.03);
                 (
                     (x + px, y + hh, (w - px * 2.0).max(0.0), (h - hh - py).max(0.0)),
                     1usize,
                 )
             } else {
-                let px = 0.0010f32.min(w * 0.02);
-                let py = 0.0015f32.min(h * 0.025);
                 (
-                    (x + px, y + py, (w - px * 2.0).max(0.0), (h - py * 2.0).max(0.0)),
+                    (x, y, w, h),
                     0usize,
                 )
             };
@@ -669,11 +771,14 @@ fn squarify_children(
             let before = out.len();
             squarify_children(
                 res,
+                idx,
                 &n.children,
                 inner,
                 root_total,
                 depth + 1,
-                out.len() + sub_budget.saturating_sub(reserve).max(1),
+                sub_budget.saturating_sub(reserve).max(1),
+                px_w,
+                px_h,
                 out,
             );
             if out.len() > before {
@@ -701,7 +806,7 @@ fn squarify_children(
             is_dir: n.is_dir,
             is_frame: false,
             light_text: needs_light_text(color_rgb),
-            show_label: w >= 0.044 && h >= 0.055,
+            show_label: bw >= 40.0 && bh >= 14.0,
             color_rgb,
         });
     }
@@ -1455,5 +1560,44 @@ mod tests {
         assert_eq!(res.root_size, 400);
         assert_eq!(res.total_files, 2);
         assert_eq!(res.nodes[1].size, 100);
+    }
+
+    #[test]
+    fn treemap_packs_100_percent_with_tail_merge() {
+        let mut nodes = vec![DiskNode {
+            parent: None,
+            children: (1..=80).collect(),
+            name: "C:\\".into(),
+            path: "C:\\".into(),
+            ext: String::new(),
+            size: 0,
+            files: 0,
+            folders: 0,
+            modified_unix: 0,
+            is_dir: true,
+        }];
+        for i in 1..=80 {
+            nodes.push(DiskNode {
+                parent: Some(0),
+                children: Vec::new(),
+                name: format!("f{i}.bin"),
+                path: format!("C:\\f{i}.bin"),
+                ext: ".bin".into(),
+                size: (81 - i) as u64 * 10,
+                files: 1,
+                folders: 0,
+                modified_unix: 0,
+                is_dir: false,
+            });
+        }
+        let res = finalize_scan("C:\\".into(), nodes, 5, false);
+        let rects = compute_treemap_sized(&res, 0, 20, 900.0, 320.0);
+        let covered: f64 = rects
+            .iter()
+            .filter(|r| !r.is_frame)
+            .map(|r| (r.nw * r.nh) as f64)
+            .sum();
+        assert!((covered - 1.0).abs() < 0.01, "expected full coverage, got {covered}");
+        assert!(rects.iter().any(|r| r.name.contains("item lain")));
     }
 }

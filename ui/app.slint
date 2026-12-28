@@ -318,6 +318,7 @@ export component MainWindow inherits Window {
     callback disk-trash-selected();
     callback disk-filter-changed(string);
     callback disk-pick-ext(string);
+    callback disk-treemap-resized(float, float);
     in-out property <int> audio-active-count;
     in-out property <bool> audio-all-muted;
     callback audio-toggle();
@@ -989,6 +990,7 @@ export component MainWindow inherits Window {
                     root.disk-tab = 1;
                     root.disk-filter-changed(e);
                 }
+                treemap-resized(w, h) => { root.disk-treemap-resized(w, h); }
             }
 
             // PAGE 8: PENGATURAN (Balanced 2-column grid — fits cleanly above the fold with no empty void)

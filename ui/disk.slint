@@ -96,6 +96,7 @@ export component DiskPanel inherits VerticalLayout {
     callback trash-selected();
     callback filter-changed(string);
     callback pick-ext(string);
+    callback treemap-resized(float, float);
 
     spacing: 6px;
 
@@ -172,9 +173,9 @@ export component DiskPanel inherits VerticalLayout {
     if (root.has-scan || root.scanning) && root.tab == 0 : VerticalLayout {
         vertical-stretch: 1; spacing: 6px;
 
-        // Top Row: Hierarchical Tree (left ~72%) + Live Extension Summary (right 288px)
+        // Top Row: Hierarchical Tree (left) + Compact Live Extension Summary (right 230px)
         HorizontalLayout {
-            vertical-stretch: 44; spacing: 6px;
+            vertical-stretch: 38; spacing: 6px;
             Panel {
                 horizontal-stretch: 1; clip: true;
                 VerticalLayout {
@@ -203,7 +204,7 @@ export component DiskPanel inherits VerticalLayout {
                     ListView {
                         vertical-stretch: 1;
                         for row[ri] in root.tree-rows : Rectangle {
-                            height: 21px;
+                            height: 19px;
                             background: row.path == root.selected-path ? C.pale : (rt.has-hover ? C.hover : (Math.mod(ri, 2) == 1 ? (C.dark ? #1f242244 : #ece7de66) : transparent));
                             rt := TouchArea {
                                 mouse-cursor: pointer;
@@ -275,7 +276,7 @@ export component DiskPanel inherits VerticalLayout {
 
             // Right compact WizTree Extension Breakdown sidebar
             Panel {
-                width: 242px; clip: true;
+                width: 230px; clip: true;
                 VerticalLayout {
                     padding: 0px; spacing: 0px;
                     Rectangle {
@@ -293,7 +294,7 @@ export component DiskPanel inherits VerticalLayout {
                     ListView {
                         vertical-stretch: 1;
                         for ex[ei] in root.ext-rows : Rectangle {
-                            height: 20px;
+                            height: 18px;
                             background: exs-t.has-hover ? C.hover : (Math.mod(ei, 2) == 1 ? (C.dark ? #1f242244 : #ece7de66) : transparent);
                             exs-t := TouchArea {
                                 mouse-cursor: pointer;
@@ -317,32 +318,34 @@ export component DiskPanel inherits VerticalLayout {
             }
         }
 
-        // Bottom Pane: Dense Multi-Level Squarified Treemap (WizTree style)
-        Rectangle {
-            vertical-stretch: 56;
-            border-radius: 8px;
+        // Bottom Pane: Dense Gap-Free Multi-Level Squarified Treemap (WizTree style)
+        tm-outer := Rectangle {
+            vertical-stretch: 62;
+            border-radius: 6px;
             border-width: 1px;
             border-color: C.line;
             background: C.dark ? #0b0e0d : #e6e2da;
             clip: true;
 
             Rectangle {
-                x: 2px; y: 2px; width: parent.width - 4px; height: parent.height - 4px;
+                x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
+                changed width => { root.treemap-resized(self.width / 1px, self.height / 1px); }
+                changed height => { root.treemap-resized(self.width / 1px, self.height / 1px); }
                 for r in root.treemap-rects : Rectangle {
-                    x: r.nx * parent.width + (r.is-frame ? 0px : 0.5px);
-                    y: r.ny * parent.height + (r.is-frame ? 0px : 0.5px);
-                    width: max(1px, r.nw * parent.width - (r.is-frame ? 0px : 1px));
-                    height: max(1px, r.nh * parent.height - (r.is-frame ? 0px : 1px));
-                    border-radius: r.is-frame ? 2px : 1px;
-                    background: r.is-frame ? (C.dark ? #191e1d : #d8d3ca) : r.accent;
-                    opacity: r.is-frame ? 1.0 : (r.path == root.selected-path ? 1.0 : (tm.has-hover ? 0.98 : 0.92));
+                    x: r.nx * parent.width;
+                    y: r.ny * parent.height;
+                    width: max(1px, r.nw * parent.width);
+                    height: max(1px, r.nh * parent.height);
+                    border-radius: 0px;
+                    background: r.is-frame ? (C.dark ? #171c1b : #d8d3ca) : r.accent;
+                    opacity: r.is-frame ? 1.0 : (r.path == root.selected-path ? 1.0 : (tm.has-hover ? 0.99 : 0.94));
                     border-width: r.is-frame ? (r.path == root.selected-path ? 1.5px : 1px) :
                         ((r.path == root.selected-path || tm.has-hover) ? 1.5px : 0.5px);
                     border-color: r.path == root.selected-path ? #ffffff :
-                        (r.is-frame ? (C.dark ? #3c4643 : #a8a194) : (tm.has-hover ? #ffffffdd : #00000066));
+                        (r.is-frame ? (C.dark ? #3c4643 : #9e978a) : (tm.has-hover ? #ffffffdd : #00000080));
                     clip: true;
 
-                    // WizTree-style folder header label on container frames
+                    // WizTree-style compact folder header label on container frames
                     if r.is-frame && parent.width >= 38px : Text {
                         x: 4px; y: 1px; width: parent.width - 8px; height: 12px;
                         text: r.name + " (" + r.size-label + ")";
@@ -357,17 +360,17 @@ export component DiskPanel inherits VerticalLayout {
                         background: @linear-gradient(135deg, #ffffff3c 0%, #00000000 42%, #0000005c 100%);
                     }
 
-                    if !r.is-frame && r.show-label && parent.width >= 44px && parent.height >= 16px : VerticalLayout {
-                        x: 3px; y: 1px; width: parent.width - 6px; height: parent.height - 2px;
+                    if !r.is-frame && r.show-label && parent.width >= 40px && parent.height >= 14px : VerticalLayout {
+                        x: 2.5px; y: 1px; width: parent.width - 5px; height: parent.height - 2px;
                         spacing: 0px; alignment: start;
                         Text {
-                            text: r.name; font-size: 9px; font-weight: 700;
+                            text: r.name; font-size: 8.5px; font-weight: 700;
                             color: r.light-text ? #f6f9f8 : #0d1210;
                             overflow: elide;
                         }
-                        if parent.height >= 28px : Text {
+                        if parent.height >= 26px : Text {
                             text: r.size-label + " · " + r.pct-label;
-                            font-family: "Cascadia Mono"; font-size: 8px; font-weight: 600;
+                            font-family: "Cascadia Mono"; font-size: 7.5px; font-weight: 600;
                             color: r.light-text ? #e2e8e6 : #151c19;
                             overflow: elide;
                         }

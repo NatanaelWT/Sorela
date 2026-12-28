@@ -331,6 +331,7 @@ struct App {
     disk_custom_root: Option<String>,
     disk_scan: Option<disk::ScanResult>,
     disk_zoom_idx: usize,
+    disk_tm_size: (f32, f32),
     disk_expanded: std::collections::HashSet<usize>,
     island_ui: slint::Weak<IslandWindow>,
     island_enter_at: Option<Instant>,
@@ -2140,26 +2141,7 @@ impl App {
                 .collect();
         ui.set_disk_tree_rows(model(tree_rows));
 
-        let rects: Vec<DiskRectItem> = disk::compute_treemap(res, self.disk_zoom_idx, 700)
-            .into_iter()
-            .map(|r| DiskRectItem {
-                node_idx: r.node_idx as i32,
-                nx: r.nx,
-                ny: r.ny,
-                nw: r.nw,
-                nh: r.nh,
-                name: r.name.into(),
-                path: r.path.into(),
-                size_label: r.size_label.into(),
-                pct_label: r.pct_label.into(),
-                is_dir: r.is_dir,
-                is_frame: r.is_frame,
-                light_text: r.light_text,
-                show_label: r.show_label,
-                accent: to_color(r.color_rgb),
-            })
-            .collect();
-        ui.set_disk_treemap_rects(model(rects));
+        self.sync_disk_treemap(ui);
 
         let exts: Vec<DiskExtRow> = res
             .exts
@@ -2176,6 +2158,35 @@ impl App {
             .collect();
         ui.set_disk_ext_rows(model(exts));
         self.sync_disk_files(ui, ui.get_disk_file_filter().as_str());
+    }
+    fn sync_disk_treemap(&self, ui: &MainWindow) {
+        let Some(ref res) = self.disk_scan else {
+            ui.set_disk_treemap_rects(model(Vec::new()));
+            return;
+        };
+        let to_color = |(r, g, b): (u8, u8, u8)| slint::Color::from_rgb_u8(r, g, b);
+        let (pw, ph) = self.disk_tm_size;
+        let rects: Vec<DiskRectItem> =
+            disk::compute_treemap_sized(res, self.disk_zoom_idx, 1050, pw, ph)
+                .into_iter()
+                .map(|r| DiskRectItem {
+                    node_idx: r.node_idx as i32,
+                    nx: r.nx,
+                    ny: r.ny,
+                    nw: r.nw,
+                    nh: r.nh,
+                    name: r.name.into(),
+                    path: r.path.into(),
+                    size_label: r.size_label.into(),
+                    pct_label: r.pct_label.into(),
+                    is_dir: r.is_dir,
+                    is_frame: r.is_frame,
+                    light_text: r.light_text,
+                    show_label: r.show_label,
+                    accent: to_color(r.color_rgb),
+                })
+                .collect();
+        ui.set_disk_treemap_rects(model(rects));
     }
     fn sync_disk_files(&self, ui: &MainWindow, filter: &str) {
         let Some(ref res) = self.disk_scan else {
@@ -2459,6 +2470,7 @@ fn start() -> Result<()> {
         disk_custom_root: None,
         disk_scan: None,
         disk_zoom_idx: 0,
+        disk_tm_size: (920.0, 380.0),
         disk_expanded: std::collections::HashSet::new(),
         island_ui: island_ui.as_weak(),
         island_enter_at: None,
@@ -3136,6 +3148,16 @@ fn start() -> Result<()> {
         {
             app.disk_zoom_idx = p;
             app.sync_disk_views(ui);
+        }
+        Ok(())
+    });
+    bind!(on_disk_treemap_resized, |w, h| |app, ui| {
+        if w >= 200.0 && h >= 120.0 {
+            let (lw, lh) = app.disk_tm_size;
+            if (w - lw).abs() >= 24.0 || (h - lh).abs() >= 20.0 {
+                app.disk_tm_size = (w, h);
+                app.sync_disk_treemap(ui);
+            }
         }
         Ok(())
     });
