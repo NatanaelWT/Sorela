@@ -1946,14 +1946,10 @@ impl App {
                         disk::move_to_recycle_bin(&target)?;
                         if let Some(ref mut scan) = self.disk_scan {
                             disk::remove_path_from_scan(scan, &target);
-                            if self.disk_zoom_idx >= scan.nodes.len()
-                                || scan.nodes[self.disk_zoom_idx].path.is_empty()
-                            {
+                            if !scan.is_valid(self.disk_zoom_idx) {
                                 self.disk_zoom_idx = 0;
                             }
-                            self.disk_expanded.retain(|&idx| {
-                                scan.nodes.get(idx).is_some_and(|n| !n.path.is_empty())
-                            });
+                            self.disk_expanded.retain(|&idx| scan.is_valid(idx));
                         }
                         if ui.get_disk_selected_path().as_str().eq_ignore_ascii_case(&target) {
                             ui.set_disk_selected_path("".into());
@@ -2079,7 +2075,36 @@ impl App {
             self.disk_custom_root.clone()
         }
     }
+    fn sync_disk_ram(&self, ui: &MainWindow) {
+        let mb = disk::process_ram_mb();
+        ui.set_disk_ram_label(format!("RAM {:.0} MB", mb).into());
+    }
+    fn clear_disk_memory(&mut self, ui: &MainWindow) {
+        self.disk_scanner.cancel();
+        ui.set_disk_scanning(false);
+        self.disk_scan = None;
+        self.disk_zoom_idx = 0;
+        self.disk_expanded.clear();
+        self.icon_cache.clear();
+        self.pending_icon_keys.clear();
+        self.rack_dirty = true;
+        ui.set_disk_selected_path("".into());
+        ui.set_disk_has_scan(false);
+        ui.set_disk_tree_rows(model(Vec::new()));
+        ui.set_disk_treemap_rects(model(Vec::new()));
+        ui.set_disk_ext_rows(model(Vec::new()));
+        ui.set_disk_file_rows(model(Vec::new()));
+        let (before, after) = disk::trim_working_set();
+        self.sync_disk_ram(ui);
+        ui.set_disk_scan_status("Riwayat pindai & RAM dibersihkan.".into());
+        self.info(
+            ui,
+            &format!("RAM dibersihkan: {:.0} MB → {:.0} MB", before, after),
+            false,
+        );
+    }
     fn sync_disk_views(&self, ui: &MainWindow) {
+        self.sync_disk_ram(ui);
         let Some(ref res) = self.disk_scan else {
             ui.set_disk_has_scan(false);
             ui.set_disk_tree_rows(model(Vec::new()));
@@ -2090,14 +2115,16 @@ impl App {
         };
         ui.set_disk_has_scan(true);
         ui.set_disk_root_path(res.root_path.as_str().into());
-        let zoom_node = res.nodes.get(self.disk_zoom_idx);
-        ui.set_disk_zoom_path(
-            zoom_node
-                .map(|n| n.path.as_str())
-                .unwrap_or(&res.root_path)
-                .into(),
+        let zoom_valid = res.is_valid(self.disk_zoom_idx);
+        let zoom_idx = if zoom_valid { self.disk_zoom_idx } else { 0 };
+        ui.set_disk_zoom_path(res.node_path(zoom_idx).into());
+        ui.set_disk_can_up(
+            zoom_idx > 0
+                && res
+                    .nodes
+                    .get(zoom_idx)
+                    .is_some_and(|n| n.parent != disk::NONE_IDX),
         );
-        ui.set_disk_can_up(self.disk_zoom_idx > 0 && zoom_node.and_then(|n| n.parent).is_some());
         let secs = res.elapsed_ms as f64 / 1000.0;
         let tag = if res.cancelled { "Dibatalkan" } else { "Selesai" };
         ui.set_disk_scan_status(
@@ -2276,22 +2303,28 @@ impl App {
             ui.set_audio_level(snap.level);
         }
         self.poll_bg_apps(ui);
+        if ui.get_page() == 11 {
+            self.sync_disk_ram(ui);
+        }
         if let Some(done) = self.disk_scanner.take_result() {
             ui.set_disk_scanning(false);
             self.disk_zoom_idx = 0;
             self.disk_expanded.clear();
             // Auto-expand the largest top folder + its largest child so subfolders/files show immediately.
-            if let Some(&first) = done.nodes.first().and_then(|n| n.children.first())
-                && done.nodes.get(first).is_some_and(|n| n.is_dir)
-            {
-                self.disk_expanded.insert(first);
-                if let Some(&sub) = done.nodes[first].children.first()
-                    && done.nodes.get(sub).is_some_and(|n| n.is_dir)
-                {
-                    self.disk_expanded.insert(sub);
+            if let Some(&first_u32) = done.node_children(0).first() {
+                let first = first_u32 as usize;
+                if done.nodes.get(first).is_some_and(|n| n.is_dir()) {
+                    self.disk_expanded.insert(first);
+                    if let Some(&sub_u32) = done.node_children(first).first() {
+                        let sub = sub_u32 as usize;
+                        if done.nodes.get(sub).is_some_and(|n| n.is_dir()) {
+                            self.disk_expanded.insert(sub);
+                        }
+                    }
                 }
             }
             self.disk_scan = Some(done);
+            let _ = disk::trim_working_set();
             ui.set_disk_selected_path("".into());
             self.sync_disk_views(ui);
         } else {
@@ -3080,9 +3113,14 @@ fn start() -> Result<()> {
             let idx = app.disk_drives.len() as i32;
             ui.set_disk_drive_index(idx);
             app.sync_disk_drive_header(ui, idx);
+            // Drop previous scan first and trim OS working set so peak RAM never doubles.
+            app.disk_scan = None;
+            app.sync_disk_views(ui);
+            let _ = disk::trim_working_set();
             app.disk_scanner.start(folder);
             ui.set_disk_scanning(true);
             ui.set_disk_tab(0);
+            app.sync_disk_ram(ui);
         }
         Ok(())
     });
@@ -3091,15 +3129,25 @@ fn start() -> Result<()> {
             app.refresh_disk_drives(ui);
         }
         if let Some(target) = app.selected_disk_target(ui) {
+            app.disk_scan = None;
+            app.sync_disk_views(ui);
+            let _ = disk::trim_working_set();
             app.disk_scanner.start(target);
             ui.set_disk_scanning(true);
             ui.set_disk_scan_status("Menyiapkan pemindaian…".into());
+            app.sync_disk_ram(ui);
         }
         Ok(())
     });
     bind!(on_disk_cancel_scan, || |app, ui| {
         app.disk_scanner.cancel();
+        let _ = disk::trim_working_set();
+        app.sync_disk_ram(ui);
         ui.set_disk_scan_status("Membatalkan pemindaian…".into());
+        Ok(())
+    });
+    bind!(on_disk_clear_memory, || |app, ui| {
+        app.clear_disk_memory(ui);
         Ok(())
     });
     bind!(on_disk_export_csv, || |app, ui| {
@@ -3131,8 +3179,7 @@ fn start() -> Result<()> {
         if app
             .disk_scan
             .as_ref()
-            .and_then(|s| s.nodes.get(k))
-            .is_some_and(|n| n.is_dir && !n.path.is_empty())
+            .is_some_and(|s| s.is_valid(k) && s.nodes[k].is_dir())
         {
             app.disk_zoom_idx = k;
             app.sync_disk_views(ui);
@@ -3144,9 +3191,10 @@ fn start() -> Result<()> {
             .disk_scan
             .as_ref()
             .and_then(|s| s.nodes.get(app.disk_zoom_idx))
-            .and_then(|n| n.parent)
+            .map(|n| n.parent)
+            .filter(|&p| p != disk::NONE_IDX)
         {
-            app.disk_zoom_idx = p;
+            app.disk_zoom_idx = p as usize;
             app.sync_disk_views(ui);
         }
         Ok(())

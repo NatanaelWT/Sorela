@@ -1,7 +1,9 @@
-// WizTree-inspired fast parallel Win32 disk space analyzer for Sorela.
-// Uses FindFirstFileExW (FindExInfoBasic + LARGE_FETCH) so no UAC/Admin prompt is needed.
+// WizTree-inspired fast, low-memory parallel Win32 disk space analyzer for Sorela.
+// Uses a flat 40-byte node arena + contiguous name buffer + CSR child pool (~85% less RAM)
+// and FindFirstFileExW (FindExInfoBasic + LARGE_FETCH) so no UAC/Admin prompt is needed.
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    cmp::Reverse,
+    collections::{BinaryHeap, HashMap, HashSet},
     fs::File,
     io::{BufWriter, Write},
     path::Path,
@@ -12,6 +14,10 @@ use std::{
     thread,
     time::Instant,
 };
+
+pub const NONE_IDX: u32 = u32::MAX;
+const FLAG_DIR: u8 = 1;
+const FLAG_DELETED: u8 = 2;
 
 #[derive(Clone, Debug, Default)]
 pub struct DriveInfo {
@@ -48,18 +54,105 @@ impl DriveInfo {
     }
 }
 
-#[derive(Clone, Debug)]
+/// Compact 40-byte node with zero per-node heap allocations (1.7M nodes ≈ 68 MB instead of ~700+ MB).
+#[derive(Clone, Copy, Debug)]
 pub struct DiskNode {
-    pub parent: Option<usize>,
-    pub children: Vec<usize>,
-    pub name: String,
-    pub path: String,
-    pub ext: String,
     pub size: u64,
-    pub files: u64,
-    pub folders: u64,
-    pub modified_unix: i64,
-    pub is_dir: bool,
+    pub parent: u32,
+    pub child_start: u32,
+    pub child_len: u32,
+    pub files: u32,
+    pub folders: u32,
+    pub modified_unix: u32,
+    pub name_off: u32,
+    pub name_len: u16,
+    pub flags: u8,
+    _pad: u8,
+}
+impl DiskNode {
+    #[inline]
+    pub fn is_dir(&self) -> bool {
+        self.flags & FLAG_DIR != 0
+    }
+    #[inline]
+    pub fn is_deleted(&self) -> bool {
+        self.flags & FLAG_DELETED != 0
+    }
+}
+
+/// Flat arena builder used during scanning, tests, and UI mocks.
+pub struct ScanArena {
+    pub nodes: Vec<DiskNode>,
+    pub names: String,
+    pub first_child: Vec<u32>,
+    pub next_sib: Vec<u32>,
+}
+impl ScanArena {
+    pub fn new(root_name: &str) -> Self {
+        let mut a = Self {
+            nodes: Vec::new(),
+            names: String::new(),
+            first_child: Vec::new(),
+            next_sib: Vec::new(),
+        };
+        a.push_node(None, root_name, 0, 0, true);
+        a
+    }
+    pub fn push_node(
+        &mut self,
+        parent: Option<usize>,
+        name: &str,
+        size: u64,
+        modified_unix: i64,
+        is_dir: bool,
+    ) -> usize {
+        let idx = self.nodes.len();
+        if idx >= NONE_IDX as usize {
+            return 0;
+        }
+        let max_len = u16::MAX as usize;
+        let clamped_name = if name.len() <= max_len {
+            name
+        } else {
+            let mut end = max_len;
+            while end > 0 && !name.is_char_boundary(end) {
+                end -= 1;
+            }
+            &name[..end]
+        };
+        let (off, nlen) = if self.names.len() + clamped_name.len() < u32::MAX as usize {
+            let o = self.names.len() as u32;
+            self.names.push_str(clamped_name);
+            (o, clamped_name.len() as u16)
+        } else {
+            (0, 0)
+        };
+        let p_u32 = parent.map(|p| p as u32).unwrap_or(NONE_IDX);
+        let mod_u32 = modified_unix.clamp(0, u32::MAX as i64) as u32;
+        self.nodes.push(DiskNode {
+            size,
+            parent: p_u32,
+            child_start: 0,
+            child_len: 0,
+            files: u32::from(!is_dir),
+            folders: 0,
+            modified_unix: mod_u32,
+            name_off: off,
+            name_len: nlen,
+            flags: if is_dir { FLAG_DIR } else { 0 },
+            _pad: 0,
+        });
+        self.first_child.push(NONE_IDX);
+        self.next_sib.push(NONE_IDX);
+        if let Some(p) = parent
+            && p < idx
+        {
+            self.next_sib[idx] = self.first_child[p];
+            self.first_child[p] = idx as u32;
+            self.nodes[p].child_len = self.nodes[p].child_len.saturating_add(1);
+        }
+        idx
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -128,6 +221,8 @@ pub struct FileRow {
 pub struct ScanResult {
     pub root_path: String,
     pub nodes: Vec<DiskNode>,
+    pub names: String,
+    pub children_pool: Vec<u32>,
     pub exts: Vec<ExtStat>,
     pub top_files: Vec<usize>,
     pub elapsed_ms: u64,
@@ -135,6 +230,96 @@ pub struct ScanResult {
     pub total_files: u64,
     pub total_folders: u64,
     pub root_size: u64,
+}
+impl ScanResult {
+    #[inline]
+    pub fn is_valid(&self, idx: usize) -> bool {
+        self.nodes.get(idx).is_some_and(|n| !n.is_deleted())
+    }
+    #[inline]
+    pub fn node_name(&self, idx: usize) -> &str {
+        let Some(n) = self.nodes.get(idx) else {
+            return "";
+        };
+        let s = n.name_off as usize;
+        let e = s.saturating_add(n.name_len as usize);
+        self.names.get(s..e).unwrap_or("")
+    }
+    #[inline]
+    pub fn node_children(&self, idx: usize) -> &[u32] {
+        let Some(n) = self.nodes.get(idx) else {
+            return &[];
+        };
+        let s = n.child_start as usize;
+        let e = s.saturating_add(n.child_len as usize);
+        self.children_pool.get(s..e).unwrap_or(&[])
+    }
+    #[inline]
+    pub fn has_live_children(&self, idx: usize) -> bool {
+        self.node_children(idx)
+            .iter()
+            .any(|&c| self.is_valid(c as usize))
+    }
+    pub fn node_path(&self, idx: usize) -> String {
+        if !self.is_valid(idx) {
+            return String::new();
+        }
+        if idx == 0 {
+            return self.root_path.clone();
+        }
+        let mut parts = Vec::with_capacity(8);
+        let mut cur = idx;
+        for _ in 0..128 {
+            if cur == 0 {
+                break;
+            }
+            let n = self.nodes[cur];
+            if n.is_deleted() {
+                return String::new();
+            }
+            parts.push(self.node_name(cur));
+            if n.parent == NONE_IDX {
+                break;
+            }
+            cur = n.parent as usize;
+        }
+        let mut out = String::with_capacity(self.root_path.len() + parts.len() * 16);
+        out.push_str(&self.root_path);
+        for seg in parts.into_iter().rev() {
+            if !out.ends_with('\\') && !out.is_empty() {
+                out.push('\\');
+            }
+            out.push_str(seg);
+        }
+        out
+    }
+    pub fn find_by_path(&self, target: &str) -> Option<usize> {
+        let t = target.trim_end_matches('\\');
+        let r = self.root_path.trim_end_matches('\\');
+        if t.eq_ignore_ascii_case(r) {
+            return self.is_valid(0).then_some(0);
+        }
+        let rest = if t.len() > r.len()
+            && t.is_char_boundary(r.len())
+            && t[..r.len()].eq_ignore_ascii_case(r)
+        {
+            t[r.len()..].trim_start_matches('\\')
+        } else {
+            return None;
+        };
+        if rest.is_empty() {
+            return self.is_valid(0).then_some(0);
+        }
+        let mut cur = 0usize;
+        for seg in rest.split('\\').filter(|s| !s.is_empty()) {
+            let next = self.node_children(cur).iter().copied().find(|&c| {
+                let ci = c as usize;
+                self.is_valid(ci) && self.node_name(ci).eq_ignore_ascii_case(seg)
+            })?;
+            cur = next as usize;
+        }
+        Some(cur)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -199,11 +384,16 @@ pub fn format_unix_date(ts: i64) -> String {
         .unwrap_or_else(|| "-".into())
 }
 
-pub fn ext_of_name(name: &str) -> String {
+#[inline]
+pub fn ext_slice_of_name(name: &str) -> &str {
     match name.rfind('.') {
-        Some(idx) if idx > 0 && idx + 1 < name.len() => name[idx..].to_ascii_lowercase(),
-        _ => String::new(),
+        Some(idx) if idx > 0 && idx + 1 < name.len() => &name[idx..],
+        _ => "",
     }
+}
+
+pub fn ext_of_name(name: &str) -> String {
+    ext_slice_of_name(name).to_ascii_lowercase()
 }
 
 pub fn ext_category_and_color(ext: &str) -> (&'static str, (u8, u8, u8)) {
@@ -214,38 +404,38 @@ pub fn ext_category_and_color(ext: &str) -> (&'static str, (u8, u8, u8)) {
         ".mp3" | ".flac" | ".wav" | ".m4a" | ".ogg" | ".aac" | ".wma" | ".opus" => {
             ("Audio", (235, 165, 52))
         }
-        ".png" | ".jpg" | ".jpeg" | ".webp" | ".gif" | ".bmp" | ".svg" | ".ico"
-        | ".tif" | ".tiff" | ".heic" => ("Gambar", (196, 192, 52)),
+        ".png" | ".jpg" | ".jpeg" | ".webp" | ".gif" | ".bmp" | ".svg" | ".ico" | ".tif"
+        | ".tiff" | ".heic" => ("Gambar", (196, 192, 52)),
         ".psd" | ".raw" | ".cr2" | ".nef" | ".arw" | ".dng" | ".ai" | ".fig" => {
             ("Gambar Pro", (198, 66, 132))
         }
         ".vhdx" | ".vhd" | ".vmdk" | ".vdi" => ("Disk Virtual", (42, 196, 214)),
-        ".zip" | ".rar" | ".7z" | ".tar" | ".gz" | ".xz" | ".bz2" | ".iso" | ".wim"
-        | ".img" | ".cab" | ".ppkg" => ("Arsip & Image", (52, 168, 178)),
+        ".zip" | ".rar" | ".7z" | ".tar" | ".gz" | ".xz" | ".bz2" | ".iso" | ".wim" | ".img"
+        | ".cab" | ".ppkg" => ("Arsip & Image", (52, 168, 178)),
         ".exe" | ".msi" | ".msix" | ".appx" | ".com" | ".bat" | ".ps1" => {
             ("Aplikasi", (222, 118, 28))
         }
-        ".dll" | ".sys" | ".drv" | ".ocx" | ".efi" | ".inf" | ".cat" => {
-            ("Sistem", (50, 166, 86))
-        }
+        ".dll" | ".sys" | ".drv" | ".ocx" | ".efi" | ".inf" | ".cat" => ("Sistem", (50, 166, 86)),
         ".pdf" | ".doc" | ".docx" | ".xls" | ".xlsx" | ".ppt" | ".pptx" | ".txt" | ".md"
         | ".rtf" | ".csv" => ("Dokumen", (142, 76, 194)),
-        ".sqlite" | ".sqlite3" | ".db" | ".ldb" | ".dat" | ".bin" | ".pak" | ".json"
-        | ".xml" | ".toml" | ".yaml" | ".yml" | ".log" => ("Data & DB", (64, 124, 224)),
+        ".sqlite" | ".sqlite3" | ".db" | ".ldb" | ".dat" | ".bin" | ".pak" | ".json" | ".xml"
+        | ".toml" | ".yaml" | ".yml" | ".log" => ("Data & DB", (64, 124, 224)),
         ".rs" | ".js" | ".mjs" | ".jsx" | ".ts" | ".tsx" | ".py" | ".pyd" | ".go" | ".java"
-        | ".kt" | ".c" | ".h" | ".cpp" | ".hpp" | ".cs" | ".php" | ".html" | ".css"
-        | ".scss" | ".vue" | ".svelte" | ".rlib" | ".rmeta" | ".lib" | ".obj" | ".pdb"
-        | ".o" => ("Kode & Build", (112, 186, 56)),
+        | ".kt" | ".c" | ".h" | ".cpp" | ".hpp" | ".cs" | ".php" | ".html" | ".css" | ".scss"
+        | ".vue" | ".svelte" | ".rlib" | ".rmeta" | ".lib" | ".obj" | ".pdb" | ".o" => {
+            ("Kode & Build", (112, 186, 56))
+        }
         "" => ("Tanpa ekstensi", (114, 126, 138)),
         _ => ("Lainnya", (104, 116, 126)),
     }
 }
 
-pub fn node_color(node: &DiskNode) -> (u8, u8, u8) {
-    if node.is_dir {
-        (97, 187, 167)
+fn ext_color_from_name(name: &str) -> (u8, u8, u8) {
+    let raw = ext_slice_of_name(name);
+    if raw.bytes().any(|b| b.is_ascii_uppercase()) {
+        ext_category_and_color(&raw.to_ascii_lowercase()).1
     } else {
-        ext_category_and_color(&node.ext).1
+        ext_category_and_color(raw).1
     }
 }
 
@@ -255,16 +445,18 @@ fn dominant_leaf_color(res: &ScanResult, start_idx: usize) -> (u8, u8, u8) {
         let Some(n) = res.nodes.get(cur) else {
             break;
         };
-        if !n.is_dir {
-            return ext_category_and_color(&n.ext).1;
+        if n.is_deleted() {
+            break;
         }
-        // Prefer the biggest direct child that isn't empty; fallback to teal only on empty dirs.
-        if let Some(&next) = n
-            .children
-            .iter()
-            .find(|&&c| res.nodes.get(c).is_some_and(|x| x.size > 0 && !x.path.is_empty()))
-        {
-            cur = next;
+        if !n.is_dir() {
+            return ext_color_from_name(res.node_name(cur));
+        }
+        if let Some(&next) = res.node_children(cur).iter().find(|&&c| {
+            res.nodes
+                .get(c as usize)
+                .is_some_and(|x| x.size > 0 && !x.is_deleted())
+        }) {
+            cur = next as usize;
         } else {
             break;
         }
@@ -273,8 +465,7 @@ fn dominant_leaf_color(res: &ScanResult, start_idx: usize) -> (u8, u8, u8) {
 }
 
 fn needs_light_text((r, g, b): (u8, u8, u8)) -> bool {
-    let lum = 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32;
-    lum < 146.0
+    (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32) < 146.0
 }
 
 fn dir_of_path(path: &str) -> String {
@@ -290,39 +481,55 @@ fn dir_of_path(path: &str) -> String {
     }
 }
 
-pub fn build_derived(nodes: &mut [DiskNode]) -> (Vec<ExtStat>, Vec<usize>, u64, u64) {
+fn build_derived(res: &mut ScanResult) {
     let mut ext_map: HashMap<String, (u64, u64)> = HashMap::new();
-    let mut file_indices: Vec<usize> = Vec::new();
+    let mut top_heap: BinaryHeap<Reverse<(u64, usize)>> = BinaryHeap::with_capacity(501);
     let mut total_files = 0u64;
     let mut total_folders = 0u64;
-    for (idx, n) in nodes.iter().enumerate() {
-        if n.path.is_empty() {
+    for idx in 0..res.nodes.len() {
+        let n = res.nodes[idx];
+        if n.is_deleted() {
             continue;
         }
-        if n.is_dir {
+        if n.is_dir() {
             if idx > 0 {
                 total_folders += 1;
             }
         } else {
             total_files += 1;
-            file_indices.push(idx);
-            let e = ext_map.entry(n.ext.clone()).or_insert((0, 0));
-            e.0 = e.0.saturating_add(n.size);
-            e.1 += 1;
+            if top_heap.len() < 500 {
+                top_heap.push(Reverse((n.size, idx)));
+            } else if let Some(&Reverse((min_sz, _))) = top_heap.peek()
+                && n.size > min_sz
+            {
+                top_heap.pop();
+                top_heap.push(Reverse((n.size, idx)));
+            }
+            let s = n.name_off as usize;
+            let e = s.saturating_add(n.name_len as usize);
+            let name = res.names.get(s..e).unwrap_or("");
+            let raw_ext = ext_slice_of_name(name);
+            if !raw_ext.bytes().any(|b| b.is_ascii_uppercase()) {
+                if let Some(stat) = ext_map.get_mut(raw_ext) {
+                    stat.0 = stat.0.saturating_add(n.size);
+                    stat.1 += 1;
+                } else {
+                    ext_map.insert(raw_ext.to_string(), (n.size, 1));
+                }
+            } else {
+                let low = raw_ext.to_ascii_lowercase();
+                let stat = ext_map.entry(low).or_insert((0, 0));
+                stat.0 = stat.0.saturating_add(n.size);
+                stat.1 += 1;
+            }
         }
     }
-    // Sort children descending by size for every folder.
-    let sizes: Vec<u64> = nodes.iter().map(|n| n.size).collect();
-    for n in nodes.iter_mut() {
-        if n.children.len() > 1 {
-            n.children
-                .sort_unstable_by(|&a, &b| sizes[b].cmp(&sizes[a]).then_with(|| a.cmp(&b)));
-        }
-    }
-    file_indices.sort_unstable_by(|&a, &b| sizes[b].cmp(&sizes[a]));
-    file_indices.truncate(500);
 
-    let root_size = nodes.first().map(|n| n.size).unwrap_or(0).max(1);
+    let mut top_files: Vec<(u64, usize)> = top_heap.into_iter().map(|Reverse(x)| x).collect();
+    top_files.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let top_indices: Vec<usize> = top_files.into_iter().map(|(_, idx)| idx).collect();
+
+    let root_size = res.nodes.first().map(|n| n.size).unwrap_or(0).max(1);
     let mut exts: Vec<ExtStat> = ext_map
         .into_iter()
         .map(|(ext, (size, count))| {
@@ -346,102 +553,126 @@ pub fn build_derived(nodes: &mut [DiskNode]) -> (Vec<ExtStat>, Vec<usize>, u64, 
         .collect();
     exts.sort_unstable_by(|a, b| b.size.cmp(&a.size));
     exts.truncate(80);
-    (exts, file_indices, total_files, total_folders)
+    res.exts = exts;
+    res.top_files = top_indices;
+    res.total_files = total_files;
+    res.total_folders = total_folders;
+    res.root_size = res.nodes.first().map(|n| n.size).unwrap_or(0);
 }
 
 pub fn finalize_scan(
     root_path: String,
-    mut nodes: Vec<DiskNode>,
+    mut arena: ScanArena,
     elapsed_ms: u64,
     cancelled: bool,
 ) -> ScanResult {
-    // Bottom-up size/count accumulation (parents always have smaller index than children in BFS/arena build).
-    for i in (0..nodes.len()).rev() {
-        if let Some(p) = nodes[i].parent {
-            let (sz, fl, fd) = (nodes[i].size, nodes[i].files, nodes[i].folders);
-            let is_dir = nodes[i].is_dir;
-            nodes[p].size = nodes[p].size.saturating_add(sz);
-            nodes[p].files = nodes[p].files.saturating_add(fl);
-            nodes[p].folders = nodes[p].folders.saturating_add(fd + u64::from(is_dir));
-            if nodes[i].modified_unix > nodes[p].modified_unix {
-                nodes[p].modified_unix = nodes[i].modified_unix;
+    let n_len = arena.nodes.len();
+    // Bottom-up size/count accumulation (parents always have smaller index than children).
+    for i in (0..n_len).rev() {
+        let p = arena.nodes[i].parent;
+        if p != NONE_IDX && (p as usize) < n_len {
+            let child = arena.nodes[i];
+            let par = &mut arena.nodes[p as usize];
+            par.size = par.size.saturating_add(child.size);
+            par.files = par.files.saturating_add(child.files);
+            par.folders = par
+                .folders
+                .saturating_add(child.folders + u32::from(child.is_dir()));
+            if child.modified_unix > par.modified_unix {
+                par.modified_unix = child.modified_unix;
             }
         }
     }
-    let (exts, top_files, total_files, total_folders) = build_derived(&mut nodes);
-    let root_size = nodes.first().map(|n| n.size).unwrap_or(0);
-    ScanResult {
+    // Build compact sorted CSR children pool, then immediately drop linked-list arrays.
+    let mut children_pool: Vec<u32> = Vec::with_capacity(n_len.saturating_sub(1));
+    for p in 0..n_len {
+        let count = arena.nodes[p].child_len as usize;
+        if count == 0 {
+            arena.nodes[p].child_start = 0;
+            continue;
+        }
+        let start = children_pool.len();
+        let mut cur = arena.first_child[p];
+        while cur != NONE_IDX {
+            children_pool.push(cur);
+            cur = arena.next_sib[cur as usize];
+        }
+        let slice = &mut children_pool[start..];
+        if slice.len() > 1 {
+            let nodes_ref = &arena.nodes;
+            slice.sort_unstable_by(|&a, &b| {
+                nodes_ref[b as usize]
+                    .size
+                    .cmp(&nodes_ref[a as usize].size)
+                    .then_with(|| a.cmp(&b))
+            });
+        }
+        arena.nodes[p].child_start = start as u32;
+        arena.nodes[p].child_len = slice.len() as u32;
+    }
+    drop(arena.first_child);
+    drop(arena.next_sib);
+    arena.nodes.shrink_to_fit();
+    arena.names.shrink_to_fit();
+    children_pool.shrink_to_fit();
+
+    let mut res = ScanResult {
         root_path,
-        nodes,
-        exts,
-        top_files,
+        nodes: arena.nodes,
+        names: arena.names,
+        children_pool,
+        exts: Vec::new(),
+        top_files: Vec::new(),
         elapsed_ms,
         cancelled,
-        total_files,
-        total_folders,
-        root_size,
-    }
+        total_files: 0,
+        total_folders: 0,
+        root_size: 0,
+    };
+    build_derived(&mut res);
+    res
 }
 
 pub fn remove_path_from_scan(res: &mut ScanResult, target_path: &str) -> bool {
-    let Some(idx) = res
-        .nodes
-        .iter()
-        .position(|n| n.path.eq_ignore_ascii_case(target_path))
-    else {
+    let Some(idx) = res.find_by_path(target_path) else {
         return false;
     };
     if idx == 0 {
         return false;
     }
+    let node = res.nodes[idx];
+    let (rm_size, rm_files, rm_folders) = if node.is_dir() {
+        (node.size, node.files, node.folders + 1)
+    } else {
+        (node.size, 1, 0)
+    };
+    let mut cur_p = node.parent;
+    while cur_p != NONE_IDX {
+        let anc = &mut res.nodes[cur_p as usize];
+        anc.size = anc.size.saturating_sub(rm_size);
+        anc.files = anc.files.saturating_sub(rm_files);
+        anc.folders = anc.folders.saturating_sub(rm_folders);
+        cur_p = anc.parent;
+    }
+    // Mark entire subtree deleted in-place so parent/CSR indices remain valid without re-indexing.
     let mut stack = vec![idx];
-    let mut dead = vec![false; res.nodes.len()];
     while let Some(cur) = stack.pop() {
-        if dead[cur] {
+        if res.nodes[cur].is_deleted() {
             continue;
         }
-        dead[cur] = true;
-        for &ch in &res.nodes[cur].children {
-            stack.push(ch);
+        res.nodes[cur].flags |= FLAG_DELETED;
+        res.nodes[cur].size = 0;
+        res.nodes[cur].files = 0;
+        res.nodes[cur].folders = 0;
+        let s = res.nodes[cur].child_start as usize;
+        let e = s + res.nodes[cur].child_len as usize;
+        if let Some(ch_slice) = res.children_pool.get(s..e) {
+            for &ch in ch_slice {
+                stack.push(ch as usize);
+            }
         }
     }
-    let (rm_size, rm_files, rm_folders) = if res.nodes[idx].is_dir {
-        (
-            res.nodes[idx].size,
-            res.nodes[idx].files,
-            res.nodes[idx].folders + 1,
-        )
-    } else {
-        (res.nodes[idx].size, 1, 0)
-    };
-    if let Some(p) = res.nodes[idx].parent {
-        res.nodes[p].children.retain(|&c| c != idx);
-        let mut cur = Some(p);
-        while let Some(anc) = cur {
-            res.nodes[anc].size = res.nodes[anc].size.saturating_sub(rm_size);
-            res.nodes[anc].files = res.nodes[anc].files.saturating_sub(rm_files);
-            res.nodes[anc].folders = res.nodes[anc].folders.saturating_sub(rm_folders);
-            cur = res.nodes[anc].parent;
-        }
-    }
-    // Zero removed nodes in-place so parent/child indices remain valid without full re-index.
-    for (i, d) in dead.iter().enumerate() {
-        if *d {
-            res.nodes[i].size = 0;
-            res.nodes[i].files = 0;
-            res.nodes[i].folders = 0;
-            res.nodes[i].children.clear();
-            res.nodes[i].parent = None;
-            res.nodes[i].path.clear();
-            res.nodes[i].name.clear();
-        }
-    }
-    let (exts, top_files, total_files, total_folders) = build_derived(&mut res.nodes);
-    res.exts = exts;
-    res.top_files = top_files;
-    res.total_files = total_files;
-    res.total_folders = total_folders;
-    res.root_size = res.nodes.first().map(|n| n.size).unwrap_or(0);
+    build_derived(res);
     true
 }
 
@@ -455,6 +686,9 @@ pub fn build_tree_rows(
     let Some(root) = res.nodes.get(zoom_idx) else {
         return out;
     };
+    if root.is_deleted() {
+        return out;
+    }
     fn walk(
         res: &ScanResult,
         idx: usize,
@@ -464,51 +698,66 @@ pub fn build_tree_rows(
         out: &mut Vec<TreeRow>,
         max_rows: usize,
     ) {
-        if out.len() >= max_rows {
+        if out.len() >= max_rows || !res.is_valid(idx) {
             return;
         }
-        let n = &res.nodes[idx];
-        if n.path.is_empty() {
-            return;
-        }
+        let n = res.nodes[idx];
+        let name = res.node_name(idx);
         let pct = if parent_size > 0 {
             (n.size as f64 / parent_size as f64).clamp(0.0, 1.0) as f32
         } else {
             0.0
         };
         let is_exp = expanded.contains(&idx);
+        let color_rgb = if n.is_dir() {
+            (97, 187, 167)
+        } else {
+            ext_color_from_name(name)
+        };
         out.push(TreeRow {
             node_idx: idx,
             depth,
-            name: n.name.clone(),
-            path: n.path.clone(),
+            name: name.to_string(),
+            path: res.node_path(idx),
             size_label: format_bytes(n.size),
             pct_parent: pct,
             pct_label: format!("{:.1}%", pct * 100.0),
-            files: n.files,
-            folders: n.folders,
-            modified_label: format_unix_date(n.modified_unix),
-            is_dir: n.is_dir,
+            files: n.files as u64,
+            folders: n.folders as u64,
+            modified_label: format_unix_date(n.modified_unix as i64),
+            is_dir: n.is_dir(),
             expanded: is_exp,
-            has_children: n.is_dir && !n.children.is_empty(),
-            color_rgb: node_color(n),
+            has_children: n.is_dir() && res.has_live_children(idx),
+            color_rgb,
         });
-        if n.is_dir && is_exp {
+        if n.is_dir() && is_exp {
             let cap = if depth == 0 { 80 } else { 40 };
-            for &ch in n.children.iter().take(cap) {
-                if out.len() >= max_rows {
+            let mut shown = 0usize;
+            for &ch in res.node_children(idx) {
+                if out.len() >= max_rows || shown >= cap {
                     break;
                 }
-                walk(res, ch, depth + 1, n.size, expanded, out, max_rows);
+                let ci = ch as usize;
+                if !res.is_valid(ci) {
+                    continue;
+                }
+                walk(res, ci, depth + 1, n.size, expanded, out, max_rows);
+                shown += 1;
             }
         }
     }
     let root_size = root.size.max(1);
-    for &ch in root.children.iter().take(120) {
-        walk(res, ch, 0, root_size, expanded, &mut out, max_rows);
-        if out.len() >= max_rows {
+    let mut shown = 0usize;
+    for &ch in res.node_children(zoom_idx) {
+        if out.len() >= max_rows || shown >= 120 {
             break;
         }
+        let ci = ch as usize;
+        if !res.is_valid(ci) {
+            continue;
+        }
+        walk(res, ci, 0, root_size, expanded, &mut out, max_rows);
+        shown += 1;
     }
     out
 }
@@ -518,32 +767,41 @@ pub fn build_file_rows(res: &ScanResult, filter: &str, max_rows: usize) -> Vec<F
     let root_size = res.root_size.max(1);
     let mut out = Vec::new();
     for &idx in &res.top_files {
-        let n = &res.nodes[idx];
-        if n.path.is_empty() || n.is_dir {
+        if !res.is_valid(idx) {
             continue;
         }
+        let n = res.nodes[idx];
+        if n.is_dir() {
+            continue;
+        }
+        let name = res.node_name(idx);
+        let ext = ext_of_name(name);
+        let path = res.node_path(idx);
         if !q.is_empty() {
             let ext_match = if q == "(tanpa ekstensi)" {
-                n.ext.is_empty()
+                ext.is_empty()
             } else {
-                n.ext.to_ascii_lowercase().contains(&q)
+                ext.contains(&q)
             };
-            if !ext_match && !n.name.to_ascii_lowercase().contains(&q) && !n.path.to_ascii_lowercase().contains(&q) {
+            if !ext_match
+                && !name.to_ascii_lowercase().contains(&q)
+                && !path.to_ascii_lowercase().contains(&q)
+            {
                 continue;
             }
         }
         let pct = (n.size as f64 / root_size as f64).clamp(0.0, 1.0) as f32;
         out.push(FileRow {
             node_idx: idx,
-            name: n.name.clone(),
-            dir_path: dir_of_path(&n.path),
-            path: n.path.clone(),
-            ext: if n.ext.is_empty() { "-".into() } else { n.ext.clone() },
+            name: name.to_string(),
+            dir_path: dir_of_path(&path),
+            path,
+            ext: if ext.is_empty() { "-".into() } else { ext.clone() },
             size_label: format_bytes(n.size),
             pct,
             pct_label: format!("{:.1}%", pct * 100.0),
-            modified_label: format_unix_date(n.modified_unix),
-            color_rgb: ext_category_and_color(&n.ext).1,
+            modified_label: format_unix_date(n.modified_unix as i64),
+            color_rgb: ext_category_and_color(&ext).1,
         });
         if out.len() >= max_rows {
             break;
@@ -553,7 +811,7 @@ pub fn build_file_rows(res: &ScanResult, filter: &str, max_rows: usize) -> Vec<F
 }
 
 /// Largest-remainder proportional slot apportionment: every item gets >= 1 slot,
-/// summing strictly to `total_slots` (when `total_slots >= sizes.len()`) so no sibling is ever dropped.
+/// summing strictly to `total_slots` so no sibling is ever dropped.
 fn allocate_slots(sizes: &[f64], total_slots: usize) -> Vec<usize> {
     let n = sizes.len();
     if n == 0 {
@@ -586,12 +844,12 @@ fn allocate_slots(sizes: &[f64], total_slots: usize) -> Vec<usize> {
     alloc
 }
 
-/// Squarified treemap layout returning normalized 0..=1 rectangles (scales instantaneously on resize).
-/// Guarantees gap-free 100% coverage inside every folder with pixel-tight WizTree header frames.
+#[cfg(test)]
 pub fn compute_treemap(res: &ScanResult, zoom_idx: usize, max_items: usize) -> Vec<TreemapRect> {
     compute_treemap_sized(res, zoom_idx, max_items, 920.0, 380.0)
 }
 
+/// Gap-free squarified treemap with pixel-tight WizTree header frames and merged tail blocks.
 pub fn compute_treemap_sized(
     res: &ScanResult,
     zoom_idx: usize,
@@ -599,16 +857,15 @@ pub fn compute_treemap_sized(
     px_w: f32,
     px_h: f32,
 ) -> Vec<TreemapRect> {
-    let Some(root) = res.nodes.get(zoom_idx) else {
+    if !res.is_valid(zoom_idx) {
         return Vec::new();
-    };
-    let total_size = root.size.max(1);
+    }
+    let total_size = res.nodes[zoom_idx].size.max(1);
     let cap = max_items.clamp(1, 1200);
     let mut out = Vec::with_capacity(cap);
     squarify_children(
         res,
         zoom_idx,
-        &root.children,
         (0.0, 0.0, 1.0, 1.0),
         total_size,
         0,
@@ -624,7 +881,6 @@ pub fn compute_treemap_sized(
 fn squarify_children(
     res: &ScanResult,
     parent_idx: usize,
-    children: &[usize],
     bounds: (f32, f32, f32, f32),
     root_total: u64,
     depth: u32,
@@ -636,16 +892,17 @@ fn squarify_children(
     if slot_budget == 0 || bounds.2 <= 0.0 || bounds.3 <= 0.0 {
         return;
     }
-    let non_empty: Vec<usize> = children
+    let non_empty: Vec<usize> = res
+        .node_children(parent_idx)
         .iter()
-        .copied()
-        .filter(|&i| res.nodes[i].size > 0 && !res.nodes[i].path.is_empty())
+        .filter_map(|&c| {
+            let ci = c as usize;
+            (res.is_valid(ci) && res.nodes[ci].size > 0).then_some(ci)
+        })
         .collect();
     if non_empty.is_empty() {
         return;
     }
-    // Keep room to recurse into large children while guaranteeing every remaining tail item is summed
-    // into one solid block (zero black holes, 100% faithful area proportions).
     let max_direct = if depth == 0 {
         slot_budget.min(64)
     } else {
@@ -685,8 +942,6 @@ fn squarify_children(
 
     let mut rects: Vec<(usize, f32, f32, f32, f32)> = Vec::with_capacity(scaled.len());
     squarify_step(&scaled, bounds, &mut rects);
-
-    // Pixel-accurate compact header height (~14px regardless of monitor resolution).
     let header_h_norm = (14.5 / px_h).clamp(0.020, 0.056);
 
     for (ri, (idx, x, y, w, h)) in rects.into_iter().enumerate() {
@@ -697,13 +952,11 @@ fn squarify_children(
             (res.nodes[idx].size as f64 / root_total as f64 * 100.0).clamp(0.0, 100.0) as f32
         };
 
-        // Merged remainder block: fills leftover proportional bytes edge-to-edge with dominant child color.
         if idx == usize::MAX {
             let color_rgb = tail_slice
                 .first()
                 .map(|&c| dominant_leaf_color(res, c))
                 .unwrap_or((84, 136, 148));
-            let parent = &res.nodes[parent_idx];
             out.push(TreemapRect {
                 node_idx: parent_idx,
                 nx: x,
@@ -711,7 +964,7 @@ fn squarify_children(
                 nw: w,
                 nh: h,
                 name: format!("{} item lain", tail_slice.len()),
-                path: parent.path.clone(),
+                path: res.node_path(parent_idx),
                 size_label: format_bytes(tail_size),
                 pct_label: format!("{pct:.1}%"),
                 is_dir: true,
@@ -723,28 +976,32 @@ fn squarify_children(
             continue;
         }
 
-        let n = &res.nodes[idx];
+        let n = res.nodes[idx];
         let bw = w * px_w;
         let bh = h * px_h;
-        // Recurse deep (up to 12 levels) until tiny or single-slot so folders reveal real files.
-        let can_descend =
-            sub_budget >= 2 && depth < 12 && n.is_dir && !n.children.is_empty() && bw >= 16.0 && bh >= 12.0;
+        let can_descend = sub_budget >= 2
+            && depth < 12
+            && n.is_dir()
+            && res.has_live_children(idx)
+            && bw >= 16.0
+            && bh >= 12.0;
         if can_descend {
-            // Draw compact WizTree-style dark folder header frame when container fits >= 14px header + content.
             let show_frame = depth < 4 && bw >= 66.0 && bh >= 42.0 && sub_budget >= 3;
             let (inner, reserve) = if show_frame {
                 let hh = header_h_norm.min(h * 0.34);
                 let px = (1.5 / px_w).min(w * 0.03);
                 let py = (1.5 / px_h).min(h * 0.03);
                 (
-                    (x + px, y + hh, (w - px * 2.0).max(0.0), (h - hh - py).max(0.0)),
+                    (
+                        x + px,
+                        y + hh,
+                        (w - px * 2.0).max(0.0),
+                        (h - hh - py).max(0.0),
+                    ),
                     1usize,
                 )
             } else {
-                (
-                    (x, y, w, h),
-                    0usize,
-                )
+                ((x, y, w, h), 0usize)
             };
             let frame_pos = if show_frame {
                 let pos = out.len();
@@ -754,8 +1011,8 @@ fn squarify_children(
                     ny: y,
                     nw: w,
                     nh: h,
-                    name: format!("{}\\", n.name),
-                    path: n.path.clone(),
+                    name: format!("{}\\", res.node_name(idx)),
+                    path: res.node_path(idx),
                     size_label: format_bytes(n.size),
                     pct_label: format!("{pct:.1}%"),
                     is_dir: true,
@@ -772,7 +1029,6 @@ fn squarify_children(
             squarify_children(
                 res,
                 idx,
-                &n.children,
                 inner,
                 root_total,
                 depth + 1,
@@ -788,10 +1044,11 @@ fn squarify_children(
                 out.truncate(pos);
             }
         }
-        let color_rgb = if n.is_dir {
+        let name = res.node_name(idx);
+        let color_rgb = if n.is_dir() {
             dominant_leaf_color(res, idx)
         } else {
-            ext_category_and_color(&n.ext).1
+            ext_color_from_name(name)
         };
         out.push(TreemapRect {
             node_idx: idx,
@@ -799,11 +1056,11 @@ fn squarify_children(
             ny: y,
             nw: w,
             nh: h,
-            name: n.name.clone(),
-            path: n.path.clone(),
+            name: name.to_string(),
+            path: res.node_path(idx),
             size_label: format_bytes(n.size),
             pct_label: format!("{pct:.1}%"),
-            is_dir: n.is_dir,
+            is_dir: n.is_dir(),
             is_frame: false,
             light_text: needs_light_text(color_rgb),
             show_label: bw >= 40.0 && bh >= 14.0,
@@ -851,7 +1108,11 @@ fn squarify_step(
             }
         }
         let row_sum: f64 = row_areas.iter().sum();
-        let thickness = if side > 0.0 { (row_sum / side) as f32 } else { 0.0 };
+        let thickness = if side > 0.0 {
+            (row_sum / side) as f32
+        } else {
+            0.0
+        };
         if horizontal {
             let mut cy = bounds.1;
             for (k, &(idx, area)) in rem[..row_len].iter().enumerate() {
@@ -897,21 +1158,25 @@ pub fn export_csv(res: &ScanResult, dest: &Path) -> crate::store::Result<()> {
             s.to_string()
         }
     };
-    for n in &res.nodes {
-        if n.path.is_empty() {
+    for idx in 0..res.nodes.len() {
+        if !res.is_valid(idx) {
             continue;
         }
+        let n = res.nodes[idx];
+        let name = res.node_name(idx);
+        let path = res.node_path(idx);
+        let ext = if n.is_dir() { "" } else { ext_slice_of_name(name) };
         writeln!(
             w,
             "{},{},{},{},{},{},{},{}",
-            esc(&n.name),
-            esc(&n.path),
+            esc(name),
+            esc(&path),
             n.size,
             esc(&format_bytes(n.size)),
             n.files,
             n.folders,
-            esc(&format_unix_date(n.modified_unix)),
-            esc(&n.ext),
+            esc(&format_unix_date(n.modified_unix as i64)),
+            esc(ext),
         )?;
     }
     w.flush()?;
@@ -964,9 +1229,18 @@ impl DiskScanner {
         let res_bg = Arc::clone(&result);
         thread::spawn(move || {
             let t0 = Instant::now();
-            let scan = scan_root_parallel(&r_bg, &cancel, &files, &folders, &bytes);
+            let arena = scan_root_parallel(&r_bg, &cancel, &files, &folders, &bytes);
             let elapsed_ms = t0.elapsed().as_millis() as u64;
-            let done = finalize_scan(r_bg, scan, elapsed_ms, cancel.load(Ordering::Acquire));
+            let was_cancelled = cancel.load(Ordering::Acquire);
+            if was_cancelled {
+                drop(arena);
+                if let Ok(mut g) = prog_bg.lock() {
+                    g.scanning = false;
+                }
+                let _ = trim_working_set();
+                return;
+            }
+            let done = finalize_scan(r_bg, arena, elapsed_ms, false);
             if let Ok(mut g) = prog_bg.lock() {
                 g.scanning = false;
                 g.files = done.total_files;
@@ -977,6 +1251,7 @@ impl DiskScanner {
             if let Ok(mut g) = res_bg.lock() {
                 *g = Some(done);
             }
+            let _ = trim_working_set();
         });
     }
     pub fn cancel(&mut self) {
@@ -995,6 +1270,16 @@ impl DiskScanner {
     pub fn take_result(&mut self) -> Option<ScanResult> {
         self.result.lock().ok().and_then(|mut g| g.take())
     }
+}
+
+#[cfg(feature = "ui-test")]
+pub fn process_ram_mb() -> f32 {
+    42.0
+}
+
+#[cfg(feature = "ui-test")]
+pub fn trim_working_set() -> (f32, f32) {
+    (42.0, 18.0)
 }
 
 #[cfg(feature = "ui-test")]
@@ -1025,25 +1310,14 @@ fn scan_root_parallel(
     _files: &AtomicU64,
     _folders: &AtomicU64,
     _bytes: &AtomicU64,
-) -> Vec<DiskNode> {
-    vec![DiskNode {
-        parent: None,
-        children: Vec::new(),
-        name: root.to_string(),
-        path: root.to_string(),
-        ext: String::new(),
-        size: 0,
-        files: 0,
-        folders: 0,
-        modified_unix: 0,
-        is_dir: true,
-    }]
+) -> ScanArena {
+    ScanArena::new(root)
 }
 
 #[cfg(not(feature = "ui-test"))]
 mod win {
     use super::*;
-    use std::{ffi::c_void, mem::size_of, ptr::null_mut};
+    use std::{collections::VecDeque, ffi::c_void, mem::size_of, ptr::null_mut};
 
     const INVALID_HANDLE_VALUE: *mut c_void = -1isize as *mut c_void;
     const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
@@ -1059,6 +1333,21 @@ mod win {
     const FOF_NOCONFIRMATION: u16 = 0x0010;
     const FOF_ALLOWUNDO: u16 = 0x0040;
     const FOF_NOERRORUI: u16 = 0x0400;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct ProcessMemoryCounters {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+    }
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -1105,6 +1394,8 @@ mod win {
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn SetProcessWorkingSetSize(process: *mut c_void, min_size: usize, max_size: usize) -> i32;
         fn GetLogicalDrives() -> u32;
         fn GetDriveTypeW(root: *const u16) -> u32;
         fn GetDiskFreeSpaceExW(
@@ -1135,6 +1426,15 @@ mod win {
         fn FindClose(handle: *mut c_void) -> i32;
     }
 
+    #[link(name = "psapi")]
+    unsafe extern "system" {
+        fn GetProcessMemoryInfo(
+            process: *mut c_void,
+            counters: *mut ProcessMemoryCounters,
+            cb: u32,
+        ) -> i32;
+    }
+
     #[link(name = "shell32")]
     unsafe extern "system" {
         fn SHFileOperationW(op: *mut ShFileOpStructW) -> i32;
@@ -1146,6 +1446,29 @@ mod win {
             dir: *const u16,
             show: i32,
         ) -> isize;
+    }
+
+    pub fn process_ram_mb() -> f32 {
+        unsafe {
+            let mut pmc = ProcessMemoryCounters {
+                cb: size_of::<ProcessMemoryCounters>() as u32,
+                ..Default::default()
+            };
+            if GetProcessMemoryInfo(GetCurrentProcess(), &mut pmc, pmc.cb) != 0 {
+                pmc.working_set_size as f32 / (1024.0 * 1024.0)
+            } else {
+                0.0
+            }
+        }
+    }
+
+    pub fn trim_working_set() -> (f32, f32) {
+        let before = process_ram_mb();
+        unsafe {
+            let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+        }
+        let after = process_ram_mb();
+        (before, after)
     }
 
     fn wide_z(s: &str) -> Vec<u16> {
@@ -1188,7 +1511,10 @@ mod win {
                 )
             } != 0
             {
-                let len = label_buf.iter().position(|&c| c == 0).unwrap_or(label_buf.len());
+                let len = label_buf
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(label_buf.len());
                 label = String::from_utf16_lossy(&label_buf[..len]);
             }
             out.push(DriveInfo {
@@ -1208,7 +1534,7 @@ mod win {
         }
         let mut from: Vec<u16> = clean.encode_utf16().collect();
         from.push(0);
-        from.push(0); // double null-terminator required by SHFileOperationW
+        from.push(0);
         let mut op = ShFileOpStructW {
             hwnd: null_mut(),
             w_func: FO_DELETE,
@@ -1248,21 +1574,31 @@ mod win {
         }
     }
 
-    struct RawEntry {
-        name: String,
-        path: String,
+    struct TempEntry {
+        name_off: usize,
+        name_len: usize,
         size: u64,
         modified: i64,
         is_dir: bool,
     }
 
-    fn read_dir_win32(dir_path: &str) -> Vec<RawEntry> {
-        let pattern = if dir_path.ends_with('\\') {
-            format!("{dir_path}*")
-        } else {
-            format!("{dir_path}\\*")
-        };
-        let wide_pat = wide_z(&pattern);
+    /// Reads one directory using reusable worker buffers — zero heap allocation per file!
+    fn read_dir_win32(
+        dir_path: &str,
+        name_buf: &mut String,
+        entries: &mut Vec<TempEntry>,
+        wide_pat: &mut Vec<u16>,
+    ) {
+        name_buf.clear();
+        entries.clear();
+        wide_pat.clear();
+        wide_pat.extend(dir_path.encode_utf16());
+        if !dir_path.ends_with('\\') {
+            wide_pat.push(b'\\' as u16);
+        }
+        wide_pat.push(b'*' as u16);
+        wide_pat.push(0);
+
         let mut data = std::mem::MaybeUninit::<Win32FindDataW>::zeroed();
         let handle = unsafe {
             FindFirstFileExW(
@@ -1275,9 +1611,8 @@ mod win {
             )
         };
         if handle == INVALID_HANDLE_VALUE || handle.is_null() {
-            return Vec::new();
+            return;
         }
-        let mut out = Vec::new();
         loop {
             let d = unsafe { data.assume_init_ref() };
             let len = d
@@ -1290,29 +1625,25 @@ mod win {
                 let is_dotdot = len == 2
                     && d.file_name[0] == b'.' as u16
                     && d.file_name[1] == b'.' as u16;
-                if !is_dot && !is_dotdot {
-                    let is_reparse = d.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0;
-                    if !is_reparse {
-                        let name = String::from_utf16_lossy(&d.file_name[..len]);
-                        let full = if dir_path.ends_with('\\') {
-                            format!("{dir_path}{name}")
-                        } else {
-                            format!("{dir_path}\\{name}")
-                        };
-                        let is_dir = d.attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
-                        let size = if is_dir {
-                            0
-                        } else {
-                            ((d.file_size_high as u64) << 32) | d.file_size_low as u64
-                        };
-                        out.push(RawEntry {
-                            name,
-                            path: full,
-                            size,
-                            modified: d.last_write_time.to_unix(),
-                            is_dir,
-                        });
+                if !is_dot && !is_dotdot && d.attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+                    let off = name_buf.len();
+                    for ch in std::char::decode_utf16(d.file_name[..len].iter().copied()) {
+                        name_buf.push(ch.unwrap_or('\u{FFFD}'));
                     }
+                    let nlen = name_buf.len() - off;
+                    let is_dir = d.attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+                    let size = if is_dir {
+                        0
+                    } else {
+                        ((d.file_size_high as u64) << 32) | d.file_size_low as u64
+                    };
+                    entries.push(TempEntry {
+                        name_off: off,
+                        name_len: nlen,
+                        size,
+                        modified: d.last_write_time.to_unix(),
+                        is_dir,
+                    });
                 }
             }
             if unsafe { FindNextFileW(handle, data.as_mut_ptr()) } == 0 {
@@ -1320,7 +1651,6 @@ mod win {
             }
         }
         unsafe { FindClose(handle) };
-        out
     }
 
     pub fn scan_root_parallel(
@@ -1329,24 +1659,13 @@ mod win {
         files_ctr: &AtomicU64,
         folders_ctr: &AtomicU64,
         bytes_ctr: &AtomicU64,
-    ) -> Vec<DiskNode> {
+    ) -> ScanArena {
         let root_norm = if root.len() == 2 && root.ends_with(':') {
             format!("{root}\\")
         } else {
             root.to_string()
         };
-        let nodes = Arc::new(Mutex::new(vec![DiskNode {
-            parent: None,
-            children: Vec::new(),
-            name: root_norm.clone(),
-            path: root_norm.clone(),
-            ext: String::new(),
-            size: 0,
-            files: 0,
-            folders: 0,
-            modified_unix: 0,
-            is_dir: true,
-        }]));
+        let arena = Arc::new(Mutex::new(ScanArena::new(&root_norm)));
         let queue = Arc::new(Mutex::new(VecDeque::from([(0usize, root_norm)])));
         let active = Arc::new(AtomicU64::new(0));
         let workers = thread::available_parallelism()
@@ -1355,7 +1674,7 @@ mod win {
 
         let mut handles = Vec::with_capacity(workers);
         for _ in 0..workers {
-            let nodes = Arc::clone(&nodes);
+            let arena = Arc::clone(&arena);
             let queue = Arc::clone(&queue);
             let active = Arc::clone(&active);
             let cancel_ptr = cancel as *const AtomicBool as usize;
@@ -1367,6 +1686,10 @@ mod win {
                 let files_ctr = unsafe { &*(files_ptr as *const AtomicU64) };
                 let folders_ctr = unsafe { &*(folders_ptr as *const AtomicU64) };
                 let bytes_ctr = unsafe { &*(bytes_ptr as *const AtomicU64) };
+                let mut name_buf = String::with_capacity(4096);
+                let mut entries = Vec::with_capacity(128);
+                let mut wide_pat = Vec::with_capacity(512);
+                let mut new_dirs = Vec::new();
                 loop {
                     if cancel.load(Ordering::Relaxed) {
                         break;
@@ -1390,48 +1713,37 @@ mod win {
                         thread::yield_now();
                         continue;
                     };
-                    let entries = read_dir_win32(&path);
+                    read_dir_win32(&path, &mut name_buf, &mut entries, &mut wide_pat);
                     let mut local_files = 0u64;
                     let mut local_dirs = 0u64;
                     let mut local_bytes = 0u64;
-                    let mut new_dirs = Vec::new();
+                    new_dirs.clear();
+                    if !entries.is_empty()
+                        && let Ok(mut a) = arena.lock()
                     {
-                        if let Ok(mut arena) = nodes.lock() {
-                            for e in entries {
-                                let child_idx = arena.len();
-                                let ext = if e.is_dir {
-                                    local_dirs += 1;
-                                    String::new()
-                                } else {
-                                    local_files += 1;
-                                    local_bytes = local_bytes.saturating_add(e.size);
-                                    ext_of_name(&e.name)
-                                };
-                                arena.push(DiskNode {
-                                    parent: Some(parent_idx),
-                                    children: Vec::new(),
-                                    name: e.name,
-                                    path: e.path.clone(),
-                                    ext,
-                                    size: e.size,
-                                    files: u64::from(!e.is_dir),
-                                    folders: 0,
-                                    modified_unix: e.modified,
-                                    is_dir: e.is_dir,
-                                });
-                                arena[parent_idx].children.push(child_idx);
-                                if e.is_dir {
-                                    new_dirs.push((child_idx, e.path));
+                        for e in &entries {
+                            let name = &name_buf[e.name_off..e.name_off + e.name_len];
+                            let child_idx =
+                                a.push_node(Some(parent_idx), name, e.size, e.modified, e.is_dir);
+                            if e.is_dir {
+                                local_dirs += 1;
+                                let mut full = String::with_capacity(path.len() + 1 + name.len());
+                                full.push_str(&path);
+                                if !full.ends_with('\\') {
+                                    full.push('\\');
                                 }
+                                full.push_str(name);
+                                new_dirs.push((child_idx, full));
+                            } else {
+                                local_files += 1;
+                                local_bytes = local_bytes.saturating_add(e.size);
                             }
                         }
                     }
                     if !new_dirs.is_empty()
                         && let Ok(mut q) = queue.lock()
                     {
-                        for d in new_dirs {
-                            q.push_back(d);
-                        }
+                        q.extend(new_dirs.drain(..));
                     }
                     if local_files > 0 {
                         files_ctr.fetch_add(local_files, Ordering::Relaxed);
@@ -1449,84 +1761,35 @@ mod win {
         for h in handles {
             let _ = h.join();
         }
-        Arc::try_unwrap(nodes)
+        Arc::try_unwrap(arena)
             .ok()
             .and_then(|m| m.into_inner().ok())
-            .unwrap_or_default()
+            .unwrap_or_else(|| ScanArena::new(root))
     }
 }
 
 #[cfg(not(feature = "ui-test"))]
-pub use win::{list_drives, move_to_recycle_bin, open_local_path, reveal_in_explorer, scan_root_parallel};
+pub use win::{
+    list_drives, move_to_recycle_bin, open_local_path, process_ram_mb, reveal_in_explorer,
+    scan_root_parallel, trim_working_set,
+};
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn sample_scan() -> ScanResult {
-        let nodes = vec![
-            DiskNode {
-                parent: None,
-                children: vec![1, 2],
-                name: "C:\\".into(),
-                path: "C:\\".into(),
-                ext: String::new(),
-                size: 0,
-                files: 0,
-                folders: 0,
-                modified_unix: 0,
-                is_dir: true,
-            },
-            DiskNode {
-                parent: Some(0),
-                children: vec![3, 4],
-                name: "Videos".into(),
-                path: "C:\\Videos".into(),
-                ext: String::new(),
-                size: 0,
-                files: 0,
-                folders: 0,
-                modified_unix: 0,
-                is_dir: true,
-            },
-            DiskNode {
-                parent: Some(0),
-                children: Vec::new(),
-                name: "backup.zip".into(),
-                path: "C:\\backup.zip".into(),
-                ext: ".zip".into(),
-                size: 300,
-                files: 1,
-                folders: 0,
-                modified_unix: 1000,
-                is_dir: false,
-            },
-            DiskNode {
-                parent: Some(1),
-                children: Vec::new(),
-                name: "movie.mp4".into(),
-                path: "C:\\Videos\\movie.mp4".into(),
-                ext: ".mp4".into(),
-                size: 600,
-                files: 1,
-                folders: 0,
-                modified_unix: 2000,
-                is_dir: false,
-            },
-            DiskNode {
-                parent: Some(1),
-                children: Vec::new(),
-                name: "clip.mp4".into(),
-                path: "C:\\Videos\\clip.mp4".into(),
-                ext: ".mp4".into(),
-                size: 100,
-                files: 1,
-                folders: 0,
-                modified_unix: 1500,
-                is_dir: false,
-            },
-        ];
-        finalize_scan("C:\\".into(), nodes, 12, false)
+        let mut arena = ScanArena::new("C:\\");
+        let videos = arena.push_node(Some(0), "Videos", 0, 0, true);
+        let _zip = arena.push_node(Some(0), "backup.zip", 300, 1000, false);
+        let _movie = arena.push_node(Some(videos), "movie.mp4", 600, 2000, false);
+        let _clip = arena.push_node(Some(videos), "clip.mp4", 100, 1500, false);
+        finalize_scan("C:\\".into(), arena, 12, false)
+    }
+
+    #[test]
+    fn disk_node_stays_compact_40_bytes() {
+        assert_eq!(std::mem::size_of::<DiskNode>(), 40);
     }
 
     #[test]
@@ -1551,6 +1814,8 @@ mod tests {
         assert_eq!(res.exts[0].ext, ".mp4");
         assert_eq!(res.exts[0].size, 700);
         assert_eq!(res.top_files[0], 3);
+        assert_eq!(res.node_path(3), "C:\\Videos\\movie.mp4");
+        assert_eq!(res.find_by_path("c:\\videos\\movie.mp4"), Some(3));
         let rects = compute_treemap(&res, 0, 50);
         assert!(!rects.is_empty());
         for r in &rects {
@@ -1564,40 +1829,21 @@ mod tests {
 
     #[test]
     fn treemap_packs_100_percent_with_tail_merge() {
-        let mut nodes = vec![DiskNode {
-            parent: None,
-            children: (1..=80).collect(),
-            name: "C:\\".into(),
-            path: "C:\\".into(),
-            ext: String::new(),
-            size: 0,
-            files: 0,
-            folders: 0,
-            modified_unix: 0,
-            is_dir: true,
-        }];
+        let mut arena = ScanArena::new("C:\\");
         for i in 1..=80 {
-            nodes.push(DiskNode {
-                parent: Some(0),
-                children: Vec::new(),
-                name: format!("f{i}.bin"),
-                path: format!("C:\\f{i}.bin"),
-                ext: ".bin".into(),
-                size: (81 - i) as u64 * 10,
-                files: 1,
-                folders: 0,
-                modified_unix: 0,
-                is_dir: false,
-            });
+            arena.push_node(Some(0), &format!("f{i}.bin"), (81 - i) as u64 * 10, 0, false);
         }
-        let res = finalize_scan("C:\\".into(), nodes, 5, false);
+        let res = finalize_scan("C:\\".into(), arena, 5, false);
         let rects = compute_treemap_sized(&res, 0, 20, 900.0, 320.0);
         let covered: f64 = rects
             .iter()
             .filter(|r| !r.is_frame)
             .map(|r| (r.nw * r.nh) as f64)
             .sum();
-        assert!((covered - 1.0).abs() < 0.01, "expected full coverage, got {covered}");
+        assert!(
+            (covered - 1.0).abs() < 0.01,
+            "expected full coverage, got {covered}"
+        );
         assert!(rects.iter().any(|r| r.name.contains("item lain")));
     }
 }

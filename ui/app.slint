@@ -291,6 +291,7 @@ export component MainWindow inherits Window {
     in-out property <bool> disk-scanning: false;
     in-out property <bool> disk-has-scan: false;
     in-out property <string> disk-scan-status: "Pilih drive atau folder lalu klik Pindai.";
+    in-out property <string> disk-ram-label: "";
     in-out property <string> disk-root-path: "";
     in-out property <string> disk-zoom-path: "";
     in-out property <bool> disk-can-up: false;
@@ -309,6 +310,7 @@ export component MainWindow inherits Window {
     callback disk-start-scan();
     callback disk-cancel-scan();
     callback disk-export-csv();
+    callback disk-clear-memory();
     callback disk-toggle-dir(int);
     callback disk-zoom-dir(int);
     callback disk-go-up();
@@ -953,6 +955,7 @@ export component MainWindow inherits Window {
                 scanning: root.disk-scanning;
                 has-scan: root.disk-has-scan;
                 scan-status: root.disk-scan-status;
+                ram-label: root.disk-ram-label;
                 root-path: root.disk-root-path;
                 zoom-path: root.disk-zoom-path;
                 can-up: root.disk-can-up;
@@ -971,6 +974,7 @@ export component MainWindow inherits Window {
                 start-scan => { root.disk-start-scan(); }
                 cancel-scan => { root.disk-cancel-scan(); }
                 export-csv => { root.disk-export-csv(); }
+                clear-memory => { root.disk-clear-memory(); }
                 toggle-dir(i) => { root.disk-toggle-dir(i); }
                 zoom-dir(i) => { root.disk-zoom-dir(i); }
                 go-up => { root.disk-go-up(); }

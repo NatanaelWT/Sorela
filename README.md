@@ -1,4 +1,4 @@
-# Sorela 0.16.5
+# Sorela 0.17.0
 
 *Sela tenang untuk fokus, jendela, dan suara.*
 

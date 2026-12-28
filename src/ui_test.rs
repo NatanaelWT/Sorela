@@ -351,36 +351,32 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                 {
                     let mut a = state.borrow_mut();
                     a.refresh_disk_drives(&ui);
-                    let mk = |parent: Option<usize>, ch: Vec<usize>, name: &str, path: &str, ext: &str, size: u64, is_dir: bool| disk::DiskNode {
-                        parent, children: ch, name: name.into(), path: path.into(), ext: ext.into(),
-                        size, files: u64::from(!is_dir), folders: 0, modified_unix: 1798400000, is_dir,
-                    };
-                    let nodes = vec![
-                        mk(None, vec![1, 2, 3, 4], "C:\\", "C:\\", "", 0, true),
-                        mk(Some(0), vec![5], "Users", "C:\\Users", "", 0, true),
-                        mk(Some(0), vec![12, 13, 14], "Program Files", "C:\\Program Files", "", 0, true),
-                        mk(Some(0), vec![15, 16], "Windows", "C:\\Windows", "", 0, true),
-                        mk(Some(0), vec![], "pagefile.sys", "C:\\pagefile.sys", ".sys", 16 * 1024 * 1024 * 1024, false),
-                        mk(Some(1), vec![6, 7, 8, 9, 17], "kuron", "C:\\Users\\kuron", "", 0, true),
-                        mk(Some(5), vec![10, 11], "Videos", "C:\\Users\\kuron\\Videos", "", 0, true),
-                        mk(Some(5), vec![], "Arsip_Kerja_2026.zip", "C:\\Users\\kuron\\Arsip_Kerja_2026.zip", ".zip", 24 * 1024 * 1024 * 1024, false),
-                        mk(Some(5), vec![], "Dokumentasi.pdf", "C:\\Users\\kuron\\Dokumentasi.pdf", ".pdf", 18 * 1024 * 1024 * 1024, false),
-                        mk(Some(5), vec![], "cache_bundle.db", "C:\\Users\\kuron\\cache_bundle.db", ".db", 12 * 1024 * 1024 * 1024, false),
-                        mk(Some(6), vec![], "Proyek_Film_4K.mp4", "C:\\Users\\kuron\\Videos\\Proyek_Film_4K.mp4", ".mp4", 36 * 1024 * 1024 * 1024, false),
-                        mk(Some(6), vec![], "B_Roll_RAW.mkv", "C:\\Users\\kuron\\Videos\\B_Roll_RAW.mkv", ".mkv", 18 * 1024 * 1024 * 1024, false),
-                        mk(Some(2), vec![], "Editor_Suite.exe", "C:\\Program Files\\Editor_Suite.exe", ".exe", 34 * 1024 * 1024 * 1024, false),
-                        mk(Some(2), vec![], "Aset_Foto.psd", "C:\\Program Files\\Aset_Foto.psd", ".psd", 20 * 1024 * 1024 * 1024, false),
-                        mk(Some(2), vec![], "Foto_Liburan.jpg", "C:\\Program Files\\Foto_Liburan.jpg", ".jpg", 12 * 1024 * 1024 * 1024, false),
-                        mk(Some(3), vec![], "kernel_bundle.dll", "C:\\Windows\\kernel_bundle.dll", ".dll", 24 * 1024 * 1024 * 1024, false),
-                        mk(Some(3), vec![], "WinSxS_pkg.cab", "C:\\Windows\\WinSxS_pkg.cab", ".cab", 14 * 1024 * 1024 * 1024, false),
-                        mk(Some(5), vec![18], "wsl", "C:\\Users\\kuron\\wsl", "", 0, true),
-                        mk(Some(17), vec![], "ext4.vhdx", "C:\\Users\\kuron\\wsl\\ext4.vhdx", ".vhdx", 44 * 1024 * 1024 * 1024, false),
-                    ];
-                    let res = disk::finalize_scan("C:\\".into(), nodes, 1420, false);
+                    let mut arena = disk::ScanArena::new("C:\\");
+                    let gb = 1024u64 * 1024 * 1024;
+                    let ts = 1_798_400_000i64;
+                    let users = arena.push_node(Some(0), "Users", 0, ts, true);
+                    let pf = arena.push_node(Some(0), "Program Files", 0, ts, true);
+                    let win = arena.push_node(Some(0), "Windows", 0, ts, true);
+                    let _ = arena.push_node(Some(0), "pagefile.sys", 16 * gb, ts, false);
+                    let kuron = arena.push_node(Some(users), "kuron", 0, ts, true);
+                    let videos = arena.push_node(Some(kuron), "Videos", 0, ts, true);
+                    let _ = arena.push_node(Some(kuron), "Arsip_Kerja_2026.zip", 24 * gb, ts, false);
+                    let _ = arena.push_node(Some(kuron), "Dokumentasi.pdf", 18 * gb, ts, false);
+                    let _ = arena.push_node(Some(kuron), "cache_bundle.db", 12 * gb, ts, false);
+                    let wsl = arena.push_node(Some(kuron), "wsl", 0, ts, true);
+                    let _ = arena.push_node(Some(wsl), "ext4.vhdx", 44 * gb, ts, false);
+                    let _ = arena.push_node(Some(videos), "Proyek_Film_4K.mp4", 36 * gb, ts, false);
+                    let _ = arena.push_node(Some(videos), "B_Roll_RAW.mkv", 18 * gb, ts, false);
+                    let _ = arena.push_node(Some(pf), "Editor_Suite.exe", 34 * gb, ts, false);
+                    let _ = arena.push_node(Some(pf), "Aset_Foto.psd", 20 * gb, ts, false);
+                    let _ = arena.push_node(Some(pf), "Foto_Liburan.jpg", 12 * gb, ts, false);
+                    let _ = arena.push_node(Some(win), "kernel_bundle.dll", 24 * gb, ts, false);
+                    let _ = arena.push_node(Some(win), "WinSxS_pkg.cab", 14 * gb, ts, false);
+                    let res = disk::finalize_scan("C:\\".into(), arena, 1420, false);
                     a.disk_zoom_idx = 0;
                     a.disk_expanded.clear();
-                    a.disk_expanded.insert(1);
-                    a.disk_expanded.insert(5);
+                    a.disk_expanded.insert(users);
+                    a.disk_expanded.insert(kuron);
                     a.disk_scan = Some(res);
                     a.sync_disk_views(&ui);
                     ui.set_disk_selected_path("C:\\Users\\kuron\\Videos\\Proyek_Film_4K.mp4".into());
