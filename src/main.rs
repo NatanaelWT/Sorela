@@ -728,6 +728,17 @@ impl App {
                 .collect();
             isl.set_top_tasks(model(tasks));
         }
+        if let Ok(ws_list) = self.db.workspaces() {
+            let top_ws: Vec<IslandWorkspace> = ws_list
+                .into_iter()
+                .take(3)
+                .map(|w| IslandWorkspace {
+                    id: w.id,
+                    name: w.name.into(),
+                })
+                .collect();
+            isl.set_workspaces(model(top_ws));
+        }
     }
     fn start_update_check(&mut self, ui: &MainWindow, manual: bool) {
         if self.update_rx.is_some() {
@@ -3815,6 +3826,19 @@ fn start() -> Result<()> {
                 app.db.toggle(id, &app.day)?;
                 app.refresh(ui)?;
                 app.sync_island(ui, false);
+                Ok(())
+            })
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        island_ui.on_launch_workspace(move |id, name| {
+            with_app(&state, &weak, |app, ui| {
+                let nm = name.to_string();
+                app.set_island_alert(3, &format!("Membuka {nm}"), None, 3);
+                app.launch_workspace_id(ui, id, &nm)?;
+                app.sync_island(ui, true);
                 Ok(())
             })
         });

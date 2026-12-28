@@ -334,6 +334,11 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
             }
             30 => {
                 snapshot_win(island_ui.window(), "island-now-both");
+                island_ui.set_workspaces(model(vec![
+                    IslandWorkspace { id: 1, name: "Kerja".into() },
+                    IslandWorkspace { id: 2, name: "Belajar".into() },
+                    IslandWorkspace { id: 3, name: "Santai".into() },
+                ]));
                 state.borrow_mut().prefs.island_bar_mode = 1;
                 island_ui.set_mode(0);
                 island_ui.set_alert_active(false);
