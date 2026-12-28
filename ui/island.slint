@@ -140,6 +140,27 @@ component SoftBtn inherits Rectangle {
     t := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
+component HairlineSeg inherits Rectangle {
+    in property <float> ratio;
+    in property <int> pct: -1;
+    in property <bool> net;
+    in property <bool> active-net;
+    horizontal-stretch: net ? 1.25 : 1.0;
+    height: 3px;
+    border-radius: 1.5px;
+    background: #161b1c;
+    clip: true;
+
+    Rectangle {
+        x: 0px; y: 0px; height: parent.height; border-radius: 1.5px;
+        width: parent.width * max(net ? (active-net ? 0.14 : 0.06) : 0.06, min(1.0, root.ratio));
+        background: net ? (active-net ? #61c9b2 : #2e564e) :
+            (pct >= 88 ? #ee886f : (pct >= 70 ? #f0b36a : #4eb9a2));
+        animate width { duration: 480ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        animate background { duration: 320ms; easing: ease-in-out; }
+    }
+}
+
 component MiniMetric inherits Rectangle {
     in property <string> label;
     in property <string> value;
@@ -228,8 +249,8 @@ export component IslandWindow inherits Window {
     no-frame: true;
     always-on-top: true;
     background: #070809;
-    width: root.mode == 2 ? 428px : root.mode == 1 ? 428px : (root.alert-active ? 276px : (root.focus-running ? 238px : (root.show-media && root.media-playing ? 274px : 428px)));
-    height: root.mode == 2 ? 242px : root.mode == 1 ? 54px : 28px;
+    width: root.mode == 2 ? 428px : root.mode == 1 ? 428px : (root.alert-active ? 276px : 300px);
+    height: root.mode == 2 ? 242px : root.mode == 1 ? (root.alert-active ? 54px : 28px) : (root.alert-active ? 28px : 6px);
 
     in-out property <int> mode: 0;      // 0=Mini, 1=Peek, 2=Expanded
     in-out property <bool> pulse-on;    // gentle 1Hz breathing beacon toggle
@@ -250,6 +271,7 @@ export component IslandWindow inherits Window {
     in-out property <string> net-label: "LAN";
     in-out property <string> net-speed: "0.0 Mbps";
     in-out property <int> net-kbps;
+    in-out property <float> net-ratio;
     in-out property <bool> alert-active;
     in-out property <string> alert-text;
     in-out property <int> alert-kind;   // 0=none, 1=reminder, 2=update, 3=flash
@@ -290,7 +312,7 @@ export component IslandWindow inherits Window {
         clip: true;
 
         // Soft contextual top sheen that smoothly shifts with active state
-        Rectangle {
+        if root.mode > 0 || root.alert-active : Rectangle {
             x: 0px; y: 0px; width: parent.width;
             height: root.mode == 2 ? 56px : parent.height;
             background: @linear-gradient(
@@ -312,29 +334,26 @@ export component IslandWindow inherits Window {
             }
         }
 
-        // MODE 0: SYMMETRIC TOP-EDGE NOTCH (Live CPU / RAM / Disk / WiFi-LAN / GPU)
+        // MODE 0: 6px HAIRLINE NOTCH (5-segment colored performance bar; auto-drops only on alert)
         if root.mode == 0 : Rectangle {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
             opacity: root.mode == 0 ? 1.0 : 0.0;
-            animate opacity { duration: 180ms; easing: ease-out; }
+            animate opacity { duration: 160ms; easing: ease-out; }
 
-            // Default live PC performance bar: balanced full-width 5-cell strip
-            if !root.alert-active && !root.focus-running && !(root.show-media && root.media-playing) : HorizontalLayout {
+            if !root.alert-active : HorizontalLayout {
                 x: 8px; y: 0px; width: parent.width - 16px; height: parent.height;
-                spacing: 0px; cross-axis-alignment: center;
-                PulseDot { dot-color: root.beacon-color; pulse-on: root.pulse-on; core: 5px; }
-                MiniMetric { label: "CPU"; value: root.cpu-pct + "%"; ratio: root.cpu-pct / 100.0; pct: root.cpu-pct; }
-                Rectangle { width: 1px; height: 12px; background: #1c2122; }
-                MiniMetric { label: "RAM"; value: root.ram-pct + "%"; ratio: root.ram-pct / 100.0; pct: root.ram-pct; }
-                Rectangle { width: 1px; height: 12px; background: #1c2122; }
-                MiniMetric { label: "DSK"; value: root.disk-pct + "%"; ratio: root.disk-pct / 100.0; pct: root.disk-pct; }
-                Rectangle { width: 1px; height: 12px; background: #1c2122; }
-                MiniMetric {
-                    label: root.net-label; value: root.net-speed;
-                    ratio: min(1.0, root.net-kbps / 5120.0); pct: -1; net: true; active-net: root.net-kbps > 0;
+                spacing: 5px; cross-axis-alignment: center;
+                if root.focus-running || (root.show-media && root.media-playing) : Rectangle {
+                    width: 6px; height: 3px; border-radius: 1.5px;
+                    background: root.beacon-color;
+                    opacity: root.pulse-on ? 1.0 : 0.4;
+                    animate opacity { duration: 900ms; easing: ease-in-out; }
                 }
-                Rectangle { width: 1px; height: 12px; background: #1c2122; }
-                MiniMetric { label: "GPU"; value: root.gpu-pct + "%"; ratio: root.gpu-pct / 100.0; pct: root.gpu-pct; }
+                HairlineSeg { ratio: root.cpu-pct / 100.0; pct: root.cpu-pct; }
+                HairlineSeg { ratio: root.ram-pct / 100.0; pct: root.ram-pct; }
+                HairlineSeg { ratio: root.disk-pct / 100.0; pct: root.disk-pct; }
+                HairlineSeg { ratio: root.net-ratio; net: true; active-net: root.net-kbps > 0; }
+                HairlineSeg { ratio: root.gpu-pct / 100.0; pct: root.gpu-pct; }
             }
 
             // Alert / Pin flash
@@ -348,51 +367,31 @@ export component IslandWindow inherits Window {
                     max-width: 230px; vertical-alignment: center; overflow: elide;
                 }
             }
-
-            // Focus running compact bar
-            if !root.alert-active && root.focus-running : HorizontalLayout {
-                x: 10px; y: 0px; width: parent.width - 20px; height: parent.height;
-                spacing: 8px; cross-axis-alignment: center; alignment: center;
-                PulseDot { dot-color: root.beacon-color; pulse-on: root.pulse-on; core: 5px; }
-                Text {
-                    text: root.timer;
-                    font-family: "Cascadia Mono"; font-size: 11px; font-weight: 650;
-                    color: #ffffff; vertical-alignment: center;
-                }
-                if root.ambient-mode > 0 : EqBars {
-                    b0: root.eq-0; b1: root.eq-1; b2: root.eq-2; b3: root.eq-3;
-                    bar-color: #f0b36a; max-h: 11px; bar-w: 2px;
-                }
-                Rectangle { width: 1px; height: 12px; background: #1e2324; }
-                Text {
-                    text: "CPU " + root.cpu-pct + "%"; font-family: "Cascadia Mono"; font-size: 9.5px;
-                    color: root.cpu-pct >= 85 ? #ee886f : (root.cpu-pct >= 65 ? #f0b36a : #c8cfcd);
-                }
-                Text {
-                    text: "RAM " + root.ram-pct + "%"; font-family: "Cascadia Mono"; font-size: 9.5px;
-                    color: root.ram-pct >= 85 ? #ee886f : (root.ram-pct >= 65 ? #f0b36a : #c8cfcd);
-                }
-            }
-
-            // Media playing compact bar
-            if !root.alert-active && !root.focus-running && root.show-media && root.media-playing : HorizontalLayout {
-                x: 10px; y: 0px; width: parent.width - 20px; height: parent.height;
-                spacing: 7px; cross-axis-alignment: center; alignment: center;
-                PulseDot { dot-color: root.beacon-color; pulse-on: root.pulse-on; core: 5px; }
-                EqBars {
-                    b0: root.eq-0; b1: root.eq-1; b2: root.eq-2; b3: root.eq-3;
-                    bar-color: #61c9b2; max-h: 11px; bar-w: 2px;
-                }
-                Text {
-                    text: root.media-title;
-                    font-size: 11px; font-weight: 500; color: #f0f2f1;
-                    max-width: 204px; vertical-alignment: center; overflow: elide;
-                }
-            }
         }
 
-        // MODE 1: PEEK (Hover / Reminder / Update / Pin Flash)
-        if root.mode == 1 : HorizontalLayout {
+        // MODE 1A: HOVER READOUT STRIP (428x28 — live CPU / RAM / Disk / WiFi-LAN / GPU)
+        if root.mode == 1 && !root.alert-active : HorizontalLayout {
+            x: 8px; y: 0px; width: parent.width - 16px; height: parent.height;
+            spacing: 0px; cross-axis-alignment: center;
+            opacity: root.mode == 1 ? 1.0 : 0.0;
+            animate opacity { duration: 180ms; easing: ease-out; }
+            PulseDot { dot-color: root.beacon-color; pulse-on: root.pulse-on; core: 5px; }
+            MiniMetric { label: "CPU"; value: root.cpu-pct + "%"; ratio: root.cpu-pct / 100.0; pct: root.cpu-pct; }
+            Rectangle { width: 1px; height: 12px; background: #1c2122; }
+            MiniMetric { label: "RAM"; value: root.ram-pct + "%"; ratio: root.ram-pct / 100.0; pct: root.ram-pct; }
+            Rectangle { width: 1px; height: 12px; background: #1c2122; }
+            MiniMetric { label: "DSK"; value: root.disk-pct + "%"; ratio: root.disk-pct / 100.0; pct: root.disk-pct; }
+            Rectangle { width: 1px; height: 12px; background: #1c2122; }
+            MiniMetric {
+                label: root.net-label; value: root.net-speed;
+                ratio: root.net-ratio; pct: -1; net: true; active-net: root.net-kbps > 0;
+            }
+            Rectangle { width: 1px; height: 12px; background: #1c2122; }
+            MiniMetric { label: "GPU"; value: root.gpu-pct + "%"; ratio: root.gpu-pct / 100.0; pct: root.gpu-pct; }
+        }
+
+        // MODE 1B: PEEK (Reminder / Update / Pin Flash)
+        if root.mode == 1 && root.alert-active : HorizontalLayout {
             x: 12px; y: 0px; width: parent.width - 24px; height: parent.height;
             spacing: 10px; cross-axis-alignment: center;
             opacity: root.mode == 1 ? 1.0 : 0.0;
@@ -518,7 +517,7 @@ export component IslandWindow inherits Window {
                 PerfCell { label: "DSK"; value: root.disk-pct + "%"; ratio: root.disk-pct / 100.0; pct: root.disk-pct; }
                 PerfCell {
                     label: root.net-label; value: root.net-speed;
-                    ratio: min(1.0, root.net-kbps / 5120.0); pct: -1; net: true; active-net: root.net-kbps > 0;
+                    ratio: root.net-ratio; pct: -1; net: true; active-net: root.net-kbps > 0;
                 }
                 PerfCell { label: "GPU"; value: root.gpu-pct + "%"; ratio: root.gpu-pct / 100.0; pct: root.gpu-pct; }
             }

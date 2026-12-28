@@ -308,36 +308,42 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                 state.borrow_mut().sync_island(&ui, true);
             }
             26 => {
-                snapshot_win(island_ui.window(), "island-mini");
+                snapshot_win(island_ui.window(), "island-hairline");
+                island_ui.set_mode(1);
+                island_ui.set_alert_active(false);
+                state.borrow_mut().sync_island(&ui, true);
+            }
+            27 => {
+                snapshot_win(island_ui.window(), "island-hover");
                 state.borrow_mut().prefs.island_show_media = true;
                 island_ui.set_mode(1);
                 island_ui.set_alert_active(true);
                 island_ui.set_alert_kind(1);
                 island_ui.set_alert_text("Kirim ringkasan rapat".into());
             }
-            27 => {
+            28 => {
                 snapshot_win(island_ui.window(), "island-peek");
                 island_ui.set_alert_active(false);
                 island_ui.set_mode(2);
                 state.borrow_mut().sync_island(&ui, true);
             }
-            28 => {
+            29 => {
                 snapshot_win(island_ui.window(), "island-now-media");
                 state.borrow_mut().focus.toggle(Instant::now());
                 state.borrow_mut().sync_island(&ui, true);
             }
-            29 => {
+            30 => {
                 snapshot_win(island_ui.window(), "island-now-both");
                 state.borrow_mut().prefs.island_show_media = false;
                 state.borrow_mut().sync_island(&ui, true);
             }
-            30 => {
+            31 => {
                 snapshot_win(island_ui.window(), "island-now-focus");
                 state.borrow_mut().prefs.island_show_media = true;
                 state.borrow_mut().focus.toggle(Instant::now());
                 ui.set_popup(4);
             }
-            31 => {
+            32 => {
                 snapshot(&ui, "autostart-dark");
                 ui.invoke_autostart_answer(false);
                 ui.invoke_set_theme_mode(0);

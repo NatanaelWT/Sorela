@@ -1,4 +1,4 @@
-# Sorela 0.12.4
+# Sorela 0.13.0
 
 *Sela tenang untuk fokus, jendela, dan suara.*
 
@@ -11,7 +11,7 @@ Pasang ke `%LOCALAPPDATA%\Programs\Sorela\Sorela.exe` dan buat shortcut Start Me
 - Di **Ringkasan**, tulis agenda cepat lalu tekan Enter, lihat catatan yang disematkan, pengingat aktif, dan **Fokus** (termasuk **Atur** untuk memilih 15/25/45/60 menit atau durasi bebas 5–120 menit, istirahat 5/15 menit, target sesi harian, *Awake*, auto-istirahat, suara latar *Hujan*/*Brown*/*Angin*, serta grafik riwayat 7 hari).
 - Di **Agenda**, tugas, catatan, dan pengingat digabung dalam satu daftar dengan filter **Semua**, **Perlu**, **Jadwal**, **Disematkan**, dan **Selesai**. Satu editor mendukung mode **Bisa dicentang**, **Pengingat** (Sekali/Harian/Hari kerja/Mingguan), **Sematkan**, pratinjau Markdown (`# Judul`, daftar, checklist `- [ ]` / `- [x]`), tenggat, label, **Salin**, dan **Ekspor `.md`**.
 - Di **Ruang Kerja** (gabungan **Peluncur** dan **Jendela**), susun aplikasi ke bidang tata letak per monitor (**Penuh**, **Dua kolom**, **Dua baris**, **Tiga kolom**, **Utama kiri**, **Empat bidang**, **Utama tengah**) dengan **drag-and-drop** dari rak aplikasi ke bidang, **tukar posisi antar bidang**, **geser garis pemisah (*splitter*)** pada pola berbobot, dropdown **Profil Google Chrome**, **Tangkap jendela terbuka**, serta tombol **Luncurkan** untuk membuka seluruh aplikasi lintas monitor sekaligus ke koordinat masing-masing. Tab **Pintasan** menyimpan daftar pintasan lama dan tab **Sematan & Zona** mengelola Always on Top (`Win + T`), preset tata letak, dan pintasan `Ctrl + Alt + 1–4`.
-- Di **Pengaturan**, tersedia sakelar **Mulai bersama Windows**, **Tema** (*Terang*, *Gelap*, atau *Otomatis sore 17:30–05:30*), **Jam tenang**, **Sorela Island** (kapsul tipis selalu tampil di tengah atas untuk timer Fokus, suara latar, pengingat, tambah tugas kilat, grup Peluncur, status Audio, dan kontrol media SMTC Windows dengan auto-hide saat fullscreen), **Pembaruan (GitHub Releases)** dengan pengecekan otomatis dan verifikasi SHA-256 sebelum memasang, fitur latar belakang, serta **Keluar dari aplikasi**.
+- Di **Pengaturan**, tersedia sakelar **Mulai bersama Windows**, **Tema** (*Terang*, *Gelap*, atau *Otomatis sore 17:30–05:30*), **Jam tenang**, **Sorela Island** (garis tipis `6 px` di tepi atas Monitor 1 dengan 5 bar warna CPU/RAM/Disk/WiFi-LAN/GPU; turun menjadi strip angka `28 px` saat di-hover dan panel penuh `242 px` saat diklik, auto-drop saat pengingat/`Win + T`, serta auto-hide saat fullscreen), **Pembaruan (GitHub Releases)** dengan pengecekan otomatis dan verifikasi SHA-256 sebelum memasang, fitur latar belakang, serta **Keluar dari aplikasi**.
 
 ## Jendela
 

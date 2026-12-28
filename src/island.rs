@@ -20,7 +20,7 @@ pub fn compute_island_rect(
 ) -> (i32, i32, i32, i32) {
     let scale = dpi_scale.clamp(0.75, 4.0);
     let w = (logical_w * scale).round().max(80.0) as i32;
-    let h = (logical_h * scale).round().max(20.0) as i32;
+    let h = (logical_h * scale).round().max(4.0) as i32;
     let off = (top_offset_logical.clamp(0, 48) as f32 * scale).round() as i32;
     let x = work.x + (work.w - w) / 2;
     let y = work.y + off;
@@ -92,6 +92,11 @@ pub fn is_monitor_fullscreen(_monitor_index: i32) -> bool {
     false
 }
 
+/// Short hover dwell before dropping the 6px hairline into the 28px readout strip.
+pub fn should_enter_hover(inside: bool, mode: i32, hover_ms: u128) -> bool {
+    inside && mode == 0 && hover_ms >= 80
+}
+
 /// Decide whether an open Peek/Expanded notch should smoothly collapse back to Mini.
 pub fn should_collapse_island(
     mode: i32,
@@ -145,7 +150,8 @@ mod win {
             Graphics::{
                 Dwm::{
                     DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
-                    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+                    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWMWCP_ROUNDSMALL,
+                    DwmSetWindowAttribute,
                 },
                 Gdi::{
                     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST,
@@ -394,7 +400,7 @@ mod win {
         }
     }
 
-    fn apply_dwm_frame(hwnd: HWND, alert_active: bool) {
+    fn apply_dwm_frame(hwnd: HWND, alert_active: bool, logical_h: f32) {
         unsafe {
             let dark: i32 = 1;
             let _ = DwmSetWindowAttribute(
@@ -403,15 +409,26 @@ mod win {
                 (&dark as *const i32).cast(),
                 size_of::<i32>() as u32,
             );
-            let corner: i32 = DWMWCP_ROUND;
+            let hairline = logical_h <= 10.0;
+            let corner: i32 = if hairline {
+                DWMWCP_ROUNDSMALL
+            } else {
+                DWMWCP_ROUND
+            };
             let _ = DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_WINDOW_CORNER_PREFERENCE as u32,
                 (&corner as *const i32).cast(),
                 size_of::<i32>() as u32,
             );
-            // COLORREF is 0x00BBGGRR: subtle obsidian rim (#262928) or soft amber (#7c582b) on alert.
-            let border: u32 = if alert_active { 0x002B_587C } else { 0x0028_2926 };
+            // COLORREF is 0x00BBGGRR; DWMWA_COLOR_NONE (0xFFFFFFFE) keeps the 6px hairline unpinched.
+            let border: u32 = if hairline {
+                0xFFFF_FFFE
+            } else if alert_active {
+                0x002B_587C
+            } else {
+                0x0028_2926
+            };
             let _ = DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_BORDER_COLOR as u32,
@@ -472,7 +489,7 @@ mod win {
                 || ((r.right - r.left) - w).abs() > 2
                 || ((r.bottom - r.top) - h).abs() > 2;
             if style_changed || rect_drifted {
-                apply_dwm_frame(hwnd, alert_active);
+                apply_dwm_frame(hwnd, alert_active, logical_h);
                 SetWindowPos(
                     hwnd,
                     HWND_TOPMOST,
@@ -520,7 +537,7 @@ mod win {
             }
             ensure_subclass(hwnd);
             let style_changed = ensure_island_styles(hwnd, allow_focus);
-            apply_dwm_frame(hwnd, alert_active);
+            apply_dwm_frame(hwnd, alert_active, logical_h);
             let Some((_, work, _)) = monitor_info(monitor_index) else {
                 return false;
             };
@@ -584,6 +601,17 @@ mod tests {
         assert!(mid > 0.8 && mid < 0.95);
         assert_eq!(lerp_size((396.0, 28.0), (396.0, 242.0), 0.0), (396.0, 28.0));
         assert_eq!(lerp_size((396.0, 28.0), (396.0, 242.0), 1.0), (396.0, 242.0));
+    }
+
+    #[test]
+    fn hairline_rect_and_hover_delay() {
+        let mon = Area::new(0, 0, 1920, 1080);
+        let (x, y, w, h) = compute_island_rect(mon, 300.0, 6.0, 1.0, 0);
+        assert_eq!((x, y, w, h), (810, 0, 300, 6));
+        assert!(!should_enter_hover(false, 0, 200));
+        assert!(!should_enter_hover(true, 1, 200));
+        assert!(!should_enter_hover(true, 0, 79));
+        assert!(should_enter_hover(true, 0, 80));
     }
 
     #[test]

@@ -320,6 +320,7 @@ struct App {
     media: media::MediaEngine,
     sysmon: sysmon::SysMon,
     island_ui: slint::Weak<IslandWindow>,
+    island_enter_at: Option<Instant>,
     island_leave_at: Option<Instant>,
     island_alert_until: Option<Instant>,
     island_alert_alarm_id: Option<i32>,
@@ -497,6 +498,7 @@ impl App {
         isl.set_net_label(sys.net_label.as_str().into());
         isl.set_net_speed(sys.net_speed.as_str().into());
         isl.set_net_kbps(sys.net_kbps);
+        isl.set_net_ratio(sysmon::net_bar_ratio(sys.net_kbps));
         isl.set_show_media(self.prefs.island_show_media);
         isl.set_media_has_session(media_snap.has_session);
         isl.set_media_playing(media_snap.playing);
@@ -544,9 +546,13 @@ impl App {
             let clicked_outside = cur_mode == 2 && !inside && island::is_mouse_button_down();
             if inside {
                 self.island_leave_at = None;
-                if cur_mode == 0 {
+                let entered = self.island_enter_at.get_or_insert(now);
+                if island::should_enter_hover(true, cur_mode, now.duration_since(*entered).as_millis()) {
+                    self.island_enter_at = None;
                     isl.set_mode(1);
                 }
+            } else {
+                self.island_enter_at = None;
             }
             let leave_ms = if !inside && cur_mode > 0 && self.island_anim_start.is_none() {
                 let leave = self.island_leave_at.get_or_insert(now);
@@ -572,11 +578,10 @@ impl App {
         let mode = isl.get_mode();
         let (lw, lh) = match mode {
             2 => (428.0f32, 242.0f32),
-            1 => (428.0, 54.0),
+            1 if alert_active => (428.0, 54.0),
+            1 => (428.0, 28.0),
             _ if alert_active => (276.0, 28.0),
-            _ if focus_running => (238.0, 28.0),
-            _ if self.prefs.island_show_media && media_snap.playing => (274.0, 28.0),
-            _ => (428.0, 28.0),
+            _ => (300.0, 6.0),
         };
         let key = (lw as i32, lh as i32, island_mon, visible, alert_active);
         if force_geom || self.island_last_geom != key {
@@ -605,6 +610,24 @@ impl App {
             {
                 isl.window().request_redraw();
             }
+        }
+    }
+    fn check_island_hover(&mut self, weak: &slint::Weak<MainWindow>) {
+        let Some(entered) = self.island_enter_at else {
+            return;
+        };
+        let (Some(ui), Some(isl)) = (weak.upgrade(), self.island_ui.upgrade()) else {
+            self.island_enter_at = None;
+            return;
+        };
+        if isl.get_mode() != 0 {
+            self.island_enter_at = None;
+            return;
+        }
+        if island::should_enter_hover(true, 0, entered.elapsed().as_millis()) {
+            self.island_enter_at = None;
+            isl.set_mode(1);
+            self.sync_island(&ui, true);
         }
     }
     fn step_island_anim(&mut self) {
@@ -2068,6 +2091,7 @@ fn start() -> Result<()> {
         media: media::MediaEngine::new(),
         sysmon: sysmon::SysMon::new(),
         island_ui: island_ui.as_weak(),
+        island_enter_at: None,
         island_leave_at: None,
         island_alert_until: None,
         island_alert_alarm_id: None,
@@ -2076,9 +2100,9 @@ fn start() -> Result<()> {
         island_pulse_step: 0,
         island_topmost_step: 0,
         island_open_fg: 0,
-        island_anim_from: (428.0, 28.0),
-        island_anim_cur: (428.0, 28.0),
-        island_anim_target: (428.0, 28.0),
+        island_anim_from: (300.0, 6.0),
+        island_anim_cur: (300.0, 6.0),
+        island_anim_target: (300.0, 6.0),
         island_anim_start: None,
         island_last_geom: (0, 0, -1, false, false),
         audio_sources: Vec::new(),
@@ -3095,11 +3119,13 @@ fn start() -> Result<()> {
                 if inside {
                     app.island_leave_at = None;
                     if isl.get_mode() == 0 {
-                        isl.set_mode(1);
-                        app.sync_island(&ui, true);
+                        app.island_enter_at.get_or_insert_with(Instant::now);
                     }
-                } else if isl.get_mode() == 1 && !isl.get_alert_active() {
-                    app.island_leave_at = Some(Instant::now());
+                } else {
+                    app.island_enter_at = None;
+                    if isl.get_mode() == 1 && !isl.get_alert_active() {
+                        app.island_leave_at = Some(Instant::now());
+                    }
                 }
             }
         });
@@ -3114,6 +3140,7 @@ fn start() -> Result<()> {
             {
                 let m = mode.clamp(0, 2);
                 isl.set_mode(m);
+                app.island_enter_at = None;
                 app.island_leave_at = None;
                 app.island_open_fg = if m == 2 {
                     island::foreground_hwnd()
@@ -3251,11 +3278,15 @@ fn start() -> Result<()> {
     });
     let morph_timer = Timer::default();
     let morph_state = state.clone();
+    let morph_weak = ui.as_weak();
     morph_timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
-        if let Ok(mut app) = morph_state.try_borrow_mut()
-            && app.island_anim_start.is_some()
-        {
-            app.step_island_anim();
+        if let Ok(mut app) = morph_state.try_borrow_mut() {
+            if app.island_enter_at.is_some() {
+                app.check_island_hover(&morph_weak);
+            }
+            if app.island_anim_start.is_some() {
+                app.step_island_anim();
+            }
         }
     });
     if std::env::args_os().any(|arg| arg == "--jendela") {
@@ -3267,7 +3298,7 @@ fn start() -> Result<()> {
     ui.show()?;
     state.borrow().sync_suasana(&ui);
     if state.borrow().prefs.island_enabled || cfg!(feature = "ui-test") {
-        if let Some((ix, iy)) = island::initial_island_pos(0, 428.0, 28.0, 0) {
+        if let Some((ix, iy)) = island::initial_island_pos(0, 300.0, 6.0, 0) {
             island_ui
                 .window()
                 .set_position(slint::WindowPosition::Physical(slint::PhysicalPosition::new(

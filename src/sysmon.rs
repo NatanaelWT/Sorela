@@ -28,6 +28,15 @@ pub fn format_net_speed(bytes_per_sec: u64) -> String {
     }
 }
 
+/// Logarithmic 0..=1 fill ratio for network speed bars (0..100+ Mbps feels balanced).
+pub fn net_bar_ratio(net_kbps: i32) -> f32 {
+    if net_kbps <= 0 {
+        return 0.0;
+    }
+    let mbps = (net_kbps as f32 * 8.0) / 1000.0;
+    ((1.0 + mbps).ln() / 101.0f32.ln()).clamp(0.08, 1.0)
+}
+
 /// Convert PDH `% Idle Time` into Task Manager-style disk active percentage.
 pub fn disk_percent_from_idle(idle_pct: f64) -> i32 {
     if !idle_pct.is_finite() {
@@ -523,5 +532,9 @@ mod tests {
         assert_eq!(cpu_percent_from_deltas(75, 100, 0), 25);
         assert_eq!(cpu_percent_from_deltas(0, 0, 0), 0);
         assert_eq!(cpu_percent_from_deltas(0, 50, 50), 100);
+        assert_eq!(net_bar_ratio(0), 0.0);
+        let mid = net_bar_ratio(200);
+        assert!(mid > 0.18 && mid < 0.25);
+        assert_eq!(net_bar_ratio(12_500), 1.0);
     }
 }
