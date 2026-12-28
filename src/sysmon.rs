@@ -12,22 +12,58 @@ pub struct SysStats {
     pub disk_pct: i32,
     pub gpu_pct: i32,
     pub net_label: String, // "WiFi" or "LAN"
-    pub net_speed: String, // e.g. "0K", "420K", "1.4M"
+    pub net_speed: String, // e.g. "0.0 Mbps", "1.6 Mbps", "100 Mbps"
     pub net_kbps: i32,
 }
 
+/// Format bytes/sec as Mbps (megabits/sec), matching Speedtest and Windows Task Manager units.
 pub fn format_net_speed(bytes_per_sec: u64) -> String {
-    let kbps = bytes_per_sec / 1024;
-    if kbps >= 1024 {
-        let mb = bytes_per_sec as f64 / (1024.0 * 1024.0);
-        if mb >= 10.0 {
-            format!("{mb:.0}M")
-        } else {
-            format!("{mb:.1}M")
-        }
+    let mbps = (bytes_per_sec as f64 * 8.0) / 1_000_000.0;
+    if mbps >= 100.0 {
+        format!("{mbps:.0} Mbps")
+    } else if mbps >= 10.0 {
+        format!("{mbps:.1} Mbps")
     } else {
-        format!("{kbps}K")
+        format!("{mbps:.1} Mbps")
     }
+}
+
+/// Convert PDH `% Idle Time` into Task Manager-style disk active percentage.
+pub fn disk_percent_from_idle(idle_pct: f64) -> i32 {
+    if !idle_pct.is_finite() {
+        return 0;
+    }
+    (100.0 - idle_pct).round().clamp(0.0, 100.0) as i32
+}
+
+/// Group GPU engine counters by (adapter luid, engtype) and return the max engine utilization.
+pub fn gpu_engine_bucket(instance: &str) -> String {
+    let luid = instance
+        .find("luid_")
+        .map(|i| {
+            let rest = &instance[i..];
+            match rest.find("_phys_") {
+                Some(end) => &rest[..end],
+                None => rest,
+            }
+        })
+        .unwrap_or("gpu0");
+    let eng = instance
+        .find("engtype_")
+        .map(|i| &instance[i..])
+        .unwrap_or("3D");
+    format!("{luid}:{eng}")
+}
+
+pub fn gpu_max_percent(samples: &[(&str, f64)]) -> i32 {
+    let mut buckets: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
+    for &(name, val) in samples {
+        if val.is_finite() && val > 0.0 {
+            *buckets.entry(gpu_engine_bucket(name)).or_insert(0.0) += val;
+        }
+    }
+    let max_val = buckets.values().copied().fold(0.0f64, f64::max);
+    max_val.round().clamp(0.0, 100.0) as i32
 }
 
 pub fn cpu_percent_from_deltas(idle: u64, kernel: u64, user: u64) -> i32 {
@@ -61,8 +97,8 @@ impl SysMon {
             disk_pct: 4,
             gpu_pct: 22,
             net_label: "WiFi".into(),
-            net_speed: "1.4M".into(),
-            net_kbps: 1434,
+            net_speed: "1.6 Mbps".into(),
+            net_kbps: 200,
         }));
         Self {
             stop: Arc::new(AtomicBool::new(false)),
@@ -80,7 +116,7 @@ impl SysMon {
         let stop = Arc::new(AtomicBool::new(false));
         let state = Arc::new(Mutex::new(SysStats {
             net_label: "LAN".into(),
-            net_speed: "0K".into(),
+            net_speed: "0.0 Mbps".into(),
             ..Default::default()
         }));
         let stop_bg = Arc::clone(&stop);
@@ -103,7 +139,10 @@ impl Drop for SysMon {
 
 #[cfg(not(feature = "ui-test"))]
 mod win {
-    use super::{SysStats, cpu_percent_from_deltas, format_net_speed, is_virtual_adapter};
+    use super::{
+        SysStats, cpu_percent_from_deltas, disk_percent_from_idle, format_net_speed,
+        gpu_max_percent, is_virtual_adapter,
+    };
     use std::{
         collections::HashMap,
         ffi::c_void,
@@ -305,9 +344,9 @@ mod win {
         let mut gpu_ctr: *mut c_void = null_mut();
         unsafe {
             if PdhOpenQueryW(null(), 0, &mut query) == 0 && !query.is_null() {
-                let dpath = wide_z(r"\PhysicalDisk(_Total)\% Disk Time");
+                let dpath = wide_z(r"\PhysicalDisk(_Total)\% Idle Time");
                 let _ = PdhAddEnglishCounterW(query, dpath.as_ptr(), 0, &mut disk_ctr);
-                let gpath = wide_z(r"\GPU Engine(*engtype_3D)\Utilization Percentage");
+                let gpath = wide_z(r"\GPU Engine(*)\Utilization Percentage");
                 let _ = PdhAddEnglishCounterW(query, gpath.as_ptr(), 0, &mut gpu_ctr);
                 let _ = PdhCollectQueryData(query);
             }
@@ -357,9 +396,8 @@ mod win {
                     if unsafe {
                         PdhGetFormattedCounterValue(disk_ctr, PDH_FMT_DOUBLE, null_mut(), &mut val)
                     } == 0
-                        && val.value.is_finite()
                     {
-                        disk_pct = val.value.round().clamp(0.0, 100.0) as i32;
+                        disk_pct = disk_percent_from_idle(val.value);
                     }
                 }
                 if !gpu_ctr.is_null() {
@@ -392,13 +430,21 @@ mod win {
                                     item_count as usize,
                                 )
                             };
-                            let mut sum = 0.0f64;
+                            let mut owned: Vec<(String, f64)> = Vec::with_capacity(items.len());
                             for it in items {
-                                if it.value.value.is_finite() && it.value.value > 0.0 {
-                                    sum += it.value.value;
+                                if it.name.is_null() || !it.value.value.is_finite() || it.value.value <= 0.0 {
+                                    continue;
                                 }
+                                let mut len = 0usize;
+                                while len < 256 && unsafe { *it.name.add(len) } != 0 {
+                                    len += 1;
+                                }
+                                let slice = unsafe { std::slice::from_raw_parts(it.name, len) };
+                                owned.push((String::from_utf16_lossy(slice), it.value.value));
                             }
-                            gpu_pct = sum.round().clamp(0.0, 100.0) as i32;
+                            let refs: Vec<(&str, f64)> =
+                                owned.iter().map(|(s, v)| (s.as_str(), *v)).collect();
+                            gpu_pct = gpu_max_percent(&refs);
                         }
                     }
                 }
@@ -408,9 +454,11 @@ mod win {
             let mut total_delta = 0u64;
             let mut best_delta = 0u64;
             let mut best_type = 0u32;
+            let mut fallback_bytes = 0u64;
             let mut fallback_type = 0u32;
             for (idx, &(dtype, bytes)) in &cur_net {
-                if fallback_type == 0 || dtype == IF_TYPE_IEEE80211 {
+                if bytes >= fallback_bytes {
+                    fallback_bytes = bytes;
                     fallback_type = dtype;
                 }
                 if let Some(&(_, prev_bytes)) = prev_net.get(idx) {
@@ -459,11 +507,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn formats_network_speed_and_cpu_delta() {
-        assert_eq!(format_net_speed(0), "0K");
-        assert_eq!(format_net_speed(420 * 1024), "420K");
-        assert_eq!(format_net_speed(1_500_000), "1.4M");
-        assert_eq!(format_net_speed(15 * 1024 * 1024), "15M");
+    fn formats_network_mbps_disk_idle_gpu_and_cpu() {
+        assert_eq!(format_net_speed(0), "0.0 Mbps");
+        assert_eq!(format_net_speed(194 * 1024), "1.6 Mbps");
+        assert_eq!(format_net_speed(12_500_000), "100 Mbps");
+        assert_eq!(disk_percent_from_idle(82.0), 18);
+        assert_eq!(disk_percent_from_idle(-5.0), 100);
+        assert_eq!(disk_percent_from_idle(f64::NAN), 0);
+        let gpu_samples = [
+            ("pid_100_luid_0x0_0x1_phys_0_eng_0_engtype_3D", 12.0),
+            ("pid_200_luid_0x0_0x1_phys_0_eng_0_engtype_3D", 8.0),
+            ("pid_300_luid_0x0_0x1_phys_0_eng_1_engtype_VideoDecode", 34.0),
+        ];
+        assert_eq!(gpu_max_percent(&gpu_samples), 34);
         assert_eq!(cpu_percent_from_deltas(75, 100, 0), 25);
         assert_eq!(cpu_percent_from_deltas(0, 0, 0), 0);
         assert_eq!(cpu_percent_from_deltas(0, 50, 50), 100);

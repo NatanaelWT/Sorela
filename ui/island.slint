@@ -148,7 +148,7 @@ component MiniMetric inherits Rectangle {
     in property <bool> net;
     in property <bool> active-net;
     height: 24px;
-    horizontal-stretch: 1;
+    horizontal-stretch: net ? 1.55 : 1.0;
     background: transparent;
 
     HorizontalLayout {
@@ -189,7 +189,7 @@ component PerfCell inherits Rectangle {
     in property <int> pct: -1;
     in property <bool> net;
     in property <bool> active-net;
-    horizontal-stretch: 1;
+    horizontal-stretch: net ? 1.55 : 1.0;
     height: 36px;
     border-radius: 8px;
     background: #121617;
@@ -228,7 +228,7 @@ export component IslandWindow inherits Window {
     no-frame: true;
     always-on-top: true;
     background: #070809;
-    width: root.mode == 2 ? 396px : root.mode == 1 ? 396px : (root.alert-active ? 276px : (root.focus-running ? 238px : (root.show-media && root.media-playing ? 274px : 396px)));
+    width: root.mode == 2 ? 428px : root.mode == 1 ? 428px : (root.alert-active ? 276px : (root.focus-running ? 238px : (root.show-media && root.media-playing ? 274px : 428px)));
     height: root.mode == 2 ? 242px : root.mode == 1 ? 54px : 28px;
 
     in-out property <int> mode: 0;      // 0=Mini, 1=Peek, 2=Expanded
@@ -248,7 +248,7 @@ export component IslandWindow inherits Window {
     in-out property <int> disk-pct;
     in-out property <int> gpu-pct;
     in-out property <string> net-label: "LAN";
-    in-out property <string> net-speed: "0K";
+    in-out property <string> net-speed: "0.0 Mbps";
     in-out property <int> net-kbps;
     in-out property <bool> alert-active;
     in-out property <string> alert-text;
@@ -609,14 +609,14 @@ export component IslandWindow inherits Window {
                         }
                     }
                     VerticalLayout {
-                        x: 58px; y: 0px; width: 306px; height: 46px; alignment: center; spacing: 2px;
+                        x: 58px; y: 0px; width: 338px; height: 46px; alignment: center; spacing: 2px;
                         Text {
-                            text: root.media-title; width: 306px; font-size: 12.5px; font-weight: 650;
+                            text: root.media-title; width: 338px; font-size: 12.5px; font-weight: 650;
                             color: #ffffff; overflow: elide;
                         }
                         Text {
                             text: root.media-artist == "" ? root.media-source : (root.media-artist + " · " + root.media-source);
-                            width: 306px; font-size: 10.5px; color: #8c9390; overflow: elide;
+                            width: 338px; font-size: 10.5px; color: #8c9390; overflow: elide;
                         }
                     }
                 }

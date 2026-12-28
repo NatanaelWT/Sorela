@@ -571,12 +571,12 @@ impl App {
 
         let mode = isl.get_mode();
         let (lw, lh) = match mode {
-            2 => (396.0f32, 242.0f32),
-            1 => (396.0, 54.0),
+            2 => (428.0f32, 242.0f32),
+            1 => (428.0, 54.0),
             _ if alert_active => (276.0, 28.0),
             _ if focus_running => (238.0, 28.0),
             _ if self.prefs.island_show_media && media_snap.playing => (274.0, 28.0),
-            _ => (396.0, 28.0),
+            _ => (428.0, 28.0),
         };
         let key = (lw as i32, lh as i32, island_mon, visible, alert_active);
         if force_geom || self.island_last_geom != key {
@@ -2077,9 +2077,9 @@ fn start() -> Result<()> {
         island_pulse_step: 0,
         island_topmost_step: 0,
         island_open_fg: 0,
-        island_anim_from: (396.0, 28.0),
-        island_anim_cur: (396.0, 28.0),
-        island_anim_target: (396.0, 28.0),
+        island_anim_from: (428.0, 28.0),
+        island_anim_cur: (428.0, 28.0),
+        island_anim_target: (428.0, 28.0),
         island_anim_start: None,
         island_last_geom: (0, 0, -1, false, false),
         audio_sources: Vec::new(),
@@ -3268,7 +3268,7 @@ fn start() -> Result<()> {
     ui.show()?;
     state.borrow().sync_suasana(&ui);
     if state.borrow().prefs.island_enabled || cfg!(feature = "ui-test") {
-        if let Some((ix, iy)) = island::initial_island_pos(0, 396.0, 28.0, 0) {
+        if let Some((ix, iy)) = island::initial_island_pos(0, 428.0, 28.0, 0) {
             island_ui
                 .window()
                 .set_position(slint::WindowPosition::Physical(slint::PhysicalPosition::new(
