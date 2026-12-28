@@ -267,10 +267,17 @@ export component IslandWindow inherits Window {
     always-on-top: true;
     background: #070809;
     width: root.edge-w;
-    height: root.mode == 2 ? 242px : root.mode == 1 ? (root.alert-active ? 54px : 28px) : (root.alert-active ? 28px : 6px);
-    property <length> pill-w: root.mode == 2 ? 468px : root.mode == 1 ? (root.alert-active ? 428px : 468px) : (root.alert-active ? 276px : 468px);
+    height: root.mode == 2 ? 242px :
+        root.mode == 1 ? (root.alert-active ? 54px : 28px) :
+        (root.alert-active ? (root.bar-mode == 1 ? 54px : 28px) : root.bar-h);
+    property <length> bar-h: root.bar-mode == 1 ? 28px : 6px;
+    property <length> pill-w: root.mode == 2 ? 468px :
+        root.mode == 1 ? (root.alert-active ? 428px : 468px) :
+        (root.alert-active ? (root.bar-mode == 1 ? 428px : 276px) : 468px);
 
     in-out property <length> edge-w: 1280px;
+    in-out property <int> bar-mode: 0;  // 0=Tipis (6px), 1=Lengkap (28px)
+    in-out property <string> clock-text: "";
     in-out property <float> day-progress: 0.5;
     in-out property <int> mode: 0;      // 0=Edge Bar, 1=Hover/Peek, 2=Expanded
     in-out property <bool> pulse-on;    // gentle 1Hz breathing beacon toggle
@@ -324,15 +331,19 @@ export component IslandWindow inherits Window {
         (root.show-media && root.media-playing) ? #61c9b2 :
         root.audio-on ? (root.audio-all-muted ? #ee886f : #61c9b2) : #eaa552;
 
-    // Full-width top 6px solid black bar so desktop wallpaper never shows beside the open notch.
+    // Full-width top solid black bar (6px Tipis or 28px Lengkap) so wallpaper never shows beside the open notch.
     Rectangle {
         x: 0px; y: 0px;
-        width: parent.width; height: 6px;
+        width: parent.width; height: root.bar-h;
         background: #070809;
+        if root.bar-mode == 1 : Rectangle {
+            x: 0px; y: parent.height - 1px; width: parent.width; height: 1px;
+            background: #1a201f;
+        }
     }
 
-    // MODE 0: FULL-WIDTH 6px EDGE BAR (Left: Focus/Day · Center: 5 colored resources · Right: Media/Audio)
-    if root.mode == 0 && !root.alert-active : Rectangle {
+    // BAR MODE 0 (TIPIS 6px): minimal progress ticks + dead-centered 5-bar cluster
+    if root.bar-mode == 0 && root.mode == 0 && !root.alert-active : Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         background: #070809;
 
@@ -385,6 +396,134 @@ export component IslandWindow inherits Window {
             if root.audio-on : Rectangle {
                 width: 14px; height: 3px; border-radius: 1.5px;
                 background: root.audio-all-muted ? #ee886f : #61c9b2;
+            }
+        }
+    }
+
+    // BAR MODE 1 (LENGKAP 28px): persistent full-width status bar (Focus/Task · CPU/RAM/DSK/NET/GPU · Media/Audio/Clock)
+    if root.bar-mode == 1 : Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: 28px;
+        background: transparent;
+
+        // LEFT WING: clickable daily work timer + optional next task
+        HorizontalLayout {
+            x: 10px; y: 0px; height: 28px; spacing: 8px; cross-axis-alignment: center;
+            Rectangle {
+                height: 22px; width: fc-row.preferred-width + 12px; border-radius: 6px;
+                background: fc-t.has-hover ? #15191a : transparent;
+                animate background { duration: 140ms; easing: ease-out; }
+                fc-row := HorizontalLayout {
+                    x: 6px; y: 0px; height: parent.height; spacing: 5px; cross-axis-alignment: center;
+                    PulseDot { dot-color: root.beacon-color; pulse-on: root.pulse-on; core: 5px; }
+                    Text {
+                        text: root.timer;
+                        font-family: "Cascadia Mono"; font-size: 10.5px; font-weight: 650;
+                        color: root.focus-running ? (root.focus-target-reached ? #61c9b2 : #f5d19d) : #e2e7e5;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        width: 34px; height: 3px; border-radius: 1.5px; background: #1c2223; clip: true;
+                        Rectangle {
+                            x: 0px; y: 0px; height: parent.height; border-radius: 1.5px;
+                            width: parent.width * max(
+                                (root.focus-running || root.focus-elapsed-secs > 0) ? 0.04 : 0.0,
+                                min(1.0, root.focus-target-label == "" ? (root.focus-running ? 1.0 : 0.0) : root.focus-progress)
+                            );
+                            background: root.focus-target-reached ? #61c9b2 : #f0b36a;
+                            animate width { duration: 360ms; easing: ease-out; }
+                        }
+                    }
+                }
+                fc-t := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.focus-cmd("play"); }
+                }
+            }
+            if root.edge-w >= 1180px && root.top-tasks.length > 0 : Rectangle {
+                width: 1px; height: 12px; background: #1d2223;
+            }
+            if root.edge-w >= 1180px && root.top-tasks.length > 0 : Rectangle {
+                height: 22px; width: min(140px, tk-txt.preferred-width + 10px); border-radius: 6px;
+                background: tk-t.has-hover ? #15191a : transparent;
+                tk-txt := Text {
+                    x: 5px; y: 0px; width: parent.width - 10px; height: parent.height;
+                    text: root.top-tasks[0].title;
+                    font-size: 10px; color: #9aa29f;
+                    vertical-alignment: center; overflow: elide;
+                }
+                tk-t := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open-main(1); }
+                }
+            }
+        }
+
+        // CENTER: dead-centered 468px live telemetry strip (click opens expanded 468x242 panel)
+        if root.mode == 0 && !root.alert-active : Rectangle {
+            x: (parent.width - self.width) / 2; y: 1px;
+            width: 468px; height: 26px; border-radius: 6px;
+            background: cm-t.has-hover ? #131718 : transparent;
+            animate background { duration: 140ms; easing: ease-out; }
+            HorizontalLayout {
+                x: 8px; y: 0px; width: parent.width - 16px; height: parent.height;
+                spacing: 0px; cross-axis-alignment: center;
+                MiniMetric { label: "CPU"; value: root.cpu-pct + "%"; ratio: root.cpu-pct / 100.0; pct: root.cpu-pct; accent: #4eb9a2; }
+                Rectangle { width: 1px; height: 12px; background: #1c2122; }
+                MiniMetric { label: "RAM"; value: root.ram-pct + "%"; ratio: root.ram-pct / 100.0; pct: root.ram-pct; accent: #a78bfa; }
+                Rectangle { width: 1px; height: 12px; background: #1c2122; }
+                MiniMetric { label: "DSK"; value: root.disk-pct + "%"; ratio: root.disk-pct / 100.0; pct: root.disk-pct; accent: #60a5fa; }
+                Rectangle { width: 1px; height: 12px; background: #1c2122; }
+                MiniMetric {
+                    label: root.net-label; value: root.net-speed;
+                    ratio: root.net-ratio; pct: -1; net: true; active-net: root.net-kbps > 0; accent: #f0b36a;
+                }
+                Rectangle { width: 1px; height: 12px; background: #1c2122; }
+                MiniMetric { label: "GPU"; value: root.gpu-pct + "%"; ratio: root.gpu-pct / 100.0; pct: root.gpu-pct; accent: #f472b6; }
+            }
+            cm-t := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.set-mode(2); }
+            }
+        }
+
+        // RIGHT WING: SMTC media controls + optional audio indicator + clock
+        HorizontalLayout {
+            x: parent.width - self.width - 10px; y: 0px; height: 28px;
+            spacing: 5px; cross-axis-alignment: center; alignment: end;
+            if root.show-media && root.media-has-session : HorizontalLayout {
+                spacing: 3px; cross-axis-alignment: center;
+                if root.media-playing : EqBars {
+                    b0: root.eq-0; b1: root.eq-1; b2: root.eq-2; b3: root.eq-3;
+                    bar-color: #61c9b2; max-h: 10px; bar-w: 2px; bar-gap: 1.5px;
+                }
+                if !root.media-playing : Image {
+                    width: 11px; height: 11px; source: @image-url("icons/music.svg"); colorize: #8c9390;
+                }
+                Text {
+                    text: root.media-title;
+                    max-width: root.edge-w >= 1440px ? 168px : 116px;
+                    font-size: 10px; font-weight: 550; color: #dce2e0;
+                    vertical-alignment: center; overflow: elide;
+                }
+                GhostIcon { width: 20px; height: 20px; icon-size: 9px; glyph: @image-url("icons/prev.svg"); clicked => { root.media-cmd("prev"); } }
+                GhostIcon {
+                    width: 20px; height: 20px; icon-size: 9px; tint: #e8edeb;
+                    glyph: root.media-playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
+                    clicked => { root.media-cmd("toggle"); }
+                }
+                GhostIcon { width: 20px; height: 20px; icon-size: 9px; glyph: @image-url("icons/next.svg"); clicked => { root.media-cmd("next"); } }
+            }
+            if root.audio-on : Rectangle {
+                width: 6px; height: 6px; border-radius: 3px;
+                background: root.audio-all-muted ? #ee886f : #61c9b2;
+            }
+            if (root.show-media && root.media-has-session) || root.audio-on : Rectangle {
+                width: 1px; height: 12px; background: #1d2223;
+            }
+            Text {
+                text: root.clock-text;
+                font-family: "Cascadia Mono"; font-size: 10.5px; font-weight: 650;
+                color: #e4eae8; vertical-alignment: center;
             }
         }
     }

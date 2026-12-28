@@ -25,6 +25,7 @@ pub struct Settings {
     pub island_hide_fullscreen: bool,
     pub island_show_media: bool,
     pub island_monitor: i32,
+    pub island_bar_mode: i32,
     pub island_top_offset: i32,
     pub windows: crate::layout::Options,
     pub layout_presets: Vec<crate::layout::LayoutPreset>,
@@ -51,6 +52,7 @@ impl Default for Settings {
             island_hide_fullscreen: true,
             island_show_media: true,
             island_monitor: 0,
+            island_bar_mode: 0,
             island_top_offset: 0,
             windows: Default::default(),
             layout_presets: Vec::new(),
@@ -73,6 +75,7 @@ impl Settings {
         s.ambient_mode = s.ambient_mode.clamp(0, 3);
         s.ambient_volume = s.ambient_volume.clamp(0, 100);
         s.island_monitor = s.island_monitor.clamp(0, 8);
+        s.island_bar_mode = s.island_bar_mode.clamp(0, 1);
         s.island_top_offset = s.island_top_offset.clamp(0, 40);
         if !crate::updater::valid_repo(&s.update_repo) {
             s.update_repo = "NatanaelWT/Sorela".into();

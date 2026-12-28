@@ -27,11 +27,17 @@ pub fn compute_island_rect(
     (x, y, w, h)
 }
 
-/// Keep the top `6px` AppBar strip full-monitor-width solid black while the centered notch drops below it.
+/// Returns logical height reserved for the full-width top AppBar (`0 = Tipis 6px`, `1 = Lengkap 28px`).
+pub fn bar_height_for_mode(bar_mode: i32) -> f32 {
+    if bar_mode == 1 { 28.0 } else { 6.0 }
+}
+
+/// Keep the top AppBar strip (`6px` or `28px`) full-monitor-width solid black while the centered notch drops below it.
 pub fn compute_notch_geometry(
     full: Area,
     pill_logical_w: f32,
     logical_h: f32,
+    bar_h_logical: f32,
     dpi_scale: f32,
     top_offset_logical: i32,
 ) -> (i32, i32, i32, i32, i32, i32, i32) {
@@ -39,7 +45,7 @@ pub fn compute_notch_geometry(
     let win_w = full.w.max(80);
     let win_h = (logical_h * scale).round().max(4.0) as i32;
     let off = (top_offset_logical.clamp(0, 48) as f32 * scale).round() as i32;
-    let bar_h = (6.0 * scale).round().max(4.0) as i32;
+    let bar_h = (bar_h_logical * scale).round().max(4.0) as i32;
     let pill_w = (pill_logical_w * scale).round().max(80.0).min(win_w as f32) as i32;
     let pill_x_rel = (win_w - pill_w) / 2;
     (full.x, full.y + off, win_w, win_h, pill_x_rel, pill_w, bar_h)
@@ -92,6 +98,7 @@ pub fn initial_island_pos(
     _monitor_index: i32,
     _logical_w: f32,
     _logical_h: f32,
+    _bar_h_logical: f32,
     _top_offset: i32,
 ) -> Option<(i32, i32)> {
     None
@@ -102,6 +109,7 @@ pub fn sync_island_window(
     _monitor_index: i32,
     _logical_w: f32,
     _logical_h: f32,
+    _bar_h_logical: f32,
     _top_offset: i32,
     _visible: bool,
     _allow_focus: bool,
@@ -115,6 +123,7 @@ pub fn verify_island_window(
     _monitor_index: i32,
     _logical_w: f32,
     _logical_h: f32,
+    _bar_h_logical: f32,
     _top_offset: i32,
     _allow_focus: bool,
     _alert_active: bool,
@@ -156,13 +165,18 @@ pub fn should_collapse_island(
 }
 
 #[cfg(feature = "ui-test")]
-pub fn sync_appbar(_monitor_index: i32, _enabled: bool) {}
+pub fn sync_appbar(_monitor_index: i32, _enabled: bool, _bar_h_logical: f32) {}
 
 #[cfg(feature = "ui-test")]
 pub fn remove_appbar() {}
 
 #[cfg(feature = "ui-test")]
-pub fn is_cursor_inside_island(_monitor_index: i32, _mode: i32, _alert_active: bool) -> bool {
+pub fn is_cursor_inside_island(
+    _monitor_index: i32,
+    _mode: i32,
+    _alert_active: bool,
+    _bar_h_logical: f32,
+) -> bool {
     false
 }
 
@@ -251,8 +265,8 @@ mod win {
         fn SHAppBarMessage(msg: u32, data: *mut AppBarData) -> usize;
     }
 
-    /// Reserve a thin top strip on Monitor 1 via Win32 AppBar so maximized apps sit below the Edge Bar.
-    pub fn sync_appbar(monitor_index: i32, enabled: bool) {
+    /// Reserve a top strip (`6px` or `28px`) on Monitor 1 via Win32 AppBar so maximized apps sit below it.
+    pub fn sync_appbar(monitor_index: i32, enabled: bool, bar_h_logical: f32) {
         if !enabled {
             remove_appbar();
             return;
@@ -266,7 +280,7 @@ mod win {
         };
         let dpi = unsafe { GetDpiForWindow(hwnd).max(96) as f32 };
         let scale = (dpi / 96.0).clamp(0.75, 4.0);
-        let bar_h = (6.0 * scale).round().max(4.0) as i32;
+        let bar_h = (bar_h_logical * scale).round().max(4.0) as i32;
         let cur_hwnd = hwnd as usize;
         if APPBAR_HWND.load(Ordering::Acquire) == cur_hwnd
             && APPBAR_HEIGHT.load(Ordering::Acquire) == bar_h
@@ -494,7 +508,12 @@ mod win {
         (full.w as f32 / scale).max(640.0)
     }
 
-    pub fn is_cursor_inside_island(monitor_index: i32, mode: i32, alert_active: bool) -> bool {
+    pub fn is_cursor_inside_island(
+        monitor_index: i32,
+        mode: i32,
+        alert_active: bool,
+        bar_h_logical: f32,
+    ) -> bool {
         let hwnd = island_hwnd();
         unsafe {
             let mut p = POINT::default();
@@ -510,7 +529,15 @@ mod win {
                 } else {
                     GetDpiForSystem()
                 };
-                return super::is_cursor_in_center_edge(full, p.x, p.y, dpi.max(96) as f32 / 96.0);
+                let scale = (dpi.max(96) as f32 / 96.0).clamp(0.75, 4.0);
+                if bar_h_logical > 10.0 {
+                    let bh = (bar_h_logical * scale).round() as i32;
+                    return p.x >= full.x
+                        && p.x <= full.x + full.w
+                        && p.y >= full.y
+                        && p.y <= full.y + bh;
+                }
+                return super::is_cursor_in_center_edge(full, p.x, p.y, scale);
             }
             if hwnd.is_null() {
                 return false;
@@ -667,11 +694,13 @@ mod win {
         monitor_index: i32,
         logical_w: f32,
         logical_h: f32,
+        bar_h_logical: f32,
         top_offset: i32,
     ) -> Option<(i32, i32)> {
         let (_, _, full) = monitor_info(monitor_index)?;
         let scale = unsafe { GetDpiForSystem().max(96) as f32 / 96.0 };
-        let (x, y, _, _, _, _, _) = compute_notch_geometry(full, logical_w, logical_h, scale, top_offset);
+        let (x, y, _, _, _, _, _) =
+            compute_notch_geometry(full, logical_w, logical_h, bar_h_logical, scale, top_offset);
         Some((x, y))
     }
 
@@ -690,6 +719,7 @@ mod win {
         monitor_index: i32,
         logical_w: f32,
         logical_h: f32,
+        bar_h_logical: f32,
         top_offset: i32,
         allow_focus: bool,
         alert_active: bool,
@@ -700,7 +730,7 @@ mod win {
         }
         unsafe {
             ensure_subclass(hwnd);
-            let click_through = logical_h <= 10.0 && !alert_active;
+            let click_through = bar_h_logical <= 10.0 && logical_h <= 10.0 && !alert_active;
             let style_changed = ensure_island_styles(hwnd, allow_focus, click_through);
             let Some((_, _, full)) = monitor_info(monitor_index) else {
                 return false;
@@ -708,7 +738,7 @@ mod win {
             let dpi = GetDpiForWindow(hwnd).max(96) as f32;
             let scale = dpi / 96.0;
             let (x, y, w, h, pill_x_rel, pill_w, bar_h) =
-                compute_notch_geometry(full, logical_w, logical_h, scale, top_offset);
+                compute_notch_geometry(full, logical_w, logical_h, bar_h_logical, scale, top_offset);
             let rad = (10.0 * scale).round().max(6.0) as i32;
             let mut r = RECT::default();
             let rect_drifted = GetWindowRect(hwnd, &mut r) == 0
@@ -751,6 +781,7 @@ mod win {
         monitor_index: i32,
         logical_w: f32,
         logical_h: f32,
+        bar_h_logical: f32,
         top_offset: i32,
         visible: bool,
         allow_focus: bool,
@@ -766,7 +797,7 @@ mod win {
                 return true;
             }
             ensure_subclass(hwnd);
-            let click_through = logical_h <= 10.0 && !alert_active;
+            let click_through = bar_h_logical <= 10.0 && logical_h <= 10.0 && !alert_active;
             let style_changed = ensure_island_styles(hwnd, allow_focus, click_through);
             apply_dwm_frame(hwnd, alert_active, logical_h);
             let Some((_, _, full)) = monitor_info(monitor_index) else {
@@ -775,7 +806,7 @@ mod win {
             let dpi = GetDpiForWindow(hwnd).max(96) as f32;
             let scale = dpi / 96.0;
             let (x, y, w, h, pill_x_rel, pill_w, bar_h) =
-                compute_notch_geometry(full, logical_w, logical_h, scale, top_offset);
+                compute_notch_geometry(full, logical_w, logical_h, bar_h_logical, scale, top_offset);
             let rad = (10.0 * scale).round().max(6.0) as i32;
             let mut flags = SWP_NOACTIVATE;
             if style_changed {
@@ -813,10 +844,14 @@ mod tests {
         assert_eq!(x, -1920 + (1920 - 200) / 2);
         assert_eq!(y, 8);
         // Full-width top strip stays 1920px wide while centered 468px notch drops down to 28px/242px.
-        let (nx, ny, nw, nh, px, pw, bh) = compute_notch_geometry(mon, 468.0, 28.0, 1.25, 0);
+        let (nx, ny, nw, nh, px, pw, bh) = compute_notch_geometry(mon, 468.0, 28.0, 6.0, 1.25, 0);
         assert_eq!((nx, ny, nw, nh, bh), (-1920, 0, 1920, 35, 8));
         assert_eq!(pw, 585);
         assert_eq!(px, (1920 - 585) / 2);
+        // Full 28px status bar reserves 35px @ 125% DPI while dropping expanded 242px panel cleanly below it.
+        let (_, _, nw2, nh2, _, pw2, bh2) =
+            compute_notch_geometry(mon, 468.0, 242.0, bar_height_for_mode(1), 1.25, 0);
+        assert_eq!((nw2, nh2, pw2, bh2), (1920, 303, 585, 35));
     }
 
     #[test]

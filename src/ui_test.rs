@@ -334,16 +334,25 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
             }
             30 => {
                 snapshot_win(island_ui.window(), "island-now-both");
-                state.borrow_mut().prefs.island_show_media = false;
+                state.borrow_mut().prefs.island_bar_mode = 1;
+                island_ui.set_mode(0);
+                island_ui.set_alert_active(false);
                 state.borrow_mut().sync_island(&ui, true);
             }
             31 => {
+                snapshot_win(island_ui.window(), "island-fullbar");
+                state.borrow_mut().prefs.island_bar_mode = 0;
+                state.borrow_mut().prefs.island_show_media = false;
+                island_ui.set_mode(2);
+                state.borrow_mut().sync_island(&ui, true);
+            }
+            32 => {
                 snapshot_win(island_ui.window(), "island-now-focus");
                 state.borrow_mut().prefs.island_show_media = true;
                 state.borrow_mut().focus.toggle(Instant::now());
                 ui.set_popup(4);
             }
-            32 => {
+            33 => {
                 snapshot(&ui, "autostart-dark");
                 ui.invoke_autostart_answer(false);
                 ui.invoke_set_theme_mode(0);
@@ -388,15 +397,15 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                 ui.set_disk_tab(0);
                 ui.invoke_navigate(11);
             }
-            33 => {
+            34 => {
                 snapshot(&ui, "disk-split");
                 ui.set_disk_tab(1);
             }
-            34 => {
+            35 => {
                 snapshot(&ui, "disk-files");
                 ui.set_disk_tab(2);
             }
-            35 => {
+            36 => {
                 snapshot(&ui, "disk-types");
                 ui.invoke_set_theme_mode(0);
                 let a = state.borrow();

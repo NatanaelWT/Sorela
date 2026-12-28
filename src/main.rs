@@ -436,6 +436,7 @@ impl App {
         ui.set_island_hide_fullscreen(self.prefs.island_hide_fullscreen);
         ui.set_island_show_media(self.prefs.island_show_media);
         ui.set_island_monitor(self.prefs.island_monitor);
+        ui.set_island_bar_mode(self.prefs.island_bar_mode);
         if ui.get_page() == 8 && ui.get_monitor_choices().row_count() == 0 {
             let mons: Vec<MonitorChoice> = windows::list_monitors()
                 .into_iter()
@@ -468,7 +469,14 @@ impl App {
             isl.set_alert_active(false);
             isl.set_alert_kind(0);
             isl.set_alert_text("".into());
-            if isl.get_mode() == 1 && !island::is_cursor_inside_island(0, 1, false) {
+            if isl.get_mode() == 1
+                && !island::is_cursor_inside_island(
+                    0,
+                    1,
+                    false,
+                    island::bar_height_for_mode(self.prefs.island_bar_mode),
+                )
+            {
                 isl.set_mode(0);
             }
         }
@@ -560,29 +568,37 @@ impl App {
         }
 
         let island_mon = 0; // Locked to Monitor 1 (primary) Full-Width Edge Bar.
-        island::sync_appbar(island_mon, self.prefs.island_enabled);
+        let bar_mode = self.prefs.island_bar_mode.clamp(0, 1);
+        let bar_h = island::bar_height_for_mode(bar_mode);
+        isl.set_bar_mode(bar_mode);
+        island::sync_appbar(island_mon, self.prefs.island_enabled, bar_h);
         let edge_w = island::monitor_logical_width(island_mon);
         isl.set_edge_w(edge_w);
         let lt = chrono::Local::now();
         {
             use chrono::Timelike;
             isl.set_day_progress((lt.num_seconds_from_midnight() as f32 / 86_400.0).clamp(0.0, 1.0));
+            isl.set_clock_text(lt.format("%H:%M").to_string().into());
         }
         let visible = self.prefs.island_enabled
             && !(self.prefs.island_hide_fullscreen && island::is_monitor_fullscreen(island_mon));
         #[cfg(not(feature = "ui-test"))]
         if visible && !alert_active {
             let cur_mode = isl.get_mode();
-            let inside = island::is_cursor_inside_island(island_mon, cur_mode, alert_active);
+            let inside = island::is_cursor_inside_island(island_mon, cur_mode, alert_active, bar_h);
             let fg_now = island::foreground_hwnd();
             let fg_changed = cur_mode == 2 && self.island_open_fg != 0 && fg_now != self.island_open_fg;
             let clicked_outside = cur_mode == 2 && !inside && island::is_mouse_button_down();
             if inside {
                 self.island_leave_at = None;
-                let entered = self.island_enter_at.get_or_insert(now);
-                if island::should_enter_hover(true, cur_mode, now.duration_since(*entered).as_millis()) {
+                if bar_mode == 0 {
+                    let entered = self.island_enter_at.get_or_insert(now);
+                    if island::should_enter_hover(true, cur_mode, now.duration_since(*entered).as_millis()) {
+                        self.island_enter_at = None;
+                        isl.set_mode(1);
+                    }
+                } else {
                     self.island_enter_at = None;
-                    isl.set_mode(1);
                 }
             } else {
                 self.island_enter_at = None;
@@ -612,11 +628,18 @@ impl App {
         let (lw, lh) = match mode {
             2 => (468.0f32, 242.0f32),
             1 if alert_active => (428.0, 54.0),
+            1 if bar_mode == 1 => (468.0, bar_h),
             1 => (468.0, 28.0),
-            _ if alert_active => (276.0, 28.0),
-            _ => (468.0, 6.0),
+            _ if alert_active => {
+                if bar_mode == 1 {
+                    (428.0, 54.0)
+                } else {
+                    (276.0, 28.0)
+                }
+            }
+            _ => (468.0, bar_h),
         };
-        let key = (lw as i32, lh as i32, island_mon, visible, alert_active);
+        let key = (lw as i32, lh as i32, island_mon + bar_mode * 16, visible, alert_active);
         if force_geom || self.island_last_geom != key {
             let prev_visible = self.island_last_geom.3;
             let same_vis = visible && prev_visible;
@@ -627,7 +650,7 @@ impl App {
                 self.island_anim_start = Some(now);
                 self.island_last_geom = key;
                 self.island_topmost_step = 0;
-            } else if island::sync_island_window(island_mon, lw, lh, 0, visible, false, alert_active) {
+            } else if island::sync_island_window(island_mon, lw, lh, bar_h, 0, visible, false, alert_active) {
                 self.island_anim_from = target;
                 self.island_anim_cur = target;
                 self.island_anim_target = target;
@@ -639,7 +662,7 @@ impl App {
         } else if visible && self.island_anim_start.is_none() {
             self.island_topmost_step = self.island_topmost_step.wrapping_add(1);
             if (self.island_topmost_step <= 8 || self.island_topmost_step.is_multiple_of(4))
-                && island::verify_island_window(island_mon, lw, lh, 0, false, alert_active)
+                && island::verify_island_window(island_mon, lw, lh, bar_h, 0, false, alert_active)
             {
                 isl.window().request_redraw();
             }
@@ -649,11 +672,16 @@ impl App {
         let Some(entered) = self.island_enter_at else {
             return;
         };
+        if self.prefs.island_bar_mode == 1 {
+            self.island_enter_at = None;
+            return;
+        }
         let (Some(ui), Some(isl)) = (weak.upgrade(), self.island_ui.upgrade()) else {
             self.island_enter_at = None;
             return;
         };
-        if isl.get_mode() != 0 || !island::is_cursor_inside_island(0, 0, isl.get_alert_active()) {
+        let bar_h = island::bar_height_for_mode(self.prefs.island_bar_mode);
+        if isl.get_mode() != 0 || !island::is_cursor_inside_island(0, 0, isl.get_alert_active(), bar_h) {
             self.island_enter_at = None;
             return;
         }
@@ -675,7 +703,8 @@ impl App {
         let (cw, ch) = island::lerp_size(self.island_anim_from, self.island_anim_target, t);
         self.island_anim_cur = (cw, ch);
         let alert_active = isl.get_alert_active();
-        let _ = island::sync_island_window(0, cw, ch, 0, true, false, alert_active);
+        let bar_h = island::bar_height_for_mode(self.prefs.island_bar_mode);
+        let _ = island::sync_island_window(0, cw, ch, bar_h, 0, true, false, alert_active);
         isl.window().request_redraw();
         if t >= 1.0 {
             self.island_anim_start = None;
@@ -3658,6 +3687,20 @@ fn start() -> Result<()> {
         app.sync_island(ui, true);
         Ok(())
     });
+    bind!(on_set_island_bar_mode, |bm| |app, ui| {
+        let mut next = app.prefs.clone();
+        next.island_bar_mode = bm.clamp(0, 1);
+        next.write(&app.dir)?;
+        app.prefs = next;
+        if let Some(isl) = app.island_ui.upgrade() {
+            isl.set_mode(0);
+        }
+        app.island_enter_at = None;
+        app.island_leave_at = None;
+        app.sync_suasana(ui);
+        app.sync_island(ui, true);
+        Ok(())
+    });
 
     // Sorela Island callbacks
     {
@@ -3836,8 +3879,9 @@ fn start() -> Result<()> {
                 && isl.get_mode() == 0
                 && !isl.get_alert_active()
             {
-                // Poll center edge trigger because the 6px bar uses WS_EX_TRANSPARENT click-through.
-                if island::is_cursor_inside_island(0, 0, false) {
+                // Poll center edge trigger because the 6px Tipis bar uses WS_EX_TRANSPARENT click-through.
+                let bar_h = island::bar_height_for_mode(app.prefs.island_bar_mode);
+                if app.prefs.island_bar_mode == 0 && island::is_cursor_inside_island(0, 0, false, bar_h) {
                     app.island_enter_at.get_or_insert_with(Instant::now);
                 } else {
                     app.island_enter_at = None;
@@ -3873,7 +3917,8 @@ fn start() -> Result<()> {
     state.borrow().sync_suasana(&ui);
     if state.borrow().prefs.island_enabled || cfg!(feature = "ui-test") {
         let ew = island::monitor_logical_width(0);
-        if let Some((ix, iy)) = island::initial_island_pos(0, ew, 6.0, 0) {
+        let bh = island::bar_height_for_mode(state.borrow().prefs.island_bar_mode);
+        if let Some((ix, iy)) = island::initial_island_pos(0, ew, bh, bh, 0) {
             island_ui
                 .window()
                 .set_position(slint::WindowPosition::Physical(slint::PhysicalPosition::new(
