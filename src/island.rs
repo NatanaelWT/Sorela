@@ -138,6 +138,12 @@ pub fn should_collapse_island(
 }
 
 #[cfg(feature = "ui-test")]
+pub fn sync_appbar(_monitor_index: i32, _enabled: bool) {}
+
+#[cfg(feature = "ui-test")]
+pub fn remove_appbar() {}
+
+#[cfg(feature = "ui-test")]
 pub fn is_cursor_inside_island(_monitor_index: i32, _mode: i32, _alert_active: bool) -> bool {
     false
 }
@@ -200,6 +206,106 @@ mod win {
 
     static SUBCLASSED_HWND: AtomicUsize = AtomicUsize::new(0);
     static ORIG_WNDPROC: AtomicUsize = AtomicUsize::new(0);
+    static APPBAR_HWND: AtomicUsize = AtomicUsize::new(0);
+    static APPBAR_HEIGHT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+    const ABM_NEW: u32 = 0;
+    const ABM_REMOVE: u32 = 1;
+    const ABM_QUERYPOS: u32 = 2;
+    const ABM_SETPOS: u32 = 3;
+    const ABE_TOP: u32 = 1;
+
+    #[repr(C)]
+    struct AppBarData {
+        cb_size: u32,
+        hwnd: HWND,
+        u_callback_message: u32,
+        u_edge: u32,
+        rc: RECT,
+        lparam: LPARAM,
+    }
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn SHAppBarMessage(msg: u32, data: *mut AppBarData) -> usize;
+    }
+
+    /// Reserve a thin top strip on Monitor 1 via Win32 AppBar so maximized apps sit below the Edge Bar.
+    pub fn sync_appbar(monitor_index: i32, enabled: bool) {
+        if !enabled {
+            remove_appbar();
+            return;
+        }
+        let hwnd = island_hwnd();
+        if hwnd.is_null() {
+            return;
+        }
+        let Some((_, _, full)) = monitor_info(monitor_index) else {
+            return;
+        };
+        let dpi = unsafe { GetDpiForWindow(hwnd).max(96) as f32 };
+        let scale = (dpi / 96.0).clamp(0.75, 4.0);
+        let bar_h = (6.0 * scale).round().max(4.0) as i32;
+        let cur_hwnd = hwnd as usize;
+        if APPBAR_HWND.load(Ordering::Acquire) == cur_hwnd
+            && APPBAR_HEIGHT.load(Ordering::Acquire) == bar_h
+        {
+            return;
+        }
+        if APPBAR_HWND.load(Ordering::Acquire) != 0 && APPBAR_HWND.load(Ordering::Acquire) != cur_hwnd {
+            remove_appbar();
+        }
+        let mut abd = AppBarData {
+            cb_size: size_of::<AppBarData>() as u32,
+            hwnd,
+            u_callback_message: 0x8000 + 21,
+            u_edge: ABE_TOP,
+            rc: RECT {
+                left: full.x,
+                top: full.y,
+                right: full.x + full.w,
+                bottom: full.y + bar_h,
+            },
+            lparam: 0,
+        };
+        unsafe {
+            if APPBAR_HWND.load(Ordering::Acquire) != cur_hwnd {
+                if SHAppBarMessage(ABM_NEW, &mut abd) == 0 {
+                    return;
+                }
+                APPBAR_HWND.store(cur_hwnd, Ordering::Release);
+            }
+            abd.rc = RECT {
+                left: full.x,
+                top: full.y,
+                right: full.x + full.w,
+                bottom: full.y + bar_h,
+            };
+            SHAppBarMessage(ABM_QUERYPOS, &mut abd);
+            abd.rc.top = full.y;
+            abd.rc.bottom = full.y + bar_h;
+            SHAppBarMessage(ABM_SETPOS, &mut abd);
+        }
+        APPBAR_HEIGHT.store(bar_h, Ordering::Release);
+    }
+
+    pub fn remove_appbar() {
+        let raw = APPBAR_HWND.swap(0, Ordering::AcqRel);
+        APPBAR_HEIGHT.store(0, Ordering::Release);
+        if raw != 0 {
+            let mut abd = AppBarData {
+                cb_size: size_of::<AppBarData>() as u32,
+                hwnd: raw as HWND,
+                u_callback_message: 0,
+                u_edge: ABE_TOP,
+                rc: RECT::default(),
+                lparam: 0,
+            };
+            unsafe {
+                SHAppBarMessage(ABM_REMOVE, &mut abd);
+            }
+        }
+    }
 
     unsafe extern "system" fn island_wndproc(
         hwnd: HWND,
@@ -354,7 +460,7 @@ mod win {
     }
 
     pub fn monitor_logical_width(monitor_index: i32) -> f32 {
-        let Some((_, work, _)) = monitor_info(monitor_index) else {
+        let Some((_, _, full)) = monitor_info(monitor_index) else {
             return 1280.0;
         };
         let hwnd = island_hwnd();
@@ -364,7 +470,7 @@ mod win {
             unsafe { GetDpiForSystem() }
         };
         let scale = (dpi.max(96) as f32 / 96.0).clamp(0.75, 4.0);
-        (work.w as f32 / scale).max(640.0)
+        (full.w as f32 / scale).max(640.0)
     }
 
     pub fn is_cursor_inside_island(monitor_index: i32, mode: i32, alert_active: bool) -> bool {
@@ -375,7 +481,7 @@ mod win {
                 return false;
             }
             if mode == 0 && !alert_active {
-                let Some((_, work, _)) = monitor_info(monitor_index) else {
+                let Some((_, _, full)) = monitor_info(monitor_index) else {
                     return false;
                 };
                 let dpi = if !hwnd.is_null() {
@@ -383,7 +489,7 @@ mod win {
                 } else {
                     GetDpiForSystem()
                 };
-                return super::is_cursor_in_center_edge(work, p.x, p.y, dpi.max(96) as f32 / 96.0);
+                return super::is_cursor_in_center_edge(full, p.x, p.y, dpi.max(96) as f32 / 96.0);
             }
             if hwnd.is_null() {
                 return false;
@@ -501,10 +607,10 @@ mod win {
         logical_h: f32,
         top_offset: i32,
     ) -> Option<(i32, i32)> {
-        let (_, work, _) = monitor_info(monitor_index)?;
+        let (_, _, full) = monitor_info(monitor_index)?;
         let scale = unsafe { GetDpiForSystem().max(96) as f32 / 96.0 };
-        let (x, y, _, _) = compute_island_rect(work, logical_w, logical_h, scale, top_offset);
-        let x = if logical_h <= 10.0 { work.x } else { x };
+        let (x, y, _, _) = compute_island_rect(full, logical_w, logical_h, scale, top_offset);
+        let x = if logical_h <= 10.0 { full.x } else { x };
         Some((x, y))
     }
 
@@ -535,13 +641,13 @@ mod win {
             ensure_subclass(hwnd);
             let click_through = logical_h <= 10.0 && !alert_active;
             let style_changed = ensure_island_styles(hwnd, allow_focus, click_through);
-            let Some((_, work, _)) = monitor_info(monitor_index) else {
+            let Some((_, _, full)) = monitor_info(monitor_index) else {
                 return false;
             };
             let dpi = GetDpiForWindow(hwnd).max(96) as f32;
             let scale = dpi / 96.0;
-            let (x, y, w, h) = compute_island_rect(work, logical_w, logical_h, scale, top_offset);
-            let (x, w) = if logical_h <= 10.0 { (work.x, work.w) } else { (x, w) };
+            let (x, y, w, h) = compute_island_rect(full, logical_w, logical_h, scale, top_offset);
+            let (x, w) = if logical_h <= 10.0 { (full.x, full.w) } else { (x, w) };
             let mut r = RECT::default();
             let rect_drifted = GetWindowRect(hwnd, &mut r) == 0
                 || (r.left - x).abs() > 1
@@ -599,13 +705,13 @@ mod win {
             let click_through = logical_h <= 10.0 && !alert_active;
             let style_changed = ensure_island_styles(hwnd, allow_focus, click_through);
             apply_dwm_frame(hwnd, alert_active, logical_h);
-            let Some((_, work, _)) = monitor_info(monitor_index) else {
+            let Some((_, _, full)) = monitor_info(monitor_index) else {
                 return false;
             };
             let dpi = GetDpiForWindow(hwnd).max(96) as f32;
             let scale = dpi / 96.0;
-            let (x, y, w, h) = compute_island_rect(work, logical_w, logical_h, scale, top_offset);
-            let (x, w) = if logical_h <= 10.0 { (work.x, work.w) } else { (x, w) };
+            let (x, y, w, h) = compute_island_rect(full, logical_w, logical_h, scale, top_offset);
+            let (x, w) = if logical_h <= 10.0 { (full.x, full.w) } else { (x, w) };
             let mut flags = SWP_NOACTIVATE;
             if style_changed {
                 flags |= SWP_FRAMECHANGED;
@@ -623,7 +729,8 @@ mod win {
 #[cfg(not(feature = "ui-test"))]
 pub use win::{
     foreground_hwnd, initial_island_pos, is_cursor_inside_island, is_monitor_fullscreen,
-    is_mouse_button_down, monitor_logical_width, sync_island_window, verify_island_window,
+    is_mouse_button_down, monitor_logical_width, remove_appbar, sync_appbar, sync_island_window,
+    verify_island_window,
 };
 
 #[cfg(test)]

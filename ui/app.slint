@@ -189,9 +189,6 @@ export component MainWindow inherits Window {
     in-out property <int> quiet-start: 22;
     in-out property <int> quiet-end: 7;
     in-out property <bool> quiet-active: false;
-    in-out property <[string]> focus-task-names;
-    in-out property <int> focus-task-index;
-    in-out property <string> focus-task-title;
     in-out property <int> note-count;
     in-out property <string> timer: "00:00:00";
     in-out property <bool> running;
@@ -385,7 +382,6 @@ export component MainWindow inherits Window {
     callback command(string);
     callback refresh();
     callback create(int);
-    callback set-focus-task(int);
     callback set-focus-target(int);
     callback reminder-preset(string);
     callback reminder-shift(int, int);
@@ -718,7 +714,7 @@ export component MainWindow inherits Window {
                         spacing: 16px;
                         FocusCard {
                             height: min(216px, max(184px, root.height * 0.27));
-                            timer: root.timer; task-label: root.focus-task-title;
+                            timer: root.timer;
                             badge: root.focus-target-reached ? "Tercapai" : (root.focus-target-label == "" ? "Tanpa target" : "Target " + root.focus-target-label);
                             ambient-label: root.ambient-mode == 1 ? "Hujan" : root.ambient-mode == 2 ? "Brown" : root.ambient-mode == 3 ? "Angin" : "";
                             elapsed-secs: root.focus-elapsed-secs;
@@ -995,15 +991,16 @@ export component MainWindow inherits Window {
                 }
             }
 
-            // PAGE 8: PENGATURAN (macOS / Linear constrained 680px measure)
+            // PAGE 8: PENGATURAN (Balanced 2-column grid — fits cleanly above the fold with no empty void)
             if root.page == 8 : VerticalLayout {
                 spacing: 12px;
                 ScrollView {
                     vertical-stretch: 1;
                     HorizontalLayout {
-                        padding-right: 12px; padding-bottom: 6px;
+                        padding-right: 6px; padding-bottom: 6px; spacing: 18px;
+                        // Left column: System & Appearance
                         VerticalLayout {
-                            horizontal-stretch: 1; max-width: 680px; spacing: 18px;
+                            horizontal-stretch: 1; spacing: 14px;
                             VerticalLayout {
                                 spacing: 6px;
                                 SectionLabel { text: "PRIVASI & SISTEM"; }
@@ -1013,7 +1010,7 @@ export component MainWindow inherits Window {
                                         padding-left: 16px; padding-right: 16px; padding-top: 2px; padding-bottom: 2px; spacing: 0px;
                                         SwitchRow {
                                             height: 54px; title: "Tetap aktif di system tray";
-                                            detail: root.tray-available ? (!root.tray && root.island-enabled ? "Tray mati, tapi Sorela Island menjaga aplikasi tetap aktif." : !root.tray ? "Tray mati. Tombol tutup akan keluar dari aplikasi." : "Tombol tutup menyembunyikan jendela. Timer & pengingat tetap aktif.") : (root.island-enabled ? "Tray tidak tersedia. Sorela Island menjaga aplikasi tetap aktif." : "Ikon tray tidak tersedia. Tombol tutup akan keluar.");
+                                            detail: root.tray-available ? (!root.tray && root.island-enabled ? "Tray mati, Sorela Island menjaga aplikasi tetap aktif." : !root.tray ? "Tray mati. Tombol tutup akan keluar dari aplikasi." : "Tombol tutup sembunyikan jendela; timer tetap aktif.") : (root.island-enabled ? "Tray tidak tersedia; Sorela Island menjaga tetap aktif." : "Ikon tray tidak tersedia. Tombol tutup akan keluar.");
                                             on: root.tray && root.tray-available; clicked => { root.command("tray"); }
                                         }
                                         Rectangle { height: 1px; background: C.line; opacity: 0.7; }
@@ -1055,7 +1052,7 @@ export component MainWindow inherits Window {
                                             VerticalLayout {
                                                 horizontal-stretch: 1; alignment: center; spacing: 1px;
                                                 T { text: "Jam tenang"; font-weight: 600; font-size: 13px; }
-                                                T { text: "Redam chime timer dan notifikasi tray selama rentang aktif."; font-size: 11.5px; color: C.muted; }
+                                                T { text: "Redam chime timer dan notifikasi selama rentang aktif."; font-size: 11.5px; color: C.muted; }
                                             }
                                             Toggle { on: root.quiet-hours; toggle => { root.command("quiet-hours"); } }
                                         }
@@ -1080,39 +1077,6 @@ export component MainWindow inherits Window {
                             }
                             VerticalLayout {
                                 spacing: 6px;
-                                SectionLabel { text: "SORELA ISLAND"; }
-                                Panel {
-                                    height: root.island-enabled ? 184px : 62px;
-                                    VerticalLayout {
-                                        padding-left: 16px; padding-right: 16px; padding-top: 4px; padding-bottom: 6px; spacing: 0px;
-                                        SwitchRow {
-                                            height: 52px; title: "Tampilkan Sorela Island";
-                                            detail: "Notch tipis di tepi atas Monitor 1 untuk performa PC (CPU/RAM/Disk/WiFi-LAN/GPU), Fokus, dan Media.";
-                                            on: root.island-enabled; clicked => { root.command("island-enabled"); }
-                                        }
-                                        if root.island-enabled : Rectangle { height: 1px; background: C.line; opacity: 0.7; }
-                                        if root.island-enabled : SwitchRow {
-                                            height: 48px; title: "Sembunyikan saat fullscreen asli";
-                                            detail: "Tetap tampil di atas Chrome/aplikasi maximized; hanya sembunyi saat F11/video/game layar penuh.";
-                                            on: root.island-hide-fullscreen; clicked => { root.command("island-hide-fullscreen"); }
-                                        }
-                                        if root.island-enabled : Rectangle { height: 1px; background: C.line; opacity: 0.7; }
-                                        if root.island-enabled : SwitchRow {
-                                            height: 48px; title: "Kontrol media Windows (SMTC)";
-                                            detail: "Tampilkan judul & kontrol media dari Spotify, Chrome, Edge, atau VLC di notch.";
-                                            on: root.island-show-media; clicked => { root.command("island-show-media"); }
-                                        }
-                                        if root.island-enabled : Rectangle { height: 1px; background: C.line; opacity: 0.7; }
-                                        if root.island-enabled : HorizontalLayout {
-                                            height: 28px; cross-axis-alignment: center; spacing: 6px;
-                                            T { text: "Posisi"; font-size: 12px; font-weight: 600; horizontal-stretch: 1; }
-                                            T { text: "Tepi atas · Monitor 1 (Utama)"; font-size: 11.5px; color: C.muted; }
-                                        }
-                                    }
-                                }
-                            }
-                            VerticalLayout {
-                                spacing: 6px;
                                 SectionLabel { text: "DATA LOKAL"; }
                                 Panel {
                                     height: 54px;
@@ -1126,6 +1090,43 @@ export component MainWindow inherits Window {
                                     }
                                 }
                             }
+                        }
+                        // Right column: Sorela Island & GitHub Updates
+                        VerticalLayout {
+                            horizontal-stretch: 1; spacing: 14px;
+                            VerticalLayout {
+                                spacing: 6px;
+                                SectionLabel { text: "SORELA ISLAND"; }
+                                Panel {
+                                    height: root.island-enabled ? 184px : 62px;
+                                    VerticalLayout {
+                                        padding-left: 16px; padding-right: 16px; padding-top: 4px; padding-bottom: 6px; spacing: 0px;
+                                        SwitchRow {
+                                            height: 52px; title: "Tampilkan Sorela Island";
+                                            detail: "Bar tepi 6 px di atas Monitor 1 (area layar otomatis dikurangi).";
+                                            on: root.island-enabled; clicked => { root.command("island-enabled"); }
+                                        }
+                                        if root.island-enabled : Rectangle { height: 1px; background: C.line; opacity: 0.7; }
+                                        if root.island-enabled : SwitchRow {
+                                            height: 48px; title: "Sembunyikan saat fullscreen asli";
+                                            detail: "Tetap tampil di atas Chrome; sembunyi saat F11/game layar penuh.";
+                                            on: root.island-hide-fullscreen; clicked => { root.command("island-hide-fullscreen"); }
+                                        }
+                                        if root.island-enabled : Rectangle { height: 1px; background: C.line; opacity: 0.7; }
+                                        if root.island-enabled : SwitchRow {
+                                            height: 48px; title: "Kontrol media Windows (SMTC)";
+                                            detail: "Progres & kontrol media Spotify, Chrome, Edge, atau VLC.";
+                                            on: root.island-show-media; clicked => { root.command("island-show-media"); }
+                                        }
+                                        if root.island-enabled : Rectangle { height: 1px; background: C.line; opacity: 0.7; }
+                                        if root.island-enabled : HorizontalLayout {
+                                            height: 28px; cross-axis-alignment: center; spacing: 6px;
+                                            T { text: "Posisi & ruang layar"; font-size: 12px; font-weight: 600; horizontal-stretch: 1; }
+                                            T { text: "Tepi atas · Monitor 1 (AppBar 6 px)"; font-size: 11.5px; color: C.muted; }
+                                        }
+                                    }
+                                }
+                            }
                             VerticalLayout {
                                 spacing: 6px;
                                 SectionLabel { text: "PEMBARUAN (GITHUB RELEASES)"; }
@@ -1135,7 +1136,7 @@ export component MainWindow inherits Window {
                                         padding-left: 16px; padding-right: 16px; padding-top: 8px; padding-bottom: 10px; spacing: 8px;
                                         SwitchRow {
                                             height: 48px; title: "Cek update otomatis";
-                                            detail: "Cek rilis baru dari GitHub (" + root.update-repo + ") saat aplikasi dibuka.";
+                                            detail: "Cek rilis baru dari GitHub (" + root.update-repo + ") saat dibuka.";
                                             on: root.auto-check-updates; clicked => { root.command("auto-update"); }
                                         }
                                         Rectangle { height: 1px; background: C.line; opacity: 0.7; }
@@ -1160,7 +1161,6 @@ export component MainWindow inherits Window {
                                 }
                             }
                         }
-                        Rectangle { horizontal-stretch: 1; }
                     }
                 }
                 Rectangle { height: 1px; background: C.line; }
@@ -1623,7 +1623,7 @@ export component MainWindow inherits Window {
         background: #0d121177;
         TouchArea { clicked => { root.popup = 0; } }
         Panel {
-            width: 560px; height: 344px;
+            width: 560px; height: 300px;
             VerticalLayout {
                 padding: 22px; spacing: 11px;
                 HorizontalLayout {
@@ -1662,15 +1662,6 @@ export component MainWindow inherits Window {
                     Btn {
                         height: 28px; label: "Reset hari ini"; glyph: @image-url("icons/reset.svg");
                         danger: true; clicked => { root.command("reset"); }
-                    }
-                }
-                HorizontalLayout {
-                    cross-axis-alignment: center; spacing: 10px; height: 32px;
-                    T { text: "Tautkan tugas"; width: 84px; font-size: 12px; color: C.muted; }
-                    ComboBox {
-                        horizontal-stretch: 1; height: 30px;
-                        model: root.focus-task-names; current-index: root.focus-task-index;
-                        selected(_) => { root.set-focus-task(self.current-index); }
                     }
                 }
                 HorizontalLayout {

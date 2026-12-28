@@ -2,8 +2,6 @@ use std::time::{Duration, Instant};
 
 /// Cumulative daily work stopwatch (persisted per calendar day in SQLite).
 pub struct Focus {
-    pub task_id: i32,
-    pub task_title: String,
     pub target_notified: bool,
     accumulated: Duration,
     since: Option<Instant>,
@@ -12,8 +10,6 @@ impl Focus {
     pub fn new(initial_seconds: i64, target_minutes: i32) -> Self {
         let secs = initial_seconds.max(0) as u64;
         Self {
-            task_id: 0,
-            task_title: String::new(),
             target_notified: target_minutes > 0 && secs >= target_minutes as u64 * 60,
             accumulated: Duration::from_secs(secs),
             since: None,

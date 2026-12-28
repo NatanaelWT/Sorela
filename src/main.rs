@@ -348,7 +348,6 @@ struct App {
     icon_cache: HashMap<String, Option<slint::Image>>,
     launcher_select_mode: bool,
     selected_link_ids: std::collections::HashSet<i32>,
-    focus_task_ids: Vec<i32>,
     focus: Focus,
     last_focus_save: Instant,
     day: String,
@@ -501,7 +500,6 @@ impl App {
         isl.set_focus_elapsed_secs(self.focus.elapsed_secs(now) as i32);
         isl.set_focus_target_reached(self.focus.target_reached(now, target_m));
         isl.set_focus_progress(self.focus.progress(now, target_m));
-        isl.set_focus_task(self.focus.task_title.as_str().into());
         isl.set_focus_target_label(target_label.as_str().into());
         isl.set_ambient_mode(self.prefs.ambient_mode);
         isl.set_audio_on(self.prefs.audio.enabled);
@@ -550,6 +548,7 @@ impl App {
         }
 
         let island_mon = 0; // Locked to Monitor 1 (primary) Full-Width Edge Bar.
+        island::sync_appbar(island_mon, self.prefs.island_enabled);
         let edge_w = island::monitor_logical_width(island_mon);
         isl.set_edge_w(edge_w);
         let lt = chrono::Local::now();
@@ -1019,7 +1018,6 @@ impl App {
         );
         ui.set_focus_sound(self.prefs.focus_sound);
         ui.set_focus_awake(self.prefs.focus_awake);
-        ui.set_focus_task_title(self.focus.task_title.as_str().into());
         let (done, min, _) = self.db.totals(&self.day)?;
         let elapsed_m = (self.focus.elapsed_secs(Instant::now()) / 60) as i32;
         ui.set_completed(done);
@@ -1042,21 +1040,6 @@ impl App {
             .collect();
         ui.set_task_count(pending.len() as i32);
         ui.set_pending(model(pending.clone()));
-
-        // Focus task dropdown
-        let mut f_names = vec![SharedString::from("Tanpa tugas")];
-        let mut f_ids = vec![0i32];
-        let mut f_idx = 0i32;
-        for t in &pending {
-            if t.id == self.focus.task_id {
-                f_idx = f_ids.len() as i32;
-            }
-            f_names.push(t.title.clone());
-            f_ids.push(t.id);
-        }
-        self.focus_task_ids = f_ids;
-        ui.set_focus_task_names(model(f_names));
-        ui.set_focus_task_index(f_idx);
 
         // Weekly focus data (Ringkasan)
         let page = ui.get_page();
@@ -1548,13 +1531,6 @@ impl App {
                     );
                 }
             }
-            "focus" => {
-                self.focus.task_id = row.id;
-                self.focus.task_title = row.title.to_string();
-                self.render_clock(ui);
-                ui.invoke_navigate(0);
-                self.info(ui, &format!("Tugas kerja ditautkan: {}", row.title), false);
-            }
             "snooze5" | "snooze15" => {
                 let mins = if action == "snooze5" { 5 } else { 15 };
                 self.db.snooze_alarm(row.id, mins, Local::now().timestamp())?;
@@ -1909,7 +1885,6 @@ impl App {
         ui.set_focus_target_reached(self.focus.target_reached(now, target_m));
         ui.set_minutes(mins);
         ui.set_today_work_label(focus::format_duration_short(mins).into());
-        ui.set_focus_task_title(self.focus.task_title.as_str().into());
     }
     fn set_focus_target(&mut self, ui: &MainWindow, minutes: i32) -> Result<()> {
         let mut next = self.prefs.clone();
@@ -2361,7 +2336,6 @@ fn start() -> Result<()> {
         icon_cache: HashMap::new(),
         launcher_select_mode: false,
         selected_link_ids: std::collections::HashSet::new(),
-        focus_task_ids: Vec::new(),
         focus: Focus::new(initial_secs, prefs.focus_target_minutes),
         last_focus_save: Instant::now(),
         prefs,
@@ -3047,25 +3021,6 @@ fn start() -> Result<()> {
         app.sync_disk_files(ui, s.as_str());
         Ok(())
     });
-    bind!(on_set_focus_task, |idx| |app, ui| {
-        let id = app
-            .focus_task_ids
-            .get(idx.max(0) as usize)
-            .copied()
-            .unwrap_or(0);
-        let title = if id > 0 {
-            app.db
-                .entry(id)?
-                .map(|e| e.title)
-                .unwrap_or_default()
-        } else {
-            String::new()
-        };
-        app.focus.task_id = id;
-        app.focus.task_title = title;
-        app.render_clock(ui);
-        Ok(())
-    });
     let weak = ui.as_weak();
     ui.on_reminder_preset(move |p| {
         if let Some(ui) = weak.upgrade() {
@@ -3680,7 +3635,17 @@ fn start() -> Result<()> {
     }
     ui.show()?;
     #[cfg(not(feature = "ui-test"))]
-    ui.window().set_maximized(true);
+    let _max_timer = {
+        let weak_max = ui.as_weak();
+        let t = Timer::default();
+        t.start(TimerMode::SingleShot, Duration::from_millis(120), move || {
+            if let Some(u) = weak_max.upgrade() {
+                u.window().set_maximized(true);
+            }
+            native::maximize_main_window();
+        });
+        t
+    };
     state.borrow().sync_suasana(&ui);
     if state.borrow().prefs.island_enabled || cfg!(feature = "ui-test") {
         let ew = island::monitor_logical_width(0);
@@ -3705,6 +3670,7 @@ fn start() -> Result<()> {
             .set_focus_seconds(&app.day, app.focus.elapsed_secs(Instant::now()));
     }
     let _ = island_ui.hide();
+    island::remove_appbar();
     native::set_awake(false);
     state.borrow_mut().ambient.shutdown();
     state.borrow_mut().audio.shutdown();

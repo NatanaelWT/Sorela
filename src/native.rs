@@ -214,6 +214,7 @@ impl Native {
 }
 impl Drop for Native {
     fn drop(&mut self) {
+        crate::island::remove_appbar();
         crate::windows::shutdown();
         unsafe {
             Shell_NotifyIconW(NIM_DELETE, &self.nid());
@@ -965,6 +966,19 @@ pub fn play_chime() {
                 null_mut(),
                 SND_MEMORY | SND_ASYNC | SND_NODEFAULT,
             );
+        }
+    }
+}
+pub fn maximize_main_window() {
+    #[cfg(not(feature = "ui-test"))]
+    unsafe {
+        let hwnd = FindWindowW(null(), w!("Sorela"));
+        let mut pid = 0;
+        if !hwnd.is_null()
+            && GetWindowThreadProcessId(hwnd, &mut pid) != 0
+            && pid == std::process::id()
+        {
+            ShowWindow(hwnd, SW_MAXIMIZE);
         }
     }
 }

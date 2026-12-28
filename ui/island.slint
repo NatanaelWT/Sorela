@@ -278,7 +278,6 @@ export component IslandWindow inherits Window {
     in-out property <bool> focus-target-reached;
     in-out property <int> focus-elapsed-secs;
     in-out property <float> focus-progress;
-    in-out property <string> focus-task;
     in-out property <string> focus-target-label: "8j";
     in-out property <int> ambient-mode;
     in-out property <bool> audio-on;
@@ -492,7 +491,7 @@ export component IslandWindow inherits Window {
                 horizontal-stretch: 1; alignment: center; spacing: 1px;
                 Text {
                     text: root.alert-active ? root.alert-text :
-                        root.focus-running ? (root.timer + (root.focus-task == "" ? "  ·  Kerja" : ("  ·  " + root.focus-task))) :
+                        root.focus-running ? (root.timer + "  ·  Kerja") :
                         (root.show-media && root.media-has-session) ? root.media-title :
                         ("CPU " + root.cpu-pct + "% · RAM " + root.ram-pct + "% · GPU " + root.gpu-pct + "%");
                     font-size: 12px; font-weight: 600; color: #ffffff;

@@ -413,7 +413,7 @@ export component Row inherits Rectangle {
     in property <bool> compact;
     in property <bool> select-mode;
     callback act(string, Item);
-    property <bool> hovered: hit.has-hover || check-area.has-hover || btn-focus.hovering || btn-sn5.hovering || btn-sn15.hovering || btn-act.hovering || btn-edit.hovering || btn-del.hovering;
+    property <bool> hovered: hit.has-hover || check-area.has-hover || btn-sn5.hovering || btn-sn15.hovering || btn-act.hovering || btn-edit.hovering || btn-del.hovering;
     height: compact ? 44px : 56px;
     background: root.select-mode && root.item.selected ? C.pale : (root.hovered ? C.hover : transparent);
     border-radius: 7px;
@@ -487,13 +487,6 @@ export component Row inherits Rectangle {
         if root.item.star : Image { width: 13px; height: 13px; source: @image-url("icons/star.svg"); colorize: C.amber; }
         HorizontalLayout {
             spacing: 2px; cross-axis-alignment: center;
-            btn-focus := Btn {
-                visible: root.item.checkable && !root.item.done;
-                width: self.visible ? 28px : 0px; height: 28px;
-                quiet: true; glyph: @image-url("icons/focus.svg");
-                opacity: root.hovered ? 1.0 : 0.32;
-                accessible-label: "Fokus pada tugas ini"; clicked => { root.act("focus", root.item); }
-            }
             btn-sn5 := Btn {
                 visible: !root.compact && root.item.remind && !root.item.done;
                 width: self.visible ? 38px : 0px; height: 26px;
