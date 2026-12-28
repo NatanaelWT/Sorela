@@ -147,7 +147,8 @@ component HairlineSeg inherits Rectangle {
     in property <bool> active-net;
     in property <color> accent: #4eb9a2;
     in property <bool> pulse-on;
-    horizontal-stretch: net ? 1.2 : 1.0;
+    width: net ? 56px : 46px;
+    horizontal-stretch: 0;
     height: 3px;
     border-radius: 1.5px;
     background: #14191a;
@@ -358,25 +359,27 @@ export component IslandWindow inherits Window {
             opacity: root.mode == 0 ? 1.0 : 0.0;
             animate opacity { duration: 160ms; easing: ease-out; }
 
-            if !root.alert-active : HorizontalLayout {
-                x: 10px; y: 0px; width: parent.width - 20px; height: parent.height;
-                spacing: 18px; cross-axis-alignment: center;
+            if !root.alert-active : Rectangle {
+                x: 0px; y: 0px; width: parent.width; height: parent.height;
 
-                // LEFT (~28%): Focus session progress, or ultra-subtle day clock progress
+                // LEFT: compact 140px Focus session or day clock progress
                 Rectangle {
-                    horizontal-stretch: 28; height: 3px; border-radius: 1.5px; background: #101415; clip: true;
+                    x: 16px; y: (parent.height - 3px) / 2;
+                    width: 140px; height: 3px; border-radius: 1.5px; background: #101415; clip: true;
                     Rectangle {
                         x: 0px; y: 0px; height: parent.height; border-radius: 1.5px;
-                        width: parent.width * max(0.02, min(1.0, root.focus-running ? root.focus-progress : root.day-progress));
+                        width: parent.width * max(0.03, min(1.0, root.focus-running ? root.focus-progress : root.day-progress));
                         background: root.focus-running ? (root.focus-resting ? #61c9b2 : #f0b36a) : #2c3537;
                         animate width { duration: 480ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
                         animate background { duration: 320ms; easing: ease-in-out; }
                     }
                 }
 
-                // CENTER (~44%): 5 color-coded resource segments (Teal=CPU, Lavender=RAM, Blue=DSK, Amber=NET, Rose=GPU)
+                // CENTER: dead-centered compact 5-bar cluster (272px total) surrounded by calm black space
                 HorizontalLayout {
-                    horizontal-stretch: 44; spacing: 8px; cross-axis-alignment: center;
+                    x: (parent.width - self.width) / 2; y: 0px;
+                    width: 272px; height: parent.height;
+                    spacing: 8px; cross-axis-alignment: center;
                     HairlineSeg { ratio: root.cpu-pct / 100.0; pct: root.cpu-pct; accent: #4eb9a2; pulse-on: root.pulse-on; }
                     HairlineSeg { ratio: root.ram-pct / 100.0; pct: root.ram-pct; accent: #a78bfa; pulse-on: root.pulse-on; }
                     HairlineSeg { ratio: root.disk-pct / 100.0; pct: root.disk-pct; accent: #60a5fa; pulse-on: root.pulse-on; }
@@ -384,11 +387,13 @@ export component IslandWindow inherits Window {
                     HairlineSeg { ratio: root.gpu-pct / 100.0; pct: root.gpu-pct; accent: #f472b6; pulse-on: root.pulse-on; }
                 }
 
-                // RIGHT (~28%): SMTC Media progress + Sorela multi-output audio tick
+                // RIGHT: compact 140px SMTC Media progress + optional 14px Audio indicator
                 HorizontalLayout {
-                    horizontal-stretch: 28; spacing: 6px; cross-axis-alignment: center;
+                    x: parent.width - self.width - 16px; y: 0px;
+                    width: root.audio-on ? 160px : 140px; height: parent.height;
+                    spacing: 6px; cross-axis-alignment: center; alignment: end;
                     Rectangle {
-                        horizontal-stretch: 1; height: 3px; border-radius: 1.5px; background: #101415; clip: true;
+                        width: 140px; height: 3px; border-radius: 1.5px; background: #101415; clip: true;
                         if root.show-media && root.media-playing : Rectangle {
                             x: parent.width - self.width; y: 0px; height: parent.height; border-radius: 1.5px;
                             width: parent.width * max(0.06, min(1.0, root.media-has-timeline ? root.media-progress : 0.35));
@@ -399,7 +404,7 @@ export component IslandWindow inherits Window {
                         }
                     }
                     if root.audio-on : Rectangle {
-                        width: 18px; height: 3px; border-radius: 1.5px;
+                        width: 14px; height: 3px; border-radius: 1.5px;
                         background: root.audio-all-muted ? #ee886f : #61c9b2;
                     }
                 }

@@ -52,14 +52,14 @@ pub fn is_true_fullscreen(
     is_rect_fullscreen(fg, full_monitor)
 }
 
-/// Trigger zone for the full-width 6px edge bar: center 44% only (never tabs/close button).
+/// Trigger zone for the full-width 6px edge bar: matches compact 272px center cluster + padding.
 pub fn is_cursor_in_center_edge(work: Area, px: i32, py: i32, dpi_scale: f32) -> bool {
     if work.w <= 0 || work.h <= 0 {
         return false;
     }
     let scale = dpi_scale.clamp(0.75, 4.0);
     let trigger_h = (8.0 * scale).round().max(8.0) as i32;
-    let half = ((work.w as f32) * 0.22).max(160.0 * scale) as i32;
+    let half = (150.0 * scale).round() as i32;
     let cx = work.x + work.w / 2;
     py >= work.y && py <= work.y + trigger_h && px >= (cx - half).max(work.x) && px <= (cx + half).min(work.x + work.w)
 }
@@ -669,6 +669,7 @@ mod tests {
     fn full_edge_and_center_trigger_geometry() {
         let mon = Area::new(0, 0, 1920, 1080);
         assert!(is_cursor_in_center_edge(mon, 960, 2, 1.0));
+        assert!(!is_cursor_in_center_edge(mon, 600, 2, 1.0)); // Empty calm zone
         assert!(!is_cursor_in_center_edge(mon, 200, 2, 1.0)); // Chrome left tabs
         assert!(!is_cursor_in_center_edge(mon, 1900, 2, 1.0)); // Chrome close button
         assert!(!is_cursor_in_center_edge(mon, 960, 24, 1.0)); // Below edge bar
