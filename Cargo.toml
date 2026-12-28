@@ -1,6 +1,6 @@
 [package]
 name = "sorela"
-version = "0.12.1"
+version = "0.12.2"
 edition = "2024"
 description = "Sorela - sela tenang untuk fokus, jendela, dan suara"
 build = "build.rs"

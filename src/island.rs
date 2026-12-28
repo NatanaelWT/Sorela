@@ -92,9 +92,42 @@ pub fn is_monitor_fullscreen(_monitor_index: i32) -> bool {
     false
 }
 
+/// Decide whether an open Peek/Expanded notch should smoothly collapse back to Mini.
+pub fn should_collapse_island(
+    mode: i32,
+    alert_active: bool,
+    inside: bool,
+    clicked_outside: bool,
+    fg_changed: bool,
+    animating: bool,
+    leave_ms: u128,
+) -> bool {
+    if alert_active || mode == 0 {
+        return false;
+    }
+    if mode == 2 && (clicked_outside || fg_changed) {
+        return true;
+    }
+    if animating || inside {
+        return false;
+    }
+    let delay = if mode == 2 { 550 } else { 420 };
+    leave_ms >= delay
+}
+
 #[cfg(feature = "ui-test")]
 pub fn is_cursor_inside_island() -> bool {
     false
+}
+
+#[cfg(feature = "ui-test")]
+pub fn is_mouse_button_down() -> bool {
+    false
+}
+
+#[cfg(feature = "ui-test")]
+pub fn foreground_hwnd() -> usize {
+    0
 }
 
 #[cfg(not(feature = "ui-test"))]
@@ -122,6 +155,7 @@ mod win {
             },
             UI::{
                 HiDpi::{GetDpiForSystem, GetDpiForWindow},
+                Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON},
                 WindowsAndMessaging::{
                     CallWindowProcW, EnumWindows, FindWindowW, GWL_EXSTYLE, GWL_STYLE,
                     GWLP_WNDPROC, GetClassNameW, GetCursorPos, GetForegroundWindow,
@@ -308,6 +342,16 @@ mod win {
             }
             p.x >= r.left - 4 && p.x <= r.right + 4 && p.y >= r.top - 4 && p.y <= r.bottom + 4
         }
+    }
+
+    pub fn is_mouse_button_down() -> bool {
+        unsafe {
+            GetAsyncKeyState(VK_LBUTTON as i32) < 0 || GetAsyncKeyState(VK_RBUTTON as i32) < 0
+        }
+    }
+
+    pub fn foreground_hwnd() -> usize {
+        unsafe { GetForegroundWindow() as usize }
     }
 
     const STRIP_STYLE: u32 = WS_CAPTION
@@ -499,8 +543,8 @@ mod win {
 
 #[cfg(not(feature = "ui-test"))]
 pub use win::{
-    initial_island_pos, is_cursor_inside_island, is_monitor_fullscreen, sync_island_window,
-    verify_island_window,
+    foreground_hwnd, initial_island_pos, is_cursor_inside_island, is_monitor_fullscreen,
+    is_mouse_button_down, sync_island_window, verify_island_window,
 };
 
 #[cfg(test)]
@@ -540,6 +584,18 @@ mod tests {
         assert!(mid > 0.8 && mid < 0.95);
         assert_eq!(lerp_size((396.0, 28.0), (396.0, 242.0), 0.0), (396.0, 28.0));
         assert_eq!(lerp_size((396.0, 28.0), (396.0, 242.0), 1.0), (396.0, 242.0));
+    }
+
+    #[test]
+    fn collapse_rules_cover_click_focus_and_hover() {
+        assert!(!should_collapse_island(0, false, false, true, true, false, 999));
+        assert!(!should_collapse_island(2, true, false, true, true, false, 999));
+        assert!(should_collapse_island(2, false, false, true, false, true, 0));
+        assert!(should_collapse_island(2, false, true, false, true, true, 0));
+        assert!(!should_collapse_island(2, false, false, false, false, false, 300));
+        assert!(should_collapse_island(2, false, false, false, false, false, 550));
+        assert!(!should_collapse_island(1, false, false, false, false, false, 300));
+        assert!(should_collapse_island(1, false, false, false, false, false, 420));
     }
 
     #[cfg(not(feature = "ui-test"))]

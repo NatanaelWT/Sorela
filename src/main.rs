@@ -327,6 +327,7 @@ struct App {
     island_eq_step: u32,
     island_pulse_step: u32,
     island_topmost_step: u32,
+    island_open_fg: usize,
     island_anim_from: (f32, f32),
     island_anim_cur: (f32, f32),
     island_anim_target: (f32, f32),
@@ -535,18 +536,36 @@ impl App {
         let visible = self.prefs.island_enabled
             && !(self.prefs.island_hide_fullscreen && island::is_monitor_fullscreen(island_mon));
         #[cfg(not(feature = "ui-test"))]
-        if visible && isl.get_mode() != 2 && !alert_active {
-            if island::is_cursor_inside_island() {
+        if visible && !alert_active {
+            let inside = island::is_cursor_inside_island();
+            let cur_mode = isl.get_mode();
+            let fg_now = island::foreground_hwnd();
+            let fg_changed = cur_mode == 2 && self.island_open_fg != 0 && fg_now != self.island_open_fg;
+            let clicked_outside = cur_mode == 2 && !inside && island::is_mouse_button_down();
+            if inside {
                 self.island_leave_at = None;
-                if isl.get_mode() == 0 {
+                if cur_mode == 0 {
                     isl.set_mode(1);
                 }
-            } else if isl.get_mode() == 1 {
+            }
+            let leave_ms = if !inside && cur_mode > 0 && self.island_anim_start.is_none() {
                 let leave = self.island_leave_at.get_or_insert(now);
-                if now.duration_since(*leave) >= Duration::from_millis(420) {
-                    self.island_leave_at = None;
-                    isl.set_mode(0);
-                }
+                now.duration_since(*leave).as_millis()
+            } else {
+                0
+            };
+            if island::should_collapse_island(
+                cur_mode,
+                alert_active,
+                inside,
+                clicked_outside,
+                fg_changed,
+                self.island_anim_start.is_some(),
+                leave_ms,
+            ) {
+                self.island_leave_at = None;
+                self.island_open_fg = 0;
+                isl.set_mode(0);
             }
         }
 
@@ -2057,6 +2076,7 @@ fn start() -> Result<()> {
         island_eq_step: 0,
         island_pulse_step: 0,
         island_topmost_step: 0,
+        island_open_fg: 0,
         island_anim_from: (396.0, 28.0),
         island_anim_cur: (396.0, 28.0),
         island_anim_target: (396.0, 28.0),
@@ -3093,7 +3113,14 @@ fn start() -> Result<()> {
             if let (Some(ui), Some(isl), Ok(mut app)) =
                 (weak.upgrade(), isl_w.upgrade(), state.try_borrow_mut())
             {
-                isl.set_mode(mode.clamp(0, 2));
+                let m = mode.clamp(0, 2);
+                isl.set_mode(m);
+                app.island_leave_at = None;
+                app.island_open_fg = if m == 2 {
+                    island::foreground_hwnd()
+                } else {
+                    0
+                };
                 app.sync_island(&ui, true);
             }
         });
