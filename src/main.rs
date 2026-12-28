@@ -602,7 +602,7 @@ impl App {
             1 if alert_active => (428.0, 54.0),
             1 => (468.0, 28.0),
             _ if alert_active => (276.0, 28.0),
-            _ => (edge_w, 6.0),
+            _ => (468.0, 6.0),
         };
         let key = (lw as i32, lh as i32, island_mon, visible, alert_active);
         if force_geom || self.island_last_geom != key {
@@ -2325,9 +2325,9 @@ fn start() -> Result<()> {
         island_pulse_step: 0,
         island_topmost_step: 0,
         island_open_fg: 0,
-        island_anim_from: (1280.0, 6.0),
-        island_anim_cur: (1280.0, 6.0),
-        island_anim_target: (1280.0, 6.0),
+        island_anim_from: (468.0, 6.0),
+        island_anim_cur: (468.0, 6.0),
+        island_anim_target: (468.0, 6.0),
         island_anim_start: None,
         island_last_geom: (0, 0, -1, false, false),
         audio_sources: Vec::new(),

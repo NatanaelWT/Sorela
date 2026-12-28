@@ -266,8 +266,9 @@ export component IslandWindow inherits Window {
     no-frame: true;
     always-on-top: true;
     background: #070809;
-    width: root.mode == 2 ? 468px : root.mode == 1 ? (root.alert-active ? 428px : 468px) : (root.alert-active ? 276px : root.edge-w);
+    width: root.edge-w;
     height: root.mode == 2 ? 242px : root.mode == 1 ? (root.alert-active ? 54px : 28px) : (root.alert-active ? 28px : 6px);
+    property <length> pill-w: root.mode == 2 ? 468px : root.mode == 1 ? (root.alert-active ? 428px : 468px) : (root.alert-active ? 276px : 468px);
 
     in-out property <length> edge-w: 1280px;
     in-out property <float> day-progress: 0.5;
@@ -323,14 +324,92 @@ export component IslandWindow inherits Window {
         (root.show-media && root.media-playing) ? #61c9b2 :
         root.audio-on ? (root.audio-all-muted ? #ee886f : #61c9b2) : #eaa552;
 
+    // Full-width top 6px solid black bar so desktop wallpaper never shows beside the open notch.
     Rectangle {
         x: 0px; y: 0px;
-        width: parent.width; height: parent.height;
+        width: parent.width; height: 6px;
         background: #070809;
+    }
+
+    // MODE 0: FULL-WIDTH 6px EDGE BAR (Left: Focus/Day · Center: 5 colored resources · Right: Media/Audio)
+    if root.mode == 0 && !root.alert-active : Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        background: #070809;
+
+        // LEFT: compact 140px daily work progress (or day clock when 00:00:00 & idle)
+        Rectangle {
+            x: 16px; y: (parent.height - 3px) / 2;
+            width: 140px; height: 3px; border-radius: 1.5px; background: #101415; clip: true;
+            Rectangle {
+                x: 0px; y: 0px; height: parent.height; border-radius: 1.5px;
+                width: parent.width * max(0.03, min(1.0,
+                    (root.focus-running || root.focus-elapsed-secs > 0) ?
+                        (root.focus-target-label == "" ? 1.0 : root.focus-progress) : root.day-progress));
+                background: (root.focus-running || root.focus-elapsed-secs > 0) ?
+                    (root.focus-target-reached ? #61c9b2 : #f0b36a) : #2c3537;
+                opacity: (!root.focus-running && root.focus-elapsed-secs > 0) ? 0.45 : 1.0;
+                animate width { duration: 480ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                animate background { duration: 320ms; easing: ease-in-out; }
+                animate opacity { duration: 280ms; easing: ease-in-out; }
+            }
+        }
+
+        // CENTER: dead-centered compact 5-bar cluster (272px total) surrounded by calm black space
+        HorizontalLayout {
+            x: (parent.width - self.width) / 2; y: 0px;
+            width: 272px; height: parent.height;
+            spacing: 8px; cross-axis-alignment: center;
+            HairlineSeg { ratio: root.cpu-pct / 100.0; pct: root.cpu-pct; accent: #4eb9a2; pulse-on: root.pulse-on; }
+            HairlineSeg { ratio: root.ram-pct / 100.0; pct: root.ram-pct; accent: #a78bfa; pulse-on: root.pulse-on; }
+            HairlineSeg { ratio: root.disk-pct / 100.0; pct: root.disk-pct; accent: #60a5fa; pulse-on: root.pulse-on; }
+            HairlineSeg { ratio: root.net-ratio; net: true; active-net: root.net-kbps > 0; accent: #f0b36a; pulse-on: root.pulse-on; }
+            HairlineSeg { ratio: root.gpu-pct / 100.0; pct: root.gpu-pct; accent: #f472b6; pulse-on: root.pulse-on; }
+        }
+
+        // RIGHT: compact 140px SMTC Media progress + optional 14px Audio indicator
+        HorizontalLayout {
+            x: parent.width - self.width - 16px; y: 0px;
+            width: root.audio-on ? 160px : 140px; height: parent.height;
+            spacing: 6px; cross-axis-alignment: center; alignment: end;
+            Rectangle {
+                width: 140px; height: 3px; border-radius: 1.5px; background: #101415; clip: true;
+                if root.show-media && root.media-playing : Rectangle {
+                    x: parent.width - self.width; y: 0px; height: parent.height; border-radius: 1.5px;
+                    width: parent.width * max(0.06, min(1.0, root.media-has-timeline ? root.media-progress : 0.35));
+                    background: #61c9b2;
+                    opacity: root.media-has-timeline ? 1.0 : (root.pulse-on ? 0.9 : 0.35);
+                    animate width { duration: 480ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                    animate opacity { duration: 850ms; easing: ease-in-out; }
+                }
+            }
+            if root.audio-on : Rectangle {
+                width: 14px; height: 3px; border-radius: 1.5px;
+                background: root.audio-all-muted ? #ee886f : #61c9b2;
+            }
+        }
+    }
+
+    // Centered notch capsule (Mode 0 Alert, Mode 1 Hover/Peek, Mode 2 Expanded)
+    if root.mode > 0 || root.alert-active : Rectangle {
+        x: (parent.width - self.width) / 2; y: 0px;
+        width: root.pill-w; height: parent.height;
+        background: #070809;
+        border-bottom-left-radius: 10px;
+        border-bottom-right-radius: 10px;
         clip: true;
 
+        // Subtle side/bottom border tucked above y=0 so top merges seamlessly into the 6px black bar
+        Rectangle {
+            x: 0px; y: -1px; width: parent.width; height: parent.height + 1px;
+            background: transparent;
+            border-width: 1px;
+            border-color: root.alert-active ? #7c582b : #262928;
+            border-bottom-left-radius: 10px;
+            border-bottom-right-radius: 10px;
+        }
+
         // Soft contextual top sheen that smoothly shifts with active state
-        if root.mode > 0 || root.alert-active : Rectangle {
+        Rectangle {
             x: 0px; y: 0px; width: parent.width;
             height: root.mode == 2 ? 56px : parent.height;
             background: @linear-gradient(
@@ -352,78 +431,15 @@ export component IslandWindow inherits Window {
             }
         }
 
-        // MODE 0: FULL-WIDTH 6px EDGE BAR (Left: Focus/Day · Center: 5 colored resources · Right: Media/Audio)
-        if root.mode == 0 : Rectangle {
-            x: 0px; y: 0px; width: parent.width; height: parent.height;
-            opacity: root.mode == 0 ? 1.0 : 0.0;
-            animate opacity { duration: 160ms; easing: ease-out; }
-
-            if !root.alert-active : Rectangle {
-                x: 0px; y: 0px; width: parent.width; height: parent.height;
-
-                // LEFT: compact 140px daily work progress (or day clock when 00:00:00 & idle)
-                Rectangle {
-                    x: 16px; y: (parent.height - 3px) / 2;
-                    width: 140px; height: 3px; border-radius: 1.5px; background: #101415; clip: true;
-                    Rectangle {
-                        x: 0px; y: 0px; height: parent.height; border-radius: 1.5px;
-                        width: parent.width * max(0.03, min(1.0,
-                            (root.focus-running || root.focus-elapsed-secs > 0) ?
-                                (root.focus-target-label == "" ? 1.0 : root.focus-progress) : root.day-progress));
-                        background: (root.focus-running || root.focus-elapsed-secs > 0) ?
-                            (root.focus-target-reached ? #61c9b2 : #f0b36a) : #2c3537;
-                        opacity: (!root.focus-running && root.focus-elapsed-secs > 0) ? 0.45 : 1.0;
-                        animate width { duration: 480ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-                        animate background { duration: 320ms; easing: ease-in-out; }
-                        animate opacity { duration: 280ms; easing: ease-in-out; }
-                    }
-                }
-
-                // CENTER: dead-centered compact 5-bar cluster (272px total) surrounded by calm black space
-                HorizontalLayout {
-                    x: (parent.width - self.width) / 2; y: 0px;
-                    width: 272px; height: parent.height;
-                    spacing: 8px; cross-axis-alignment: center;
-                    HairlineSeg { ratio: root.cpu-pct / 100.0; pct: root.cpu-pct; accent: #4eb9a2; pulse-on: root.pulse-on; }
-                    HairlineSeg { ratio: root.ram-pct / 100.0; pct: root.ram-pct; accent: #a78bfa; pulse-on: root.pulse-on; }
-                    HairlineSeg { ratio: root.disk-pct / 100.0; pct: root.disk-pct; accent: #60a5fa; pulse-on: root.pulse-on; }
-                    HairlineSeg { ratio: root.net-ratio; net: true; active-net: root.net-kbps > 0; accent: #f0b36a; pulse-on: root.pulse-on; }
-                    HairlineSeg { ratio: root.gpu-pct / 100.0; pct: root.gpu-pct; accent: #f472b6; pulse-on: root.pulse-on; }
-                }
-
-                // RIGHT: compact 140px SMTC Media progress + optional 14px Audio indicator
-                HorizontalLayout {
-                    x: parent.width - self.width - 16px; y: 0px;
-                    width: root.audio-on ? 160px : 140px; height: parent.height;
-                    spacing: 6px; cross-axis-alignment: center; alignment: end;
-                    Rectangle {
-                        width: 140px; height: 3px; border-radius: 1.5px; background: #101415; clip: true;
-                        if root.show-media && root.media-playing : Rectangle {
-                            x: parent.width - self.width; y: 0px; height: parent.height; border-radius: 1.5px;
-                            width: parent.width * max(0.06, min(1.0, root.media-has-timeline ? root.media-progress : 0.35));
-                            background: #61c9b2;
-                            opacity: root.media-has-timeline ? 1.0 : (root.pulse-on ? 0.9 : 0.35);
-                            animate width { duration: 480ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-                            animate opacity { duration: 850ms; easing: ease-in-out; }
-                        }
-                    }
-                    if root.audio-on : Rectangle {
-                        width: 14px; height: 3px; border-radius: 1.5px;
-                        background: root.audio-all-muted ? #ee886f : #61c9b2;
-                    }
-                }
-            }
-
-            // Alert / Pin flash
-            if root.alert-active : HorizontalLayout {
-                x: 10px; y: 0px; width: parent.width - 20px; height: parent.height;
-                spacing: 7px; cross-axis-alignment: center; alignment: center;
-                PulseDot { dot-color: root.beacon-color; pulse-on: root.pulse-on; core: 5px; }
-                Text {
-                    text: root.alert-text;
-                    color: #f6e1c4; font-size: 11px; font-weight: 600;
-                    max-width: 230px; vertical-alignment: center; overflow: elide;
-                }
+        // Alert / Pin flash (Mode 0)
+        if root.mode == 0 && root.alert-active : HorizontalLayout {
+            x: 10px; y: 0px; width: parent.width - 20px; height: parent.height;
+            spacing: 7px; cross-axis-alignment: center; alignment: center;
+            PulseDot { dot-color: root.beacon-color; pulse-on: root.pulse-on; core: 5px; }
+            Text {
+                text: root.alert-text;
+                color: #f6e1c4; font-size: 11px; font-weight: 600;
+                max-width: 230px; vertical-alignment: center; overflow: elide;
             }
         }
 

@@ -27,6 +27,24 @@ pub fn compute_island_rect(
     (x, y, w, h)
 }
 
+/// Keep the top `6px` AppBar strip full-monitor-width solid black while the centered notch drops below it.
+pub fn compute_notch_geometry(
+    full: Area,
+    pill_logical_w: f32,
+    logical_h: f32,
+    dpi_scale: f32,
+    top_offset_logical: i32,
+) -> (i32, i32, i32, i32, i32, i32, i32) {
+    let scale = dpi_scale.clamp(0.75, 4.0);
+    let win_w = full.w.max(80);
+    let win_h = (logical_h * scale).round().max(4.0) as i32;
+    let off = (top_offset_logical.clamp(0, 48) as f32 * scale).round() as i32;
+    let bar_h = (6.0 * scale).round().max(4.0) as i32;
+    let pill_w = (pill_logical_w * scale).round().max(80.0).min(win_w as f32) as i32;
+    let pill_x_rel = (win_w - pill_w) / 2;
+    (full.x, full.y + off, win_w, win_h, pill_x_rel, pill_w, bar_h)
+}
+
 pub fn is_rect_fullscreen(fg: Area, full_monitor: Area) -> bool {
     if fg.w <= 0 || fg.h <= 0 || full_monitor.w <= 0 || full_monitor.h <= 0 {
         return false;
@@ -160,7 +178,7 @@ pub fn foreground_hwnd() -> usize {
 
 #[cfg(not(feature = "ui-test"))]
 mod win {
-    use super::{compute_island_rect, is_true_fullscreen};
+    use super::{compute_island_rect, compute_notch_geometry, is_true_fullscreen};
     use crate::layout::Area;
     use std::{
         mem::{size_of, transmute},
@@ -177,9 +195,10 @@ mod win {
                     DwmSetWindowAttribute,
                 },
                 Gdi::{
+                    CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject,
                     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST,
                     MONITORINFO, MonitorFromWindow, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME,
-                    RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow,
+                    RDW_INVALIDATE, RDW_UPDATENOW, RGN_OR, RedrawWindow, SetWindowRgn,
                 },
             },
             UI::{
@@ -208,6 +227,8 @@ mod win {
     static ORIG_WNDPROC: AtomicUsize = AtomicUsize::new(0);
     static APPBAR_HWND: AtomicUsize = AtomicUsize::new(0);
     static APPBAR_HEIGHT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+    static LAST_RGN_SIG: std::sync::Mutex<(usize, i32, i32, i32, i32, i32)> =
+        std::sync::Mutex::new((0, 0, 0, 0, 0, 0));
 
     const ABM_NEW: u32 = 0;
     const ABM_REMOVE: u32 = 1;
@@ -494,11 +515,20 @@ mod win {
             if hwnd.is_null() {
                 return false;
             }
-            let mut r = RECT::default();
-            if GetWindowRect(hwnd, &mut r) == 0 {
+            // Window spans full monitor width to keep the 6px top bar black, so hit-test ONLY the centered pill.
+            let Some((_, _, full)) = monitor_info(monitor_index) else {
                 return false;
-            }
-            p.x >= r.left - 4 && p.x <= r.right + 4 && p.y >= r.top - 4 && p.y <= r.bottom + 4
+            };
+            let dpi = GetDpiForWindow(hwnd).max(96) as f32;
+            let scale = (dpi / 96.0).clamp(0.75, 4.0);
+            let (pw, ph) = match mode {
+                2 => (468.0f32, 242.0f32),
+                1 if alert_active => (428.0, 54.0),
+                1 => (468.0, 28.0),
+                _ => (276.0, 28.0),
+            };
+            let (rx, ry, rw, rh) = compute_island_rect(full, pw, ph, scale, 0);
+            p.x >= rx - 4 && p.x <= rx + rw + 4 && p.y >= ry - 4 && p.y <= ry + rh + 4
         }
     }
 
@@ -563,7 +593,7 @@ mod win {
         }
     }
 
-    fn apply_dwm_frame(hwnd: HWND, alert_active: bool, logical_h: f32) {
+    fn apply_dwm_frame(hwnd: HWND, _alert_active: bool, _logical_h: f32) {
         unsafe {
             let dark: i32 = 1;
             let _ = DwmSetWindowAttribute(
@@ -572,32 +602,64 @@ mod win {
                 (&dark as *const i32).cast(),
                 size_of::<i32>() as u32,
             );
-            let full_edge = logical_h <= 10.0;
-            let corner: i32 = if full_edge {
-                DWMWCP_DONOTROUND
-            } else {
-                DWMWCP_ROUND
-            };
+            // Always keep square DWM frame + no outer border; SetWindowRgn shapes the centered notch.
+            let corner: i32 = DWMWCP_DONOTROUND;
             let _ = DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_WINDOW_CORNER_PREFERENCE as u32,
                 (&corner as *const i32).cast(),
                 size_of::<i32>() as u32,
             );
-            // COLORREF is 0x00BBGGRR; DWMWA_COLOR_NONE (0xFFFFFFFE) keeps the 6px edge bar flush.
-            let border: u32 = if full_edge {
-                0xFFFF_FFFE
-            } else if alert_active {
-                0x002B_587C
-            } else {
-                0x0028_2926
-            };
+            let border: u32 = 0xFFFF_FFFE;
             let _ = DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_BORDER_COLOR as u32,
                 (&border as *const u32).cast(),
                 size_of::<u32>() as u32,
             );
+        }
+    }
+
+    /// Clip the full-width Island window to a T-shape: full-width 6px black bar + centered rounded notch.
+    /// Everything outside the notch below `bar_h` passes clicks and hovers straight through to apps below.
+    fn apply_notch_region(
+        hwnd: HWND,
+        win_w: i32,
+        win_h: i32,
+        bar_h: i32,
+        pill_x_rel: i32,
+        pill_w: i32,
+        rad: i32,
+        force: bool,
+    ) {
+        let is_notch = win_h > bar_h + 2;
+        let sig = if is_notch {
+            (hwnd as usize, win_w, win_h, bar_h, pill_x_rel, pill_w)
+        } else {
+            (hwnd as usize, win_w, bar_h, 0, 0, 0)
+        };
+        if let Ok(mut last) = LAST_RGN_SIG.lock() {
+            if !force && *last == sig {
+                return;
+            }
+            *last = sig;
+        }
+        unsafe {
+            if !is_notch {
+                SetWindowRgn(hwnd, null_mut(), 1);
+                return;
+            }
+            let r_top = CreateRectRgn(0, 0, win_w, bar_h);
+            // Start pill above y=0 so its top corners fuse square into the 6px black strip.
+            let r_pill = CreateRoundRectRgn(pill_x_rel, -rad, pill_x_rel + pill_w, win_h, rad * 2, rad * 2);
+            let r_out = CreateRectRgn(0, 0, 0, 0);
+            CombineRgn(r_out, r_top, r_pill, RGN_OR);
+            DeleteObject(r_top as _);
+            DeleteObject(r_pill as _);
+            // OS takes ownership of r_out on success; only delete on failure.
+            if SetWindowRgn(hwnd, r_out, 1) == 0 {
+                DeleteObject(r_out as _);
+            }
         }
     }
 
@@ -609,8 +671,7 @@ mod win {
     ) -> Option<(i32, i32)> {
         let (_, _, full) = monitor_info(monitor_index)?;
         let scale = unsafe { GetDpiForSystem().max(96) as f32 / 96.0 };
-        let (x, y, _, _) = compute_island_rect(full, logical_w, logical_h, scale, top_offset);
-        let x = if logical_h <= 10.0 { full.x } else { x };
+        let (x, y, _, _, _, _, _) = compute_notch_geometry(full, logical_w, logical_h, scale, top_offset);
         Some((x, y))
     }
 
@@ -646,8 +707,9 @@ mod win {
             };
             let dpi = GetDpiForWindow(hwnd).max(96) as f32;
             let scale = dpi / 96.0;
-            let (x, y, w, h) = compute_island_rect(full, logical_w, logical_h, scale, top_offset);
-            let (x, w) = if logical_h <= 10.0 { (full.x, full.w) } else { (x, w) };
+            let (x, y, w, h, pill_x_rel, pill_w, bar_h) =
+                compute_notch_geometry(full, logical_w, logical_h, scale, top_offset);
+            let rad = (10.0 * scale).round().max(6.0) as i32;
             let mut r = RECT::default();
             let rect_drifted = GetWindowRect(hwnd, &mut r) == 0
                 || (r.left - x).abs() > 1
@@ -665,10 +727,12 @@ mod win {
                     h,
                     SWP_NOACTIVATE | SWP_FRAMECHANGED,
                 );
+                apply_notch_region(hwnd, w, h, bar_h, pill_x_rel, pill_w, rad, true);
                 ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 force_full_redraw(hwnd);
                 true
             } else {
+                apply_notch_region(hwnd, w, h, bar_h, pill_x_rel, pill_w, rad, false);
                 SetWindowPos(
                     hwnd,
                     HWND_TOPMOST,
@@ -710,13 +774,15 @@ mod win {
             };
             let dpi = GetDpiForWindow(hwnd).max(96) as f32;
             let scale = dpi / 96.0;
-            let (x, y, w, h) = compute_island_rect(full, logical_w, logical_h, scale, top_offset);
-            let (x, w) = if logical_h <= 10.0 { (full.x, full.w) } else { (x, w) };
+            let (x, y, w, h, pill_x_rel, pill_w, bar_h) =
+                compute_notch_geometry(full, logical_w, logical_h, scale, top_offset);
+            let rad = (10.0 * scale).round().max(6.0) as i32;
             let mut flags = SWP_NOACTIVATE;
             if style_changed {
                 flags |= SWP_FRAMECHANGED;
             }
             SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, flags);
+            apply_notch_region(hwnd, w, h, bar_h, pill_x_rel, pill_w, rad, style_changed);
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             if style_changed {
                 force_full_redraw(hwnd);
@@ -740,11 +806,17 @@ mod tests {
     #[test]
     fn island_rect_centers_on_negative_and_hidpi_monitor() {
         let mon = Area::new(-1920, 0, 1920, 1040);
+        let _ = compute_notch_geometry;
         let (x, y, w, h) = compute_island_rect(mon, 160.0, 28.0, 1.25, 6);
         assert_eq!(w, 200);
         assert_eq!(h, 35);
         assert_eq!(x, -1920 + (1920 - 200) / 2);
         assert_eq!(y, 8);
+        // Full-width top strip stays 1920px wide while centered 468px notch drops down to 28px/242px.
+        let (nx, ny, nw, nh, px, pw, bh) = compute_notch_geometry(mon, 468.0, 28.0, 1.25, 0);
+        assert_eq!((nx, ny, nw, nh, bh), (-1920, 0, 1920, 35, 8));
+        assert_eq!(pw, 585);
+        assert_eq!(px, (1920 - 585) / 2);
     }
 
     #[test]
