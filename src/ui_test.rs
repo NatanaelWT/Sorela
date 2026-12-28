@@ -160,9 +160,19 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                 ui.set_popup(0);
                 ui.invoke_navigate(8);
                 ui.set_toast("".into());
+                ui.set_update_available(true);
+                ui.set_update_busy(true);
+                ui.set_update_installing(true);
+                ui.set_update_progress(0.62);
+                ui.set_update_status("Mengunduh: 19.8 / 32.0 MB (62%)".into());
             }
             8 => {
                 snapshot(&ui, "settings");
+                ui.set_update_available(false);
+                ui.set_update_busy(false);
+                ui.set_update_installing(false);
+                ui.set_update_progress(0.0);
+                ui.set_update_status("Versi terpasang: v0.18.2".into());
                 ui.window().set_size(slint::LogicalSize::new(940., 644.));
                 ui.invoke_navigate(0);
             }

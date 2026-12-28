@@ -19,14 +19,33 @@ pub struct UpdateInfo {
     pub version: String,
     pub exe_url: String,
     pub sha_url: String,
+    pub exe_size: u64,
 }
 
 #[derive(Clone, Debug)]
 pub enum UpdateEvent {
     UpToDate(String),
     Available(UpdateInfo),
+    Progress { downloaded: u64, total: u64 },
+    Verifying(String),
     Installing(String),
     Error(String),
+}
+
+pub fn format_download_progress(downloaded: u64, total: u64) -> (f32, String) {
+    let mb = 1024.0 * 1024.0;
+    let dl_mb = downloaded as f64 / mb;
+    if total > 0 {
+        let tot_mb = total as f64 / mb;
+        let ratio = (downloaded as f64 / total as f64).clamp(0.0, 1.0) as f32;
+        let pct = (ratio * 100.0).round() as i32;
+        (
+            ratio,
+            format!("Mengunduh: {dl_mb:.1} / {tot_mb:.1} MB ({pct}%)"),
+        )
+    } else {
+        (0.0, format!("Mengunduh: {dl_mb:.1} MB…"))
+    }
 }
 
 pub fn valid_repo(repo: &str) -> bool {
@@ -111,9 +130,11 @@ fn check_latest(repo: &str) -> Result<Option<UpdateInfo>, String> {
         "$ErrorActionPreference='Stop'; \
          [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; \
          $r = Invoke-RestMethod -Uri '{url}' -Headers @{{'User-Agent'='Sorela/{APP_VERSION}';'Accept'='application/vnd.github+json'}} -TimeoutSec 12; \
-         $exe = ($r.assets | Where-Object {{ $_.name -eq 'Sorela.exe' }} | Select-Object -First 1).browser_download_url; \
+         $exeAsset = ($r.assets | Where-Object {{ $_.name -eq 'Sorela.exe' }} | Select-Object -First 1); \
+         $exe = $exeAsset.browser_download_url; \
+         $size = if ($exeAsset.size) {{ [int64]$exeAsset.size }} else {{ 0 }}; \
          $sha = ($r.assets | Where-Object {{ $_.name -eq 'Sorela.exe.sha256' }} | Select-Object -First 1).browser_download_url; \
-         Write-Output (\"$($r.tag_name)|$exe|$sha\")"
+         Write-Output (\"$($r.tag_name)|$exe|$sha|$size\")"
     );
     let out = Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
@@ -132,6 +153,7 @@ fn check_latest(repo: &str) -> Result<Option<UpdateInfo>, String> {
     let tag = cols.next().unwrap_or("").trim();
     let exe_url = cols.next().unwrap_or("").trim();
     let sha_url = cols.next().unwrap_or("").trim();
+    let exe_size: u64 = cols.next().unwrap_or("0").trim().parse().unwrap_or(0);
     if tag.is_empty() {
         return Err("Respons rilis GitHub tidak lengkap.".into());
     }
@@ -145,6 +167,7 @@ fn check_latest(repo: &str) -> Result<Option<UpdateInfo>, String> {
         version: tag.trim_start_matches(['v', 'V']).to_string(),
         exe_url: exe_url.to_string(),
         sha_url: sha_url.to_string(),
+        exe_size,
     }))
 }
 
@@ -152,7 +175,7 @@ fn check_latest(repo: &str) -> Result<Option<UpdateInfo>, String> {
 pub fn spawn_install(info: UpdateInfo, data_dir: PathBuf) -> Receiver<UpdateEvent> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        match download_and_launch_swap(&info, &data_dir) {
+        match download_and_launch_swap(&info, &data_dir, &tx) {
             Ok(()) => {
                 let _ = tx.send(UpdateEvent::Installing(info.version));
             }
@@ -165,7 +188,11 @@ pub fn spawn_install(info: UpdateInfo, data_dir: PathBuf) -> Receiver<UpdateEven
 }
 
 #[cfg(not(feature = "ui-test"))]
-fn download_and_launch_swap(info: &UpdateInfo, data_dir: &Path) -> Result<(), String> {
+fn download_and_launch_swap(
+    info: &UpdateInfo,
+    data_dir: &Path,
+    tx: &mpsc::Sender<UpdateEvent>,
+) -> Result<(), String> {
     if !valid_github_asset_url(&info.exe_url) || !valid_github_asset_url(&info.sha_url) {
         return Err("URL unduhan update tidak valid.".into());
     }
@@ -190,16 +217,48 @@ fn download_and_launch_swap(info: &UpdateInfo, data_dir: &Path) -> Result<(), St
     let expected =
         parse_sha256_text(&sha_raw).ok_or_else(|| "Format checksum SHA-256 tidak valid.".to_string())?;
 
-    let dl_exe = Command::new(curl)
-        .args(["-fsSL", "--max-time", "180", "-o"])
+    let _ = std::fs::remove_file(&new_exe);
+    let _ = tx.send(UpdateEvent::Progress {
+        downloaded: 0,
+        total: info.exe_size,
+    });
+    let mut child = Command::new(curl)
+        .args(["-fsSL", "--max-time", "360", "-o"])
         .arg(&new_exe)
         .arg(&info.exe_url)
         .creation_flags(CREATE_NO_WINDOW)
-        .status()
+        .spawn()
         .map_err(|_| "Gagal mengunduh binary update.".to_string())?;
-    if !dl_exe.success() {
+    let mut last_sent = 0u64;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                let cur = std::fs::metadata(&new_exe).map(|m| m.len()).unwrap_or(0);
+                if cur != last_sent {
+                    last_sent = cur;
+                    let _ = tx.send(UpdateEvent::Progress {
+                        downloaded: cur,
+                        total: info.exe_size,
+                    });
+                }
+                thread::sleep(std::time::Duration::from_millis(150));
+            }
+            Err(_) => return Err("Gagal memantau proses unduhan update.".to_string()),
+        }
+    };
+    if !status.success() {
+        let _ = std::fs::remove_file(&new_exe);
         return Err("Gagal mengunduh Sorela.exe terbaru.".into());
     }
+    let final_size = std::fs::metadata(&new_exe)
+        .map(|m| m.len())
+        .unwrap_or(info.exe_size);
+    let _ = tx.send(UpdateEvent::Progress {
+        downloaded: final_size,
+        total: info.exe_size.max(final_size),
+    });
+    let _ = tx.send(UpdateEvent::Verifying(info.version.clone()));
 
     let hash_out = Command::new("powershell.exe")
         .args([
@@ -319,5 +378,15 @@ mod tests {
         assert!(s.contains("if ($copied)"));
         assert!(s.contains("finally {"));
         assert!(s.contains(r"Start-Process -FilePath 'C:\App''s\Sorela.exe' -WorkingDirectory 'C:\App''s'"));
+
+        let (r0, t0) = format_download_progress(0, 0);
+        assert_eq!(r0, 0.0);
+        assert_eq!(t0, "Mengunduh: 0.0 MB…");
+        let (r1, t1) = format_download_progress(16 * 1024 * 1024, 32 * 1024 * 1024);
+        assert!((r1 - 0.5).abs() < 0.001);
+        assert_eq!(t1, "Mengunduh: 16.0 / 32.0 MB (50%)");
+        let (r2, t2) = format_download_progress(40 * 1024 * 1024, 32 * 1024 * 1024);
+        assert_eq!(r2, 1.0);
+        assert!(t2.contains("(100%)"));
     }
 }

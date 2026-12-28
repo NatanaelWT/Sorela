@@ -745,6 +745,8 @@ impl App {
             return;
         }
         ui.set_update_busy(true);
+        ui.set_update_installing(false);
+        ui.set_update_progress(0.0);
         if manual {
             ui.set_update_status("Memeriksa rilis terbaru di GitHub…".into());
         }
@@ -759,7 +761,10 @@ impl App {
             return;
         };
         ui.set_update_busy(true);
-        ui.set_update_status(format!("Mengunduh & memverifikasi v{}…", info.version).into());
+        ui.set_update_installing(true);
+        ui.set_update_progress(0.0);
+        let (_, label) = updater::format_download_progress(0, info.exe_size);
+        ui.set_update_status(label.into());
         self.info(ui, &format!("Mengunduh pembaruan v{}…", info.version), false);
         self.update_rx = Some(updater::spawn_install(info, self.dir.clone()));
     }
@@ -2392,36 +2397,68 @@ impl App {
                 self.start_update_check(ui, false);
             }
         }
-        let update_event = self.update_rx.as_ref().and_then(|rx| match rx.try_recv() {
-            Ok(ev) => Some(Ok(ev)),
-            Err(std::sync::mpsc::TryRecvError::Empty) => None,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err(())),
-        });
-        if let Some(res) = update_event {
-            self.update_rx = None;
-            ui.set_update_busy(false);
-            if let Ok(ev) = res {
-                match ev {
-                    updater::UpdateEvent::UpToDate(v) => {
-                        self.pending_update = None;
-                        ui.set_update_available(false);
-                        ui.set_update_status(format!("Sudah versi terbaru (v{v}).").into());
-                    }
-                    updater::UpdateEvent::Available(info) => {
-                        let ver = info.version.clone();
-                        self.pending_update = Some(info);
-                        ui.set_update_available(true);
-                        ui.set_update_status(format!("Versi baru v{ver} tersedia.").into());
-                    }
-                    updater::UpdateEvent::Installing(ver) => {
-                        ui.set_update_status(format!("Memasang v{ver} & membuka ulang…").into());
-                        let _ = slint::quit_event_loop();
-                    }
-                    updater::UpdateEvent::Error(msg) => {
-                        ui.set_update_status(msg.as_str().into());
+        let mut update_done = false;
+        let mut update_events = Vec::new();
+        if let Some(ref rx) = self.update_rx {
+            loop {
+                match rx.try_recv() {
+                    Ok(ev) => update_events.push(ev),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        update_done = true;
+                        break;
                     }
                 }
             }
+        }
+        for ev in update_events {
+            match ev {
+                updater::UpdateEvent::UpToDate(v) => {
+                    update_done = true;
+                    self.pending_update = None;
+                    ui.set_update_available(false);
+                    ui.set_update_installing(false);
+                    ui.set_update_progress(0.0);
+                    ui.set_update_status(format!("Sudah versi terbaru (v{v}).").into());
+                }
+                updater::UpdateEvent::Available(info) => {
+                    update_done = true;
+                    let ver = info.version.clone();
+                    self.pending_update = Some(info);
+                    ui.set_update_available(true);
+                    ui.set_update_installing(false);
+                    ui.set_update_progress(0.0);
+                    ui.set_update_status(format!("Versi baru v{ver} tersedia.").into());
+                }
+                updater::UpdateEvent::Progress { downloaded, total } => {
+                    let (ratio, label) = updater::format_download_progress(downloaded, total);
+                    ui.set_update_installing(true);
+                    ui.set_update_progress(ratio);
+                    ui.set_update_status(label.into());
+                }
+                updater::UpdateEvent::Verifying(ver) => {
+                    ui.set_update_installing(true);
+                    ui.set_update_progress(1.0);
+                    ui.set_update_status(format!("Memverifikasi SHA-256 v{ver}…").into());
+                }
+                updater::UpdateEvent::Installing(ver) => {
+                    update_done = true;
+                    ui.set_update_installing(true);
+                    ui.set_update_progress(1.0);
+                    ui.set_update_status(format!("Memasang v{ver} & membuka ulang…").into());
+                    let _ = slint::quit_event_loop();
+                }
+                updater::UpdateEvent::Error(msg) => {
+                    update_done = true;
+                    ui.set_update_installing(false);
+                    ui.set_update_progress(0.0);
+                    ui.set_update_status(msg.as_str().into());
+                }
+            }
+        }
+        if update_done {
+            self.update_rx = None;
+            ui.set_update_busy(false);
         }
         if self.last_tick.elapsed() < Duration::from_secs(1) {
             self.sync_island(ui, false);
