@@ -212,7 +212,7 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                 ui.invoke_windows_change("layout".into(), 4);
                 assert_eq!(ui.get_active_layout(), 4);
                 ui.invoke_windows_change("shift".into(), 0);
-                assert!(!ui.get_use_shift());
+                assert!(ui.get_use_shift());
                 ui.invoke_windows_change("gap".into(), 14);
                 assert_eq!(ui.get_layout_gap(), 14);
                 ui.window().set_size(slint::LogicalSize::new(1110., 742.));
@@ -221,7 +221,7 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                 snapshot(&ui, "zones-grid");
                 ui.invoke_windows_change("layout".into(), 3);
                 ui.invoke_windows_change("shift".into(), 1);
-                ui.invoke_windows_change("gap".into(), 8);
+                ui.invoke_windows_change("gap".into(), 0);
                 ui.set_toast("".into());
             }
             17 => {

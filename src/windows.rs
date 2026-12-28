@@ -853,11 +853,7 @@ impl Engine {
         }
     }
     fn modifier(&self) -> bool {
-        key_down(if self.options.shift {
-            VK_SHIFT
-        } else {
-            VK_CONTROL
-        })
+        key_down(VK_SHIFT)
     }
     fn follow(&mut self) {
         let pressed = self.modifier();

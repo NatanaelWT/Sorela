@@ -75,6 +75,7 @@ impl Default for Options {
 }
 impl Options {
     pub fn normalize(&mut self) {
+        self.shift = true;
         self.layout = self.layout.clamp(0, 6);
         self.gap = self.gap.clamp(0, 32);
         self.split = self.split.clamp(30, 70);

@@ -1009,7 +1009,7 @@ impl App {
         match what {
             "pin" => opts.pin = !opts.pin,
             "zones" => opts.zones = !opts.zones,
-            "shift" => opts.shift = value != 0,
+            "shift" => opts.shift = true,
             "layout" => opts.layout = value,
             "gap" => opts.gap = value,
             "split" => opts.split = value,
