@@ -1,0 +1,213 @@
+import { ListView } from "std-widgets.slint";
+import { C, T, Mono, Panel, Btn, Field, SegTrack, SegBtn, Empty } from "parts.slint";
+
+export struct KeylogSessionItem {
+    app: string,
+    title: string,
+    time-label: string,
+    keys-label: string,
+    text: string,
+}
+
+export struct KeylogRawItem {
+    id: int,
+    time-label: string,
+    app: string,
+    title: string,
+    key-label: string,
+    is-typing: bool,
+}
+
+export component KeylogPanel inherits VerticalLayout {
+    in-out property <bool> enabled: true;
+    in-out property <int> tab: 0;       // 0=Sesi Teks, 1=Log Tombol
+    in-out property <int> range: 0;     // 0=Hari ini, 1=Semua
+    in-out property <string> filter: "";
+    in-out property <int> today-count: 0;
+    in-out property <int> total-count: 0;
+    in-out property <int> app-count: 0;
+    in-out property <string> wpm-label: "Siap";
+    in-out property <[KeylogSessionItem]> sessions;
+    in-out property <[KeylogRawItem]> rows;
+
+    callback toggle-enabled();
+    callback refresh-list();
+    callback clear-history();
+    callback export-csv();
+    callback copy-text(string);
+    callback filter-changed(string);
+
+    spacing: 12px;
+
+    // Top controls + live stats card
+    Panel {
+        height: 92px;
+        VerticalLayout {
+            padding: 12px; spacing: 10px;
+            HorizontalLayout {
+                spacing: 8px; cross-axis-alignment: center;
+                Btn {
+                    height: 30px;
+                    primary: root.enabled;
+                    danger: !root.enabled;
+                    label: root.enabled ? "Pencatatan Aktif" : "Pencatatan Dijeda";
+                    clicked => { root.toggle-enabled(); }
+                }
+                Rectangle {
+                    height: 28px; border-radius: 7px; background: C.surface;
+                    border-width: 1px; border-color: C.line;
+                    width: stat-row.preferred-width + 18px;
+                    stat-row := HorizontalLayout {
+                        x: 9px; y: 0px; width: parent.width - 18px; height: parent.height;
+                        spacing: 10px; cross-axis-alignment: center;
+                        Mono { text: "Hari ini: " + root.today-count; font-size: 11px; color: C.ink; }
+                        Rectangle { width: 1px; height: 12px; background: C.line; }
+                        Mono { text: "Total: " + root.total-count; font-size: 11px; color: C.muted; }
+                        Rectangle { width: 1px; height: 12px; background: C.line; }
+                        Mono { text: root.app-count + " app"; font-size: 11px; color: C.muted; }
+                        Rectangle { width: 1px; height: 12px; background: C.line; }
+                        Mono { text: root.wpm-label; font-size: 11px; color: C.teal; font-weight: 600; }
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                SegTrack {
+                    SegBtn { label: "Hari ini"; active: root.range == 0; clicked => { root.range = 0; root.refresh-list(); } }
+                    SegBtn { label: "Semua"; active: root.range == 1; clicked => { root.range = 1; root.refresh-list(); } }
+                }
+                SegTrack {
+                    SegBtn { label: "Sesi Teks"; active: root.tab == 0; clicked => { root.tab = 0; root.refresh-list(); } }
+                    SegBtn { label: "Log Tombol"; active: root.tab == 1; clicked => { root.tab = 1; root.refresh-list(); } }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px; cross-axis-alignment: center;
+                Field {
+                    horizontal-stretch: 1; height: 30px;
+                    hint: "Cari aplikasi, judul jendela, tombol, atau teks ketikan…";
+                    value <=> root.filter;
+                    edited => { root.filter-changed(root.filter); }
+                }
+                Btn { height: 30px; quiet: true; label: "Segarkan"; clicked => { root.refresh-list(); } }
+                Btn { height: 30px; quiet: true; glyph: @image-url("icons/disk.svg"); label: "Ekspor CSV"; clicked => { root.export-csv(); } }
+                Btn { height: 30px; danger: true; glyph: @image-url("icons/delete.svg"); label: "Hapus"; clicked => { root.clear-history(); } }
+            }
+        }
+    }
+
+    // Main SQLite log list
+    Panel {
+        vertical-stretch: 1;
+        clip: true;
+
+        if root.tab == 0 : VerticalLayout {
+            padding: 10px; spacing: 6px;
+            if root.sessions.length == 0 : Empty {
+                vertical-stretch: 1;
+                glyph: @image-url("icons/keyboard.svg");
+                title: "Belum ada sesi ketikan tersimpan";
+                detail: "Ketikan di aplikasi apa pun otomatis tercatat ke SQLite saat pencatatan aktif.";
+            }
+            if root.sessions.length > 0 : ListView {
+                vertical-stretch: 1;
+                for s in root.sessions : Rectangle {
+                    height: max(62px, ses-col.preferred-height + 16px);
+                    background: ses-t.has-hover ? C.hover : transparent;
+                    Rectangle { x: 10px; y: parent.height - 1px; width: parent.width - 20px; height: 1px; background: C.line; opacity: 0.65; }
+                    ses-t := TouchArea {
+                        clicked => { root.copy-text(s.text); }
+                    }
+                    ses-col := VerticalLayout {
+                        x: 10px; y: 8px; width: parent.width - 20px; spacing: 5px;
+                        HorizontalLayout {
+                            height: 20px; spacing: 8px; cross-axis-alignment: center;
+                            Rectangle {
+                                height: 19px; border-radius: 5px; background: C.pale;
+                                border-width: 1px; border-color: C.line;
+                                width: app-lbl.preferred-width + 12px;
+                                app-lbl := T {
+                                    x: 6px; y: 0px; height: parent.height;
+                                    text: s.app == "" ? "Sistem" : s.app;
+                                    font-size: 10.5px; font-weight: 600; color: C.teal;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            T {
+                                text: s.title == "" ? "-" : s.title;
+                                font-size: 11.5px; color: C.muted; horizontal-stretch: 1; overflow: elide;
+                            }
+                            Mono { text: s.keys-label; font-size: 10.5px; color: C.muted; }
+                            Mono { text: s.time-label; font-size: 10.5px; color: C.muted; }
+                            Btn {
+                                height: 20px; quiet: true; glyph: @image-url("icons/copy.svg"); label: "Salin";
+                                clicked => { root.copy-text(s.text); }
+                            }
+                        }
+                        Mono {
+                            text: s.text;
+                            font-size: 12px; color: C.ink;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.tab == 1 : VerticalLayout {
+            padding: 0px; spacing: 0px;
+            // Table header
+            Rectangle {
+                height: 30px; background: C.dark ? #161b19 : #f5f1e8;
+                Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: C.line; }
+                HorizontalLayout {
+                    x: 14px; y: 0px; width: parent.width - 28px; height: parent.height;
+                    spacing: 12px; cross-axis-alignment: center;
+                    T { width: 76px; text: "Waktu"; font-size: 11px; font-weight: 650; color: C.muted; }
+                    T { width: 92px; text: "Tombol"; font-size: 11px; font-weight: 650; color: C.muted; }
+                    T { width: 130px; text: "Aplikasi"; font-size: 11px; font-weight: 650; color: C.muted; }
+                    T { horizontal-stretch: 1; text: "Judul Jendela"; font-size: 11px; font-weight: 650; color: C.muted; }
+                }
+            }
+            if root.rows.length == 0 : Empty {
+                vertical-stretch: 1;
+                glyph: @image-url("icons/keyboard.svg");
+                title: "Belum ada log tombol";
+                detail: "Belum ada tombol yang tercatat sesuai filter saat ini.";
+            }
+            if root.rows.length > 0 : ListView {
+                vertical-stretch: 1;
+                for r[idx] in root.rows : Rectangle {
+                    height: 30px;
+                    background: Math.mod(idx, 2) == 1 ? (C.dark ? #161a18 : #faf7f0) : transparent;
+                    HorizontalLayout {
+                        x: 14px; y: 0px; width: parent.width - 28px; height: parent.height;
+                        spacing: 12px; cross-axis-alignment: center;
+                        Mono { width: 76px; text: r.time-label; font-size: 11px; color: C.muted; }
+                        HorizontalLayout {
+                            width: 92px; alignment: start; cross-axis-alignment: center;
+                            Rectangle {
+                                height: 21px; border-radius: 5px;
+                                width: min(88px, key-lbl.preferred-width + 12px);
+                                background: r.is-typing ? C.pale : C.surface;
+                                border-width: 1px; border-color: r.is-typing ? C.teal : C.line;
+                                key-lbl := Mono {
+                                    x: 6px; y: 0px; width: parent.width - 12px; height: parent.height;
+                                    text: r.key-label; font-size: 10.5px; font-weight: 600;
+                                    color: r.is-typing ? C.teal : C.ink;
+                                    vertical-alignment: center; overflow: elide;
+                                }
+                            }
+                        }
+                        T {
+                            width: 130px; text: r.app == "" ? "Sistem" : r.app;
+                            font-size: 11.5px; font-weight: 550; color: C.ink; overflow: elide;
+                        }
+                        T {
+                            horizontal-stretch: 1; text: r.title == "" ? "-" : r.title;
+                            font-size: 11.5px; color: C.muted; overflow: elide;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

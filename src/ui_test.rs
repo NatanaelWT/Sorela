@@ -468,8 +468,25 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
             }
             39 => {
                 snapshot_win(island_ui.window(), "island-ctx-date");
-                let mut a = state.borrow_mut();
-                a.prefs.audio.enabled = true;
+                {
+                    let mut a = state.borrow_mut();
+                    a.prefs.audio.enabled = true;
+                    a.keylogger.push_sample_in_app(
+                        &[b'H' as u16, b'A' as u16, b'L' as u16, b'O' as u16, 0x20, b'S' as u16, b'O' as u16, b'R' as u16, b'E' as u16, b'L' as u16, b'A' as u16],
+                        "Notepad",
+                        "Catatan_Kerja.txt",
+                    );
+                }
+                ui.set_keylog_tab(0);
+                ui.invoke_navigate(12);
+            }
+            40 => {
+                snapshot(&ui, "keylog-sessions");
+                ui.set_keylog_tab(1);
+            }
+            41 => {
+                snapshot(&ui, "keylog-raw");
+                let a = state.borrow();
                 let saved = Settings::read(&a.dir).unwrap();
                 assert_eq!(saved.windows, a.prefs.windows);
                 assert_eq!(saved.audio, a.prefs.audio);

@@ -27,6 +27,7 @@ pub struct Settings {
     pub island_monitor: i32,
     pub island_bar_mode: i32,
     pub island_top_offset: i32,
+    pub keylogger_enabled: bool,
     pub windows: crate::layout::Options,
     pub layout_presets: Vec<crate::layout::LayoutPreset>,
     pub audio: crate::audio::AudioOptions,
@@ -54,6 +55,7 @@ impl Default for Settings {
             island_monitor: 0,
             island_bar_mode: 0,
             island_top_offset: 0,
+            keylogger_enabled: true,
             windows: Default::default(),
             layout_presets: Vec::new(),
             audio: Default::default(),
@@ -219,7 +221,20 @@ impl Store {
                 target TEXT NOT NULL,
                 chrome_profile TEXT NOT NULL DEFAULT '',
                 PRIMARY KEY(workspace_id, monitor_index, zone_index)
-            );",
+            );
+            CREATE TABLE IF NOT EXISTS keylogs(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts_ms INTEGER NOT NULL,
+                day TEXT NOT NULL,
+                app TEXT NOT NULL DEFAULT '',
+                title TEXT NOT NULL DEFAULT '',
+                vk INTEGER NOT NULL,
+                label TEXT NOT NULL,
+                ch TEXT NOT NULL DEFAULT '',
+                typing INTEGER NOT NULL DEFAULT 1
+            );
+            CREATE INDEX IF NOT EXISTS keylogs_day_ts ON keylogs(day, ts_ms DESC);
+            CREATE INDEX IF NOT EXISTS keylogs_ts ON keylogs(ts_ms DESC);",
         )?;
         // Non-destructive column migration for pre-v0.4 and pre-unified-agenda databases.
         let mut cols = Vec::new();
@@ -803,6 +818,107 @@ impl Store {
         let mut rows = stmt.query_map([end_ts], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
         Ok(rows.next().transpose()?)
     }
+    pub fn insert_keylogs(&mut self, entries: &[crate::keylogger::KeylogEntry]) -> Result<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let tx = self.0.transaction()?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO keylogs(ts_ms, day, app, title, vk, label, ch, typing) VALUES(?,?,?,?,?,?,?,?)",
+            )?;
+            for e in entries {
+                stmt.execute(params![
+                    e.timestamp_ms,
+                    e.day,
+                    e.app,
+                    e.window_title,
+                    i32::from(e.vk_code),
+                    e.label,
+                    e.ch,
+                    i32::from(e.typing_key),
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    pub fn query_keylogs(
+        &self,
+        day_filter: Option<&str>,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<KeylogDbRow>> {
+        let lim = limit.clamp(1, 5000) as i64;
+        let q = query.trim().to_lowercase();
+        let mut stmt = match day_filter {
+            Some(_) => self.0.prepare(
+                "SELECT id, ts_ms, day, app, title, vk, label, ch, typing FROM keylogs WHERE day=? ORDER BY ts_ms DESC, id DESC LIMIT ?",
+            )?,
+            None => self.0.prepare(
+                "SELECT id, ts_ms, day, app, title, vk, label, ch, typing FROM keylogs ORDER BY ts_ms DESC, id DESC LIMIT ?",
+            )?,
+        };
+        let mut out = Vec::new();
+        let mapper = |r: &rusqlite::Row<'_>| {
+            Ok(KeylogDbRow {
+                id: r.get(0)?,
+                ts_ms: r.get(1)?,
+                day: r.get(2)?,
+                app: r.get(3)?,
+                title: r.get(4)?,
+                vk: r.get(5)?,
+                label: r.get(6)?,
+                ch: r.get(7)?,
+                typing: r.get::<_, i32>(8)? != 0,
+            })
+        };
+        let rows = if let Some(d) = day_filter {
+            stmt.query_map(params![d, lim], mapper)?
+        } else {
+            stmt.query_map(params![lim], mapper)?
+        };
+        for row in rows {
+            let row = row?;
+            if q.is_empty()
+                || row.app.to_lowercase().contains(&q)
+                || row.title.to_lowercase().contains(&q)
+                || row.label.to_lowercase().contains(&q)
+                || row.ch.to_lowercase().contains(&q)
+            {
+                out.push(row);
+            }
+        }
+        Ok(out)
+    }
+    pub fn keylog_stats(&self, day: &str) -> Result<KeylogStats> {
+        let today_count: i32 = self.0.query_row(
+            "SELECT COUNT(*) FROM keylogs WHERE day=?",
+            [day],
+            |r| r.get(0),
+        )?;
+        let total_count: i32 = self
+            .0
+            .query_row("SELECT COUNT(*) FROM keylogs", [], |r| r.get(0))?;
+        let app_count: i32 = self.0.query_row(
+            "SELECT COUNT(DISTINCT CASE WHEN app='' THEN 'Sistem' ELSE app END) FROM keylogs WHERE day=?",
+            [day],
+            |r| r.get(0),
+        )?;
+        Ok(KeylogStats {
+            today_count,
+            total_count,
+            app_count,
+        })
+    }
+    pub fn clear_keylogs(&self, day_filter: Option<&str>) -> Result<usize> {
+        let n = if let Some(d) = day_filter {
+            self.0.execute("DELETE FROM keylogs WHERE day=?", [d])?
+        } else {
+            self.0.execute("DELETE FROM keylogs", [])?
+        };
+        Ok(n)
+    }
     pub fn due(&self, now: i64) -> Result<Vec<(i32, String, i32, i64)>> {
         let mut stmt = self.0.prepare(
             "SELECT id,title,repeat,due FROM entries WHERE kind IN (1,3,4) AND (kind=4 OR remind=1) AND done=0 AND due>0 AND due<=? ORDER BY due",
@@ -1144,6 +1260,126 @@ pub fn local_time(secs: i64, fmt: &str) -> String {
         .map(|x| x.format(fmt).to_string())
         .unwrap_or_default()
 }
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeylogDbRow {
+    pub id: i32,
+    pub ts_ms: i64,
+    pub day: String,
+    pub app: String,
+    pub title: String,
+    pub vk: i32,
+    pub label: String,
+    pub ch: String,
+    pub typing: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeylogStats {
+    pub today_count: i32,
+    pub total_count: i32,
+    pub app_count: i32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeylogSession {
+    pub app: String,
+    pub title: String,
+    pub time_label: String,
+    pub key_count: usize,
+    pub text: String,
+}
+
+pub fn build_keylog_sessions(rows_newest_first: &[KeylogDbRow], gap_ms: i64) -> Vec<KeylogSession> {
+    let mut sessions: Vec<KeylogSession> = Vec::new();
+    let mut cur_app = String::new();
+    let mut cur_title = String::new();
+    let mut first_ts = 0i64;
+    let mut last_ts = 0i64;
+    let mut key_count = 0usize;
+    let mut buf = String::new();
+
+    let flush = |sessions: &mut Vec<KeylogSession>,
+                 app: &str,
+                 title: &str,
+                 first_ts: i64,
+                 last_ts: i64,
+                 key_count: usize,
+                 buf: &str| {
+        let trimmed = buf.trim();
+        if trimmed.is_empty() || key_count == 0 {
+            return;
+        }
+        let t0 = local_time(first_ts / 1000, "%H:%M:%S");
+        let t1 = local_time(last_ts / 1000, "%H:%M");
+        let time_label = if t0.starts_with(&t1) {
+            t0
+        } else {
+            format!("{t0} – {t1}")
+        };
+        sessions.push(KeylogSession {
+            app: app.to_string(),
+            title: title.to_string(),
+            time_label,
+            key_count,
+            text: trimmed.to_string(),
+        });
+    };
+
+    for row in rows_newest_first.iter().rev() {
+        let same_ctx = row.app == cur_app
+            && row.title == cur_title
+            && key_count > 0
+            && row.ts_ms.saturating_sub(last_ts) <= gap_ms;
+        if !same_ctx {
+            flush(&mut sessions, &cur_app, &cur_title, first_ts, last_ts, key_count, &buf);
+            cur_app.clone_from(&row.app);
+            cur_title.clone_from(&row.title);
+            first_ts = row.ts_ms;
+            last_ts = row.ts_ms;
+            key_count = 0;
+            buf.clear();
+        } else {
+            last_ts = row.ts_ms;
+        }
+        if !row.ch.is_empty() {
+            if row.ch == "\x08" {
+                buf.pop();
+            } else {
+                buf.push_str(&row.ch);
+            }
+            key_count += 1;
+        }
+    }
+    flush(&mut sessions, &cur_app, &cur_title, first_ts, last_ts, key_count, &buf);
+    sessions.reverse();
+    sessions
+}
+
+pub fn keylogs_to_csv(rows: &[KeylogDbRow]) -> String {
+    let esc = |s: &str| {
+        if s.contains([',', '"', '\n', '\r']) {
+            format!("\"{}\"", s.replace('"', "\"\""))
+        } else {
+            s.to_string()
+        }
+    };
+    let mut out = String::from("waktu,hari,aplikasi,jendela,tombol,teks,ketikan\n");
+    for r in rows {
+        let t = local_time(r.ts_ms / 1000, "%Y-%m-%d %H:%M:%S");
+        out.push_str(&format!(
+            "{},{},{},{},{},{},{}\n",
+            esc(&t),
+            esc(&r.day),
+            esc(&r.app),
+            esc(&r.title),
+            esc(&r.label),
+            esc(&r.ch),
+            if r.typing { "ya" } else { "tidak" }
+        ));
+    }
+    out
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1481,6 +1717,59 @@ mod tests {
         assert_eq!(s[0].chrome_profile, "Profile 3");
         drop(db2);
         let _ = fs::remove_file(&path2);
+        Ok(())
+    }
+    #[test]
+    fn keylogs_sqlite_sessions_csv_and_clear() -> Result<()> {
+        let mut db = mem();
+        let now_ms = Local::now().timestamp_millis();
+        let day = Local::now().format("%Y-%m-%d").to_string();
+        let mk = |offset: i64, app: &str, title: &str, vk: u16, label: &str, ch: &str| {
+            crate::keylogger::KeylogEntry {
+                timestamp_ms: now_ms + offset,
+                day: day.clone(),
+                time_label: "12:00:00".into(),
+                app: app.into(),
+                window_title: title.into(),
+                vk_code: vk,
+                scan_code: vk as u32,
+                label: label.into(),
+                ch: ch.into(),
+                typing_key: true,
+            }
+        };
+        let batch = vec![
+            mk(0, "Notepad", "Catatan.txt", 0x48, "H", "h"),
+            mk(100, "Notepad", "Catatan.txt", 0x41, "A", "a"),
+            mk(200, "Notepad", "Catatan.txt", 0x58, "X", "x"),
+            mk(300, "Notepad", "Catatan.txt", 0x08, "Back", "\x08"),
+            mk(400, "Notepad", "Catatan.txt", 0x49, "I", "i"),
+            mk(60_000, "Chrome", "Docs", 0x4F, "O", "o"),
+            mk(60_100, "Chrome", "Docs", 0x4B, "K", "k"),
+        ];
+        db.insert_keylogs(&batch)?;
+        let stats = db.keylog_stats(&day)?;
+        assert_eq!(stats.today_count, 7);
+        assert_eq!(stats.total_count, 7);
+        assert_eq!(stats.app_count, 2);
+
+        let rows = db.query_keylogs(Some(&day), "", 100)?;
+        assert_eq!(rows.len(), 7);
+        let sessions = build_keylog_sessions(&rows, 45_000);
+        assert_eq!(sessions.len(), 2);
+        assert_eq!(sessions[0].app, "Chrome");
+        assert_eq!(sessions[0].text, "ok");
+        assert_eq!(sessions[1].app, "Notepad");
+        assert_eq!(sessions[1].text, "hai");
+
+        let filtered = db.query_keylogs(None, "chrome", 100)?;
+        assert_eq!(filtered.len(), 2);
+        let csv = keylogs_to_csv(&filtered);
+        assert!(csv.contains("Chrome,Docs,O,o,ya"));
+
+        let removed = db.clear_keylogs(Some(&day))?;
+        assert_eq!(removed, 7);
+        assert_eq!(db.keylog_stats(&day)?.total_count, 0);
         Ok(())
     }
 }

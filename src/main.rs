@@ -441,6 +441,7 @@ impl App {
         ui.set_island_show_media(self.prefs.island_show_media);
         ui.set_island_monitor(self.prefs.island_monitor);
         ui.set_island_bar_mode(self.prefs.island_bar_mode);
+        ui.set_keylog_enabled(self.prefs.keylogger_enabled);
         if ui.get_page() == 8 && ui.get_monitor_choices().row_count() == 0 {
             let mons: Vec<MonitorChoice> = windows::list_monitors()
                 .into_iter()
@@ -1384,6 +1385,10 @@ impl App {
         if page == LINK && ui.get_ws_tab() == 0 {
             self.sync_workspace(ui)?;
         }
+        if page == 12 {
+            self.flush_keylogs(ui)?;
+            self.sync_keylog_view(ui)?;
+        }
         self.sync_island_lists();
         Ok(())
     }
@@ -2292,6 +2297,68 @@ impl App {
         isl.set_keylogger_recent(snap.recent_text.into());
         isl.set_keylogger_last_time(snap.last_time.into());
     }
+    fn flush_keylogs(&mut self, ui: &MainWindow) -> Result<()> {
+        let batch = self.keylogger.drain_pending();
+        if !batch.is_empty() {
+            self.db.insert_keylogs(&batch)?;
+            if ui.get_page() == 12 && ui.window().is_visible() {
+                self.sync_keylog_view(ui)?;
+            }
+        }
+        Ok(())
+    }
+    fn toggle_keylogger(&mut self, ui: &MainWindow) -> Result<()> {
+        let next = self.keylogger.toggle_enabled();
+        let mut prefs = self.prefs.clone();
+        prefs.keylogger_enabled = next;
+        prefs.write(&self.dir)?;
+        self.prefs = prefs;
+        ui.set_keylog_enabled(next);
+        self.sync_island(ui, false);
+        Ok(())
+    }
+    fn sync_keylog_view(&self, ui: &MainWindow) -> Result<()> {
+        let day_str = self.day.clone();
+        let stats = self.db.keylog_stats(&day_str)?;
+        ui.set_keylog_enabled(self.prefs.keylogger_enabled);
+        ui.set_keylog_today_count(stats.today_count);
+        ui.set_keylog_total_count(stats.total_count);
+        ui.set_keylog_app_count(stats.app_count);
+        ui.set_keylog_wpm_label(self.keylogger.snapshot().status_text.into());
+
+        let day_filter = if ui.get_keylog_range() == 0 {
+            Some(day_str.as_str())
+        } else {
+            None
+        };
+        let q = ui.get_keylog_filter();
+        let rows = self.db.query_keylogs(day_filter, q.as_str(), 1200)?;
+        let sessions: Vec<KeylogSessionItem> = store::build_keylog_sessions(&rows, 45_000)
+            .into_iter()
+            .map(|s| KeylogSessionItem {
+                app: s.app.into(),
+                title: s.title.into(),
+                time_label: s.time_label.into(),
+                keys_label: format!("{} tombol", s.key_count).into(),
+                text: s.text.into(),
+            })
+            .collect();
+        let raw_items: Vec<KeylogRawItem> = rows
+            .into_iter()
+            .take(500)
+            .map(|r| KeylogRawItem {
+                id: r.id,
+                time_label: store::local_time(r.ts_ms / 1000, "%H:%M:%S").into(),
+                app: r.app.into(),
+                title: r.title.into(),
+                key_label: r.label.into(),
+                is_typing: r.typing,
+            })
+            .collect();
+        ui.set_keylog_sessions(model(sessions));
+        ui.set_keylog_rows(model(raw_items));
+        Ok(())
+    }
     fn sync_disk_treemap(&self, ui: &MainWindow) {
         let Some(ref res) = self.disk_scan else {
             ui.set_disk_treemap_rects(model(Vec::new()));
@@ -2527,7 +2594,11 @@ impl App {
             return Ok(());
         }
         self.last_tick = now;
+        self.flush_keylogs(ui)?;
         self.sync_island(ui, false);
+        if ui.get_page() == 12 && ui.window().is_visible() {
+            ui.set_keylog_wpm_label(self.keylogger.snapshot().status_text.into());
+        }
         if ui.get_page() == 9 && ui.window().is_visible() {
             ui.set_pin_count(windows::status().pinned);
         }
@@ -3348,8 +3419,55 @@ fn start() -> Result<()> {
         let p = ui.get_disk_selected_path().to_string();
         if !p.is_empty() {
             app.native.copy(&p)?;
-            app.info(ui, "Path disalin ke clipboard.", false);
+            app.info(ui, "Alamat disalin.", false);
         }
+        Ok(())
+    });
+    bind!(on_keylog_toggle, || |app, ui| app.toggle_keylogger(ui));
+    bind!(on_keylog_refresh, || |app, ui| {
+        app.flush_keylogs(ui)?;
+        app.sync_keylog_view(ui)
+    });
+    bind!(on_keylog_filter_changed, |_s| |app, ui| app.sync_keylog_view(ui));
+    bind!(on_keylog_copy_text, |txt| |app, ui| {
+        if !txt.is_empty() {
+            app.native.copy(&txt)?;
+            app.info(ui, "Teks ketikan disalin.", false);
+        }
+        Ok(())
+    });
+    bind!(on_keylog_export_csv, || |app, ui| {
+        app.flush_keylogs(ui)?;
+        let day_str = app.day.clone();
+        let day_filter = if ui.get_keylog_range() == 0 {
+            Some(day_str.as_str())
+        } else {
+            None
+        };
+        let rows = app
+            .db
+            .query_keylogs(day_filter, ui.get_keylog_filter().as_str(), 5000)?;
+        let csv = store::keylogs_to_csv(&rows);
+        let name = format!("sorela-ketikan-{day_str}.csv");
+        if let Some(dest) = native::pick_csv_save_path(&name)? {
+            std::fs::write(&dest, csv)?;
+            app.info(ui, "Log ketikan CSV berhasil disimpan.", false);
+        }
+        Ok(())
+    });
+    bind!(on_keylog_clear, || |app, ui| {
+        app.flush_keylogs(ui)?;
+        let day_str = app.day.clone();
+        let day_filter = if ui.get_keylog_range() == 0 {
+            Some(day_str.as_str())
+        } else {
+            None
+        };
+        app.db.clear_keylogs(day_filter)?;
+        app.keylogger.clear_entries();
+        app.sync_keylog_view(ui)?;
+        app.sync_island(ui, false);
+        app.info(ui, "Riwayat ketikan dibersihkan.", false);
         Ok(())
     });
     bind!(on_disk_trash_selected, || |app, ui| {
@@ -3928,11 +4046,7 @@ fn start() -> Result<()> {
         let state = state.clone();
         let weak = ui.as_weak();
         island_ui.on_keylogger_toggle(move || {
-            with_app(&state, &weak, |app, ui| {
-                app.keylogger.toggle_enabled();
-                app.sync_island(ui, false);
-                Ok(())
-            })
+            with_app(&state, &weak, |app, ui| app.toggle_keylogger(ui))
         });
     }
     {
@@ -4103,13 +4217,22 @@ fn start() -> Result<()> {
         }
         let _ = island_ui.show();
     }
-    state.borrow_mut().keylogger.install();
-    state.borrow_mut().sync_island(&ui, true);
+    {
+        let mut a = state.borrow_mut();
+        a.keylogger.set_enabled(a.prefs.keylogger_enabled);
+        a.keylogger.install();
+        a.sync_island(&ui, true);
+    }
     #[cfg(feature = "ui-test")]
     let _test = ui_test::exercise(&ui, &island_ui, &state);
     let result = slint::run_event_loop_until_quit();
-    state.borrow_mut().keylogger.stop();
-    state.borrow_mut().disk_scanner.cancel();
+    {
+        let mut a = state.borrow_mut();
+        let pending = a.keylogger.drain_pending();
+        let _ = a.db.insert_keylogs(&pending);
+        a.keylogger.stop();
+        a.disk_scanner.cancel();
+    }
     {
         let app = state.borrow();
         let _ = app

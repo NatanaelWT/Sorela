@@ -1,4 +1,4 @@
-// Global keyboard activity & WPM monitor (bounded in-memory ring buffer).
+// Global keyboard activity, WPM monitor, and buffered SQLite capture queue.
 // Uses Win32 WH_KEYBOARD_LL on a dedicated message-loop thread with zero input blocking.
 use chrono::Local;
 use std::{
@@ -9,7 +9,8 @@ use std::{
     },
 };
 
-const MAX_ENTRIES: usize = 120;
+const MAX_RAM_ENTRIES: usize = 120;
+const MAX_PENDING_DB: usize = 2000;
 const TYPING_ACTIVE_MS: i64 = 2_500;
 const WPM_WINDOW_MS: i64 = 12_000;
 const REPEAT_DEBOUNCE_MS: i64 = 65;
@@ -17,10 +18,14 @@ const REPEAT_DEBOUNCE_MS: i64 = 65;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeylogEntry {
     pub timestamp_ms: i64,
+    pub day: String,
     pub time_label: String,
+    pub app: String,
+    pub window_title: String,
     pub vk_code: u16,
     pub scan_code: u32,
     pub label: String,
+    pub ch: String,
     pub typing_key: bool,
 }
 
@@ -64,8 +69,7 @@ pub fn format_vk_label(vk: u16) -> String {
         0x2D => "Ins".into(),
         0x2E => "Del".into(),
         0x5B | 0x5C => "Win".into(),
-        0x30..=0x39 => ((vk as u8) as char).to_string(),
-        0x41..=0x5A => ((vk as u8) as char).to_string(),
+        0x30..=0x39 | 0x41..=0x5A => ((vk as u8) as char).to_string(),
         0x60..=0x69 => format!("Num{}", vk - 0x60),
         0x70..=0x87 => format!("F{}", vk - 0x6F),
         0xBA => ";".into(),
@@ -80,6 +84,45 @@ pub fn format_vk_label(vk: u16) -> String {
         0xDD => "]".into(),
         0xDE => "'".into(),
         _ => format!("K{vk:02X}"),
+    }
+}
+
+/// Convert virtual key + modifier flags to readable character text without mutating dead-key state.
+pub fn resolve_key_char(vk: u16, shift: bool, caps: bool, ctrl: bool, alt: bool) -> String {
+    if ctrl || alt {
+        return String::new();
+    }
+    match vk {
+        0x08 => "\x08".into(),
+        0x09 => "\t".into(),
+        0x0D => "\n".into(),
+        0x20 => " ".into(),
+        0x41..=0x5A => {
+            let upper = shift ^ caps;
+            let b = if upper { vk as u8 } else { (vk as u8) + 32 };
+            (b as char).to_string()
+        }
+        0x30..=0x39 => {
+            let shifted = [")", "!", "@", "#", "$", "%", "^", "&", "*", "("];
+            if shift {
+                shifted[(vk - 0x30) as usize].into()
+            } else {
+                ((vk as u8) as char).to_string()
+            }
+        }
+        0x60..=0x69 => format!("{}", vk - 0x60),
+        0xBA => (if shift { ":" } else { ";" }).into(),
+        0xBB => (if shift { "+" } else { "=" }).into(),
+        0xBC => (if shift { "<" } else { "," }).into(),
+        0xBD => (if shift { "_" } else { "-" }).into(),
+        0xBE => (if shift { ">" } else { "." }).into(),
+        0xBF => (if shift { "?" } else { "/" }).into(),
+        0xC0 => (if shift { "~" } else { "`" }).into(),
+        0xDB => (if shift { "{" } else { "[" }).into(),
+        0xDC => (if shift { "|" } else { "\\" }).into(),
+        0xDD => (if shift { "}" } else { "]" }).into(),
+        0xDE => (if shift { "\"" } else { "'" }).into(),
+        _ => String::new(),
     }
 }
 
@@ -162,6 +205,9 @@ fn format_recent_keys(entries: &[KeylogEntry]) -> String {
 struct SharedState {
     enabled: AtomicBool,
     entries: Mutex<VecDeque<KeylogEntry>>,
+    pending_db: Mutex<Vec<KeylogEntry>>,
+    #[cfg(not(feature = "ui-test"))]
+    last_window: Mutex<(usize, String, String)>,
     #[cfg(not(feature = "ui-test"))]
     thread_id: std::sync::atomic::AtomicU32,
 }
@@ -175,10 +221,15 @@ impl SharedState {
             {
                 return;
             }
-            if guard.len() >= MAX_ENTRIES {
+            if guard.len() >= MAX_RAM_ENTRIES {
                 guard.pop_front();
             }
-            guard.push_back(entry);
+            guard.push_back(entry.clone());
+        }
+        if let Ok(mut dbq) = self.pending_db.try_lock()
+            && dbq.len() < MAX_PENDING_DB
+        {
+            dbq.push(entry);
         }
     }
 }
@@ -205,7 +256,9 @@ impl Keylogger {
             .get_or_init(|| {
                 Arc::new(SharedState {
                     enabled: AtomicBool::new(true),
-                    entries: Mutex::new(VecDeque::with_capacity(MAX_ENTRIES)),
+                    entries: Mutex::new(VecDeque::with_capacity(MAX_RAM_ENTRIES)),
+                    pending_db: Mutex::new(Vec::new()),
+                    last_window: Mutex::new((0, String::new(), String::new())),
                     thread_id: std::sync::atomic::AtomicU32::new(0),
                 })
             })
@@ -213,7 +266,8 @@ impl Keylogger {
         #[cfg(feature = "ui-test")]
         let shared = Arc::new(SharedState {
             enabled: AtomicBool::new(true),
-            entries: Mutex::new(VecDeque::with_capacity(MAX_ENTRIES)),
+            entries: Mutex::new(VecDeque::with_capacity(MAX_RAM_ENTRIES)),
+            pending_db: Mutex::new(Vec::new()),
         });
         Self {
             shared,
@@ -240,6 +294,17 @@ impl Keylogger {
         if let Ok(mut guard) = self.shared.entries.lock() {
             guard.clear();
         }
+        if let Ok(mut dbq) = self.shared.pending_db.lock() {
+            dbq.clear();
+        }
+    }
+
+    pub fn drain_pending(&self) -> Vec<KeylogEntry> {
+        self.shared
+            .pending_db
+            .lock()
+            .map(|mut g| std::mem::take(&mut *g))
+            .unwrap_or_default()
     }
 
     pub fn snapshot(&self) -> KeylogSnapshot {
@@ -256,17 +321,28 @@ impl Keylogger {
 
     #[cfg(feature = "ui-test")]
     pub fn push_sample(&self, vks: &[u16]) {
-        let now_ms = Local::now().timestamp_millis();
-        let now_label = Local::now().format("%H:%M:%S").to_string();
+        self.push_sample_in_app(vks, "Code", "Sorela - main.rs");
+    }
+
+    #[cfg(feature = "ui-test")]
+    pub fn push_sample_in_app(&self, vks: &[u16], app: &str, title: &str) {
+        let now = Local::now();
+        let now_ms = now.timestamp_millis();
+        let day = now.format("%Y-%m-%d").to_string();
+        let now_label = now.format("%H:%M:%S").to_string();
         let n = vks.len() as i64;
         for (idx, &vk) in vks.iter().enumerate() {
             let offset_ms = (n - 1 - idx as i64) * 180;
             self.shared.push_entry(KeylogEntry {
                 timestamp_ms: now_ms - offset_ms,
+                day: day.clone(),
                 time_label: now_label.clone(),
+                app: app.into(),
+                window_title: title.into(),
                 vk_code: vk,
                 scan_code: vk as u32,
                 label: format_vk_label(vk),
+                ch: resolve_key_char(vk, false, false, false, false),
                 typing_key: is_typing_vk(vk),
             });
         }
@@ -294,10 +370,7 @@ impl Keylogger {
 
     #[cfg(not(feature = "ui-test"))]
     pub fn stop(&mut self) {
-        let tid = self
-            .shared
-            .thread_id
-            .swap(0, Ordering::SeqCst);
+        let tid = self.shared.thread_id.swap(0, Ordering::SeqCst);
         if tid != 0 {
             win::post_quit(tid);
         }
@@ -318,14 +391,68 @@ mod win {
     use super::*;
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::{
-        Foundation::{LPARAM, LRESULT, WPARAM},
-        System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
-        UI::WindowsAndMessaging::{
-            CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, MSG,
-            PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
-            WH_KEYBOARD_LL, WM_KEYDOWN, WM_QUIT, WM_SYSKEYDOWN,
+        Foundation::{CloseHandle, HWND, LPARAM, LRESULT, WPARAM},
+        System::{
+            LibraryLoader::GetModuleHandleW,
+            Threading::{
+                GetCurrentThreadId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+                QueryFullProcessImageNameW,
+            },
+        },
+        UI::{
+            Input::KeyboardAndMouse::{
+                GetKeyState, VK_CAPITAL, VK_CONTROL, VK_MENU, VK_SHIFT,
+            },
+            WindowsAndMessaging::{
+                CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW,
+                GetWindowTextW, GetWindowThreadProcessId, HC_ACTION, KBDLLHOOKSTRUCT, MSG,
+                PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
+                WH_KEYBOARD_LL, WM_KEYDOWN, WM_QUIT, WM_SYSKEYDOWN,
+            },
         },
     };
+
+    fn resolve_foreground(shared: &SharedState) -> (String, String) {
+        unsafe {
+            let hwnd: HWND = GetForegroundWindow();
+            let raw = hwnd as usize;
+            if raw == 0 {
+                return (String::new(), String::new());
+            }
+            if let Ok(cache) = shared.last_window.try_lock()
+                && cache.0 == raw
+            {
+                return (cache.1.clone(), cache.2.clone());
+            }
+            let mut tbuf = [0u16; 160];
+            let tlen = GetWindowTextW(hwnd, tbuf.as_mut_ptr(), 160).max(0) as usize;
+            let title = String::from_utf16_lossy(&tbuf[..tlen]).trim().to_string();
+
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            let mut app = String::new();
+            if pid != 0 {
+                let proc_h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+                if !proc_h.is_null() {
+                    let mut pbuf = [0u16; 260];
+                    let mut plen = 260u32;
+                    if QueryFullProcessImageNameW(proc_h, 0, pbuf.as_mut_ptr(), &mut plen) != 0 {
+                        let path = String::from_utf16_lossy(&pbuf[..plen as usize]);
+                        app = std::path::Path::new(&path)
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .map(crate::store::friendly_app_name)
+                            .unwrap_or_default();
+                    }
+                    let _ = CloseHandle(proc_h);
+                }
+            }
+            if let Ok(mut cache) = shared.last_window.try_lock() {
+                *cache = (raw, app.clone(), title.clone());
+            }
+            (app, title)
+        }
+    }
 
     unsafe extern "system" fn ll_keyboard_proc(
         code: i32,
@@ -340,13 +467,22 @@ mod win {
         {
             let kb = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
             let vk = kb.vkCode as u16;
+            let (app, window_title) = resolve_foreground(shared);
+            let shift = unsafe { (GetKeyState(VK_SHIFT as i32) & (0x8000u16 as i16)) != 0 };
+            let caps = unsafe { (GetKeyState(VK_CAPITAL as i32) & 1) != 0 };
+            let ctrl = unsafe { (GetKeyState(VK_CONTROL as i32) & (0x8000u16 as i16)) != 0 };
+            let alt = unsafe { (GetKeyState(VK_MENU as i32) & (0x8000u16 as i16)) != 0 };
             let now = Local::now();
             shared.push_entry(KeylogEntry {
                 timestamp_ms: now.timestamp_millis(),
+                day: now.format("%Y-%m-%d").to_string(),
                 time_label: now.format("%H:%M:%S").to_string(),
+                app,
+                window_title,
                 vk_code: vk,
                 scan_code: kb.scanCode,
                 label: format_vk_label(vk),
+                ch: resolve_key_char(vk, shift, caps, ctrl, alt),
                 typing_key: is_typing_vk(vk),
             });
         }
@@ -386,23 +522,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn vk_labels_and_wpm_metrics_work() {
+    fn vk_labels_chars_and_wpm_metrics_work() {
         assert_eq!(format_vk_label(0x41), "A");
         assert_eq!(format_vk_label(0x20), "Spasi");
         assert_eq!(format_vk_label(0x0D), "Enter");
         assert_eq!(format_vk_label(0x70), "F1");
+        assert_eq!(resolve_key_char(0x41, false, false, false, false), "a");
+        assert_eq!(resolve_key_char(0x41, true, false, false, false), "A");
+        assert_eq!(resolve_key_char(0x41, true, true, false, false), "a");
+        assert_eq!(resolve_key_char(0x31, true, false, false, false), "!");
+        assert_eq!(resolve_key_char(0x43, false, false, true, false), "");
         assert!(is_typing_vk(0x41));
         assert!(!is_typing_vk(0x11));
 
         let now = 1_000_000i64;
-        // 15 chars typed over 3.0 seconds = 3 words / 0.05 min = 60 WPM
         let entries: Vec<KeylogEntry> = (0..15)
             .map(|i| KeylogEntry {
                 timestamp_ms: now - 3_000 + i * 200,
+                day: "2026-12-29".into(),
                 time_label: "10:15:00".into(),
+                app: "Code".into(),
+                window_title: "main.rs".into(),
                 vk_code: 0x41 + (i as u16 % 26),
                 scan_code: i as u32,
                 label: format_vk_label(0x41 + (i as u16 % 26)),
+                ch: "a".into(),
                 typing_key: true,
             })
             .collect();
@@ -413,15 +557,19 @@ mod tests {
         assert!(snap.recent_text.contains("·"));
         assert_eq!(snap.last_time, "10:15:00");
 
-        // After 5 seconds idle, typing_active turns false while history stays visible
         let idle = compute_typing_metrics(&entries, true, now + 5_000);
         assert!(!idle.typing_active);
         assert_eq!(idle.status_text, "Siap");
         assert!(!idle.recent_text.is_empty());
 
-        // Paused state
         let paused = compute_typing_metrics(&entries, false, now);
         assert_eq!(paused.status_text, "Dijeda");
         assert!(!paused.typing_active);
+
+        let kl = Keylogger::new();
+        kl.shared.push_entry(entries[0].clone());
+        let drained = kl.drain_pending();
+        assert_eq!(drained.len(), 1);
+        assert!(kl.drain_pending().is_empty());
     }
 }

@@ -1072,11 +1072,19 @@ export component IslandWindow inherits Window {
                         }
                     }
                     Rectangle { width: 1px; height: 12px; background: #202628; }
-                    Text {
-                        text: root.keylogger-recent;
-                        font-family: "Cascadia Mono"; font-size: 9.5px;
-                        color: root.keylogger-recent == "Belum ada ketikan" ? #5f6764 : #dce2e0;
-                        horizontal-stretch: 1; overflow: elide; vertical-alignment: center;
+                    Rectangle {
+                        horizontal-stretch: 1; height: 22px; clip: true;
+                        Text {
+                            x: 0px; y: 0px; width: parent.width; height: parent.height;
+                            text: root.keylogger-recent;
+                            font-family: "Cascadia Mono"; font-size: 9.5px;
+                            color: root.keylogger-recent == "Belum ada ketikan" ? #5f6764 : (kl-open.has-hover ? #ffffff : #dce2e0);
+                            overflow: elide; vertical-alignment: center;
+                        }
+                        kl-open := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.open-main(12); }
+                        }
                     }
                     if root.keylogger-last-time != "" : Text {
                         text: root.keylogger-last-time;
