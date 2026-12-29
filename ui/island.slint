@@ -79,48 +79,6 @@ component PulseDot inherits Rectangle {
     }
 }
 
-component TypingIndicator inherits HorizontalLayout {
-    in property <bool> typing-active: false;
-    in property <float> wpm: 0.0;
-    in property <bool> show-wpm: true;
-    
-    // Animated typing pulse dot
-    PulseDot {
-        dot-color: #61c9b2;
-        pulse-on: root.typing-active;
-        core: 4px;
-    }
-    
-    // Status text with WPM
-    Text {
-        text: root.typing-active ?
-            (root.show-wpm ? "Ketik · " + wpm_str(root.wpm) + " WPM" : "Sedang mengetik") :
-            "Siap";
-        font-size: 10px; font-weight: 600;
-        color: root.typing-active ? (root.show-wpm ? #e8f4ec : #f4f8f7) : #7e8683;
-        vertical-alignment: center;
-        horizontal-stretch: 1;
-    }
-    
-    // Real-time typing animation bar
-    Rectangle {
-        x: (parent.width - self.width) / 2; y: 0px;
-        width: parent.width; height: parent.height;
-        background: root.typing-active ? #13221f : #111415;
-        border-radius: 100px;
-        animate background { duration: 180ms; easing: ease-out; }
-    }
-}
-
-fn wpm_str(wpm: float) -> string {
-    if wpm < 1.0 {
-        return format("0.{:.1}", wpm);
-    } else if wpm < 100.0 {
-        return format("{:.1}", wpm);
-    } else {
-        return format("{:.0}", wpm);
-    }
-}
 
 component GhostIcon inherits Rectangle {
     in property <image> glyph;
@@ -311,7 +269,7 @@ export component IslandWindow inherits Window {
     always-on-top: true;
     background: #070809;
     width: root.edge-w;
-    height: root.mode == 2 ? 242px :
+    height: root.mode == 2 ? 292px :
         root.mode == 1 ? (root.alert-active ? 54px : 28px) :
         (root.alert-active ? (root.bar-mode == 1 ? 54px : 28px) : root.bar-h);
     property <length> bar-h: root.bar-mode == 1 ? 28px : 6px;
@@ -363,9 +321,12 @@ export component IslandWindow inherits Window {
     in-out property <[IslandWorkspace]> workspaces;
     in-out property <int> right-slot-kind;      // 0=date, 1=reminder, 2=audio, 3=ambient, 4=pinned
     in-out property <string> right-slot-text;
-    in-out property <bool> keylogger-enabled;
+    in-out property <bool> keylogger-enabled: true;
     in-out property <bool> keylogger-actively-typing;
-    in-out property <float> keylogger-wpm;
+    in-out property <string> keylogger-wpm-short;
+    in-out property <string> keylogger-status: "Siap";
+    in-out property <string> keylogger-recent: "Belum ada ketikan";
+    in-out property <string> keylogger-last-time;
 
     callback hover-changed(bool);
     callback set-mode(int);
@@ -376,6 +337,8 @@ export component IslandWindow inherits Window {
     callback toggle-task(int);
     callback launch-workspace(int, string);
     callback right-slot-click();
+    callback keylogger-toggle();
+    callback keylogger-clear();
     callback open-main(int);
 
     property <color> beacon-color: root.alert-active ? #f0b36a :
@@ -394,17 +357,10 @@ export component IslandWindow inherits Window {
         }
     }
 
-// BAR MODE 0 (TIPIS 6px): minimal progress ticks + dead-centered 5-bar cluster
+    // BAR MODE 0 (TIPIS 6px): minimal progress ticks + dead-centered 5-bar cluster
     if root.bar-mode == 0 && root.mode == 0 && !root.alert-active : Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         background: #070809;
-
-        // KEYLOGGER: typing activity indicator
-        if root.keylogger-enabled : TypingIndicator {
-            typing-active: root.keylogger-actively-typing;
-            wpm: root.keylogger-wpm;
-            show-wpm: true;
-        }
 
         // LEFT: compact 140px daily work progress (or day clock when 00:00:00 & idle)
         Rectangle {
@@ -559,10 +515,31 @@ export component IslandWindow inherits Window {
             }
         }
 
-        // RIGHT WING: SMTC media controls + optional audio indicator + clock
+        // RIGHT WING: typing WPM chip (active) + SMTC media / smart contextual slot + optional audio dot + clock
         HorizontalLayout {
             x: parent.width - self.width - 10px; y: 0px; height: 28px;
             spacing: 5px; cross-axis-alignment: center; alignment: end;
+            if root.keylogger-enabled && root.keylogger-actively-typing && root.keylogger-wpm-short != "" : Rectangle {
+                height: 20px; width: wpm-row.preferred-width + 12px;
+                border-radius: 5px;
+                background: wpm-t.has-hover ? #19302b : #11221e;
+                border-width: 1px; border-color: #254740;
+                animate background { duration: 140ms; easing: ease-out; }
+                wpm-row := HorizontalLayout {
+                    x: 6px; y: 0px; width: parent.width - 12px; height: parent.height;
+                    spacing: 4px; cross-axis-alignment: center;
+                    Rectangle { width: 4px; height: 4px; border-radius: 2px; background: #61c9b2; }
+                    Text {
+                        text: root.keylogger-wpm-short;
+                        font-family: "Cascadia Mono"; font-size: 9.5px; font-weight: 650;
+                        color: #cdeee6; vertical-alignment: center;
+                    }
+                }
+                wpm-t := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.set-mode(2); }
+                }
+            }
             if root.show-media && root.media-has-session : HorizontalLayout {
                 spacing: 3px; cross-axis-alignment: center;
                 if root.media-playing : EqBars {
@@ -809,10 +786,10 @@ export component IslandWindow inherits Window {
             }
         }
 
-        // MODE 2: SINGLE CLEAN EXPANDED PANEL (Performa PC + Fokus + Media)
+        // MODE 2: SINGLE CLEAN EXPANDED PANEL (Performa PC + Fokus + Media + Ketik/WPM)
         if root.mode == 2 : VerticalLayout {
-            x: 16px; y: 12px; width: parent.width - 32px; height: parent.height - 26px;
-            spacing: 11px;
+            x: 16px; y: 12px; width: parent.width - 32px; height: parent.height - 24px;
+            spacing: 9px;
             opacity: root.mode == 2 ? 1.0 : 0.0;
             animate opacity { duration: 220ms; easing: ease-out; }
 
@@ -1062,18 +1039,55 @@ export component IslandWindow inherits Window {
                     }
                     nx-t := TouchArea { mouse-cursor: pointer; clicked => { root.toggle-task(root.top-tasks[0].id); } }
                 }
-                if root.keylogger-enabled : Rectangle {
-                    height: 36px; border-radius: 8px;
-                    background: #121617; clip: true;
-                    HorizontalLayout {
-                        padding: 6px; spacing: 6px; cross-axis-alignment: start;
-                        if root.recent-entries.length > 0 : Text {
-                            text: root.recent-entries[0].key_code.to_string() + " · " + root.recent-entries[0].timestamp.format("%H:%M:%S");
-                            font-size: 9.5px;
-                            color: #8c9390;
-                            font-family: "Cascadia Mono";
-                            vertical-alignment: center;
+            }
+
+            // Shared bottom strip: live typing WPM + recent keystrokes + clear toggle
+            Rectangle {
+                height: 28px; border-radius: 7px; background: #101415;
+                border-width: 1px; border-color: #1c2223; clip: true;
+                HorizontalLayout {
+                    x: 8px; y: 0px; width: parent.width - 12px; height: parent.height;
+                    spacing: 7px; cross-axis-alignment: center;
+                    Rectangle {
+                        height: 22px; width: ks-st.preferred-width + 4px; border-radius: 4px;
+                        background: ks-tg.has-hover ? #181e1f : transparent;
+                        ks-st := HorizontalLayout {
+                            x: 2px; y: 0px; width: parent.width - 4px; height: parent.height;
+                            spacing: 4px; cross-axis-alignment: center;
+                            PulseDot {
+                                dot-color: root.keylogger-actively-typing ? #61c9b2 : (root.keylogger-enabled ? #6e7673 : #ee886f);
+                                pulse-on: root.keylogger-actively-typing && root.pulse-on;
+                                core: 4.5px;
+                            }
+                            Text {
+                                text: root.keylogger-status;
+                                font-size: 10px; font-weight: 600;
+                                color: root.keylogger-actively-typing ? #cdeee6 : (root.keylogger-enabled ? #b4bcba : #ee886f);
+                                vertical-alignment: center;
+                            }
                         }
+                        ks-tg := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.keylogger-toggle(); }
+                        }
+                    }
+                    Rectangle { width: 1px; height: 12px; background: #202628; }
+                    Text {
+                        text: root.keylogger-recent;
+                        font-family: "Cascadia Mono"; font-size: 9.5px;
+                        color: root.keylogger-recent == "Belum ada ketikan" ? #5f6764 : #dce2e0;
+                        horizontal-stretch: 1; overflow: elide; vertical-alignment: center;
+                    }
+                    if root.keylogger-last-time != "" : Text {
+                        text: root.keylogger-last-time;
+                        font-family: "Cascadia Mono"; font-size: 9px;
+                        color: #6b7370; vertical-alignment: center;
+                    }
+                    if root.keylogger-last-time != "" : GhostIcon {
+                        width: 20px; height: 20px; icon-size: 10px;
+                        tint: #7b8380; hover-tint: #ffffff;
+                        glyph: @image-url("icons/reset.svg");
+                        clicked => { root.keylogger-clear(); }
                     }
                 }
             }

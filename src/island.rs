@@ -27,6 +27,10 @@ pub fn compute_island_rect(
     (x, y, w, h)
 }
 
+/// Expanded Island panel logical size (`Mode 2`).
+pub const EXPANDED_W: f32 = 468.0;
+pub const EXPANDED_H: f32 = 292.0;
+
 /// Returns logical height reserved for the full-width top AppBar (`0 = Tipis 6px`, `1 = Lengkap 28px`).
 pub fn bar_height_for_mode(bar_mode: i32) -> f32 {
     if bar_mode == 1 { 28.0 } else { 6.0 }
@@ -620,7 +624,7 @@ mod win {
             let dpi = GetDpiForWindow(hwnd).max(96) as f32;
             let scale = (dpi / 96.0).clamp(0.75, 4.0);
             let (pw, ph) = match mode {
-                2 => (468.0f32, 242.0f32),
+                2 => (super::EXPANDED_W, super::EXPANDED_H),
                 1 if alert_active => (428.0, 54.0),
                 1 => (468.0, 28.0),
                 _ => (276.0, 28.0),

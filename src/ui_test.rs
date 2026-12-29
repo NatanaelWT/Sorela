@@ -335,7 +335,9 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                 snapshot_win(island_ui.window(), "island-peek");
                 island_ui.set_alert_active(false);
                 island_ui.set_mode(2);
-                state.borrow_mut().sync_island(&ui, true);
+                let mut a = state.borrow_mut();
+                a.keylogger.push_sample(&[b'S' as u16, b'O' as u16, b'R' as u16, b'E' as u16, b'L' as u16, b'A' as u16]);
+                a.sync_island(&ui, true);
             }
             29 => {
                 snapshot_win(island_ui.window(), "island-now-media");

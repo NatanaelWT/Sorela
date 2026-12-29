@@ -342,22 +342,8 @@ struct App {
     island_alert_kind: i32,
     island_eq_step: u32,
     keylogger: keylogger::Keylogger,
-    keylogger_poller: Option<JoinHandle<()>>,
-    keylogger_typing_active: bool,
-    keylogger_wpm: f64,
-    keylogger_recent_entries: Vec<KeylogEntry>,
     island_pulse_step: u32,
     island_topmost_step: u32,
-
-#[derive(Debug, Clone)]
-struct KeylogEntry {
-    timestamp: chrono::DateTime<chrono::Local>,
-    key_code: u16,
-    virtual_key_code: u16,
-    scan_code: u32,
-    flags: u32,
-    is_extended: bool,
-}
     island_open_fg: usize,
     island_next_reminder: Option<String>,
     island_pinned_count: usize,
@@ -622,8 +608,7 @@ impl App {
         island::sync_appbar(island_mon, self.prefs.island_enabled, bar_h);
         let edge_w = island::monitor_logical_width(island_mon);
         isl.set_edge_w(edge_w);
-        isl.set_keylogger_enabled(self.prefs.island_enabled);
-        self.poll_keylogger();
+        self.poll_keylogger(&isl);
         let visible = self.prefs.island_enabled
             && !(self.prefs.island_hide_fullscreen && island::is_monitor_fullscreen(island_mon));
         #[cfg(not(feature = "ui-test"))]
@@ -670,7 +655,7 @@ impl App {
 
         let mode = isl.get_mode();
         let (lw, lh) = match mode {
-            2 => (468.0f32, 242.0f32),
+            2 => (island::EXPANDED_W, island::EXPANDED_H),
             1 if alert_active => (428.0, 54.0),
             1 if bar_mode == 1 => (468.0, bar_h),
             1 => (468.0, 28.0),
@@ -2298,58 +2283,16 @@ impl App {
         self.sync_disk_files(ui, ui.get_disk_file_filter().as_str());
     }
 
-    fn poll_keylogger(&mut self) {
-        if let Some(isl) = self.island_ui.upgrade() {
-            if let Ok(entries) = self.keylogger.get_entries() {
-                let now = chrono::Local::now();
-
-                // Filter repeat keys and calculate WPM
-                let typed_entries: Vec<_> = entries
-                    .into_iter()
-                    .filter(|entry| {
-                        let prev = entries
-                            .iter()
-                            .rev()
-                            .find(|e| e.scan_code == entry.scan_code && e.key_code == entry.key_code);
-                        if let Some(prev) = prev {
-                            let time_diff = (entry.timestamp - prev.timestamp).num_milliseconds();
-                            time_diff > 200
-                        } else {
-                            true
-                        }
-                    })
-                    .collect();
-
-                // Calculate WPM
-                let wpm = if !typed_entries.is_empty() {
-                    if let Some(first) = typed_entries.first() {
-                        if let Some(last) = typed_entries.last() {
-                            let time_span = last.timestamp - first.timestamp;
-                            let seconds = time_span.num_seconds_f64();
-                            if seconds > 0.0 {
-                                let chars = typed_entries.len() as f64;
-                                let words = chars / 5.0;
-                                (words / seconds) * 60.0
-                            } else {
-                                0.0
-                            }
-                        } else {
-                            0.0
-                        }
-                    } else {
-                        0.0
-                    }
-                } else {
-                    0.0
-                };
-
-                // Update island properties
-                let typing_active = !typed_entries.is_empty();
-                isl.set_keylogger_actively_typing(typing_active);
-                isl.set_keylogger_wpm(wpm);
-            }
-        }
-    }    fn sync_disk_treemap(&self, ui: &MainWindow) {
+    fn poll_keylogger(&self, isl: &IslandWindow) {
+        let snap = self.keylogger.snapshot();
+        isl.set_keylogger_enabled(snap.enabled);
+        isl.set_keylogger_actively_typing(snap.typing_active);
+        isl.set_keylogger_wpm_short(snap.wpm_short.into());
+        isl.set_keylogger_status(snap.status_text.into());
+        isl.set_keylogger_recent(snap.recent_text.into());
+        isl.set_keylogger_last_time(snap.last_time.into());
+    }
+    fn sync_disk_treemap(&self, ui: &MainWindow) {
         let Some(ref res) = self.disk_scan else {
             ui.set_disk_treemap_rects(model(Vec::new()));
             return;
@@ -2697,10 +2640,6 @@ fn start() -> Result<()> {
         disk_scanner: disk::DiskScanner::new(),
         disk_drives: Vec::new(),
         keylogger: keylogger::Keylogger::new(),
-        keylogger_poller: None,
-        keylogger_typing_active: false,
-        keylogger_wpm: 0.0,
-        keylogger_recent_entries: Vec::new(),
         disk_custom_root: None,
         disk_scan: None,
         disk_zoom_idx: 0,
@@ -2723,7 +2662,6 @@ fn start() -> Result<()> {
         island_anim_target: (468.0, 6.0),
         island_anim_start: None,
         island_last_geom: (0, 0, -1, false, false),
-        island_eq_step: 0,
         audio_sources: Vec::new(),
         audio_devices: Vec::new(),
         installed_apps: Vec::new(),
@@ -3989,6 +3927,28 @@ fn start() -> Result<()> {
     {
         let state = state.clone();
         let weak = ui.as_weak();
+        island_ui.on_keylogger_toggle(move || {
+            with_app(&state, &weak, |app, ui| {
+                app.keylogger.toggle_enabled();
+                app.sync_island(ui, false);
+                Ok(())
+            })
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        island_ui.on_keylogger_clear(move || {
+            with_app(&state, &weak, |app, ui| {
+                app.keylogger.clear_entries();
+                app.sync_island(ui, false);
+                Ok(())
+            })
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
         let isl_w = island_ui.as_weak();
         island_ui.on_right_slot_click(move || {
             with_app(&state, &weak, |app, ui| {
@@ -4143,10 +4103,12 @@ fn start() -> Result<()> {
         }
         let _ = island_ui.show();
     }
+    state.borrow_mut().keylogger.install();
     state.borrow_mut().sync_island(&ui, true);
     #[cfg(feature = "ui-test")]
     let _test = ui_test::exercise(&ui, &island_ui, &state);
     let result = slint::run_event_loop_until_quit();
+    state.borrow_mut().keylogger.stop();
     state.borrow_mut().disk_scanner.cancel();
     {
         let app = state.borrow();
