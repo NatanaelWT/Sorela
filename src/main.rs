@@ -343,6 +343,8 @@ struct App {
     island_pulse_step: u32,
     island_topmost_step: u32,
     island_open_fg: usize,
+    island_next_reminder: Option<String>,
+    island_pinned_count: usize,
     island_anim_from: (f32, f32),
     island_anim_cur: (f32, f32),
     island_anim_target: (f32, f32),
@@ -492,21 +494,21 @@ impl App {
         let alert_active = isl.get_alert_active();
         let focus_running = self.focus.running();
         let media_snap = self.media.snapshot();
-        let active_outputs = self
+        let active_list: Vec<_> = self
             .prefs
             .audio
             .outputs
             .iter()
             .filter(|o| o.enabled && o.id != self.prefs.audio.source_id)
-            .count() as i32;
-        let all_muted = active_outputs > 0
-            && self
-                .prefs
-                .audio
-                .outputs
-                .iter()
-                .filter(|o| o.enabled && o.id != self.prefs.audio.source_id)
-                .all(|o| o.muted);
+            .collect();
+        let active_outputs = active_list.len() as i32;
+        let all_muted = active_outputs > 0 && active_list.iter().all(|o| o.muted);
+        let audio_main_vol = active_list
+            .iter()
+            .find(|o| !o.muted)
+            .or_else(|| active_list.first())
+            .map(|o| o.volume)
+            .unwrap_or(100);
 
         let sys = self.sysmon.snapshot();
         let target_m = self.prefs.focus_target_minutes;
@@ -563,10 +565,40 @@ impl App {
             isl.set_eq_3(0.22);
         }
 
-        if self.prefs.audio.enabled {
-            let _ = active_outputs;
-        }
-
+        let lt = chrono::Local::now();
+        let date_label = {
+            use chrono::{Datelike, TimeZone, Timelike};
+            isl.set_day_progress((lt.num_seconds_from_midnight() as f32 / 86_400.0).clamp(0.0, 1.0));
+            isl.set_clock_text(lt.format("%H:%M").to_string().into());
+            if self.island_pulse_step == 1 || self.island_pulse_step.is_multiple_of(12) {
+                let end_ts = lt
+                    .date_naive()
+                    .and_hms_opt(23, 59, 59)
+                    .and_then(|dt| chrono::Local.from_local_datetime(&dt).earliest())
+                    .map(|dt| dt.timestamp())
+                    .unwrap_or_else(|| lt.timestamp() + 86_400);
+                self.island_next_reminder = self
+                    .db
+                    .next_alarm_before(end_ts)
+                    .ok()
+                    .flatten()
+                    .map(|(title, due)| format!("{} {}", store::local_time(due, "%H:%M"), title.trim()));
+                self.island_pinned_count = windows::pinned_list().len();
+            }
+            island::format_id_short_date(lt.weekday().num_days_from_monday(), lt.day(), lt.month())
+        };
+        let slot = island::resolve_right_slot(
+            self.island_next_reminder.as_deref(),
+            self.prefs.audio.enabled,
+            active_outputs,
+            all_muted,
+            audio_main_vol,
+            self.prefs.ambient_mode,
+            self.island_pinned_count,
+            &date_label,
+        );
+        isl.set_right_slot_kind(slot.kind);
+        isl.set_right_slot_text(slot.text.into());
         let island_mon = 0; // Locked to Monitor 1 (primary) Full-Width Edge Bar.
         let bar_mode = self.prefs.island_bar_mode.clamp(0, 1);
         let bar_h = island::bar_height_for_mode(bar_mode);
@@ -574,12 +606,6 @@ impl App {
         island::sync_appbar(island_mon, self.prefs.island_enabled, bar_h);
         let edge_w = island::monitor_logical_width(island_mon);
         isl.set_edge_w(edge_w);
-        let lt = chrono::Local::now();
-        {
-            use chrono::Timelike;
-            isl.set_day_progress((lt.num_seconds_from_midnight() as f32 / 86_400.0).clamp(0.0, 1.0));
-            isl.set_clock_text(lt.format("%H:%M").to_string().into());
-        }
         let visible = self.prefs.island_enabled
             && !(self.prefs.island_hide_fullscreen && island::is_monitor_fullscreen(island_mon));
         #[cfg(not(feature = "ui-test"))]
@@ -1114,6 +1140,28 @@ impl App {
             })
             .collect();
         ui.set_audio_sessions(model(sessions));
+    }
+    fn toggle_audio_mute_all(&mut self, ui: &MainWindow) -> Result<()> {
+        let mut next = self.prefs.audio.clone();
+        let active_ids: Vec<String> = next
+            .outputs
+            .iter()
+            .filter(|o| o.enabled && o.id != self.prefs.audio.source_id)
+            .map(|o| o.id.clone())
+            .collect();
+        let all_muted = !active_ids.is_empty()
+            && active_ids.iter().all(|id| {
+                next.outputs
+                    .iter()
+                    .find(|o| &o.id == id)
+                    .is_some_and(|o| o.muted)
+            });
+        for o in &mut next.outputs {
+            if active_ids.contains(&o.id) {
+                o.muted = !all_muted;
+            }
+        }
+        self.save_audio(ui, next)
     }
     fn save_audio(&mut self, ui: &MainWindow, mut next: audio::AudioOptions) -> Result<()> {
         next.normalize();
@@ -2292,6 +2340,7 @@ impl App {
             if self.prefs.island_enabled && !matches!(self.island_alert_kind, 1 | 2) {
                 self.set_island_alert(3, &text, None, 3);
             }
+            self.island_pinned_count = windows::pinned_list().len();
             self.info(ui, &text, false);
             self.sync_windows(ui);
         }
@@ -2592,6 +2641,8 @@ fn start() -> Result<()> {
         island_pulse_step: 0,
         island_topmost_step: 0,
         island_open_fg: 0,
+        island_next_reminder: None,
+        island_pinned_count: 0,
         island_anim_from: (468.0, 6.0),
         island_anim_cur: (468.0, 6.0),
         island_anim_target: (468.0, 6.0),
@@ -2972,28 +3023,7 @@ fn start() -> Result<()> {
         let state = state.clone();
         let weak = ui.as_weak();
         ui.on_audio_mute_all(move || {
-            with_app(&state, &weak, |app, ui| {
-                let mut next = app.prefs.audio.clone();
-                let active_ids: Vec<String> = next
-                    .outputs
-                    .iter()
-                    .filter(|o| o.enabled && o.id != app.prefs.audio.source_id)
-                    .map(|o| o.id.clone())
-                    .collect();
-                let all_muted = !active_ids.is_empty()
-                    && active_ids.iter().all(|id| {
-                        next.outputs
-                            .iter()
-                            .find(|o| &o.id == id)
-                            .is_some_and(|o| o.muted)
-                    });
-                for o in &mut next.outputs {
-                    if active_ids.contains(&o.id) {
-                        o.muted = !all_muted;
-                    }
-                }
-                app.save_audio(ui, next)
-            })
+            with_app(&state, &weak, |app, ui| app.toggle_audio_mute_all(ui))
         });
     }
     bind!(on_audio_test_output, |id| |app, ui| {
@@ -3876,6 +3906,55 @@ fn start() -> Result<()> {
                 app.set_island_alert(3, &format!("Membuka {nm}"), None, 3);
                 app.launch_workspace_id(ui, id, &nm)?;
                 app.sync_island(ui, true);
+                Ok(())
+            })
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        let isl_w = island_ui.as_weak();
+        island_ui.on_right_slot_click(move || {
+            with_app(&state, &weak, |app, ui| {
+                let Some(isl) = isl_w.upgrade() else {
+                    return Ok(());
+                };
+                match isl.get_right_slot_kind() {
+                    1 => {
+                        ui.invoke_navigate(4);
+                        let _ = ui.show();
+                        ui.window().set_minimized(false);
+                        native::front();
+                        isl.set_mode(0);
+                    }
+                    2 => {
+                        app.toggle_audio_mute_all(ui)?;
+                    }
+                    3 => {
+                        let mut next = app.prefs.clone();
+                        next.ambient_mode = 0;
+                        next.ambient_follow_focus = false;
+                        next.write(&app.dir)?;
+                        app.prefs = next;
+                        app.sync_ambient();
+                        app.sync_suasana(ui);
+                    }
+                    4 => {
+                        ui.invoke_navigate(9);
+                        let _ = ui.show();
+                        ui.window().set_minimized(false);
+                        native::front();
+                        isl.set_mode(0);
+                    }
+                    _ => {
+                        ui.invoke_navigate(0);
+                        let _ = ui.show();
+                        ui.window().set_minimized(false);
+                        native::front();
+                        isl.set_mode(0);
+                    }
+                }
+                app.sync_island(ui, false);
                 Ok(())
             })
         });

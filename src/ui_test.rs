@@ -423,7 +423,51 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
             36 => {
                 snapshot(&ui, "disk-types");
                 ui.invoke_set_theme_mode(0);
-                let a = state.borrow();
+                // Snapshot smart contextual slot states via real sync_island resolution.
+                {
+                    let mut a = state.borrow_mut();
+                    a.prefs.island_bar_mode = 1;
+                    a.prefs.island_show_media = false;
+                    island_ui.set_mode(0);
+                    island_ui.set_alert_active(false);
+                    island_ui.set_workspaces(model(vec![
+                        IslandWorkspace { id: 1, name: "Kerja".into() },
+                        IslandWorkspace { id: 2, name: "Belajar".into() },
+                        IslandWorkspace { id: 3, name: "Santai".into() },
+                    ]));
+                    a.island_pulse_step = 0;
+                    a.sync_island(&ui, true);
+                }
+            }
+            37 => {
+                snapshot_win(island_ui.window(), "island-ctx-reminder");
+                {
+                    let mut a = state.borrow_mut();
+                    if let Ok(entries) = a.db.agenda_entries() {
+                        for e in entries {
+                            if e.remind || e.kind == ALARM {
+                                let _ = a.db.remove(e.id);
+                            }
+                        }
+                    }
+                    a.island_pulse_step = 0;
+                    a.sync_island(&ui, false);
+                }
+            }
+            38 => {
+                snapshot_win(island_ui.window(), "island-ctx-audio");
+                {
+                    let mut a = state.borrow_mut();
+                    a.prefs.audio.enabled = false;
+                    a.prefs.ambient_mode = 0;
+                    a.island_pulse_step = 0;
+                    a.sync_island(&ui, false);
+                }
+            }
+            39 => {
+                snapshot_win(island_ui.window(), "island-ctx-date");
+                let mut a = state.borrow_mut();
+                a.prefs.audio.enabled = true;
                 let saved = Settings::read(&a.dir).unwrap();
                 assert_eq!(saved.windows, a.prefs.windows);
                 assert_eq!(saved.audio, a.prefs.audio);

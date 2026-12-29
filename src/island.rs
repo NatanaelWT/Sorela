@@ -32,6 +32,77 @@ pub fn bar_height_for_mode(bar_mode: i32) -> f32 {
     if bar_mode == 1 { 28.0 } else { 6.0 }
 }
 
+/// Resolved content for the right wing contextual slot when media is not active.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RightSlotState {
+    /// 0=idle date, 1=reminder, 2=audio router, 3=ambient, 4=pinned windows
+    pub kind: i32,
+    pub text: String,
+}
+
+pub fn format_id_short_date(weekday_mon0: u32, day: u32, month1: u32) -> String {
+    let wd = ["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"]
+        .get(weekday_mon0 as usize)
+        .copied()
+        .unwrap_or("");
+    let mo = [
+        "Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des",
+    ]
+    .get(month1.saturating_sub(1) as usize)
+    .copied()
+    .unwrap_or("");
+    format!("{wd}, {day} {mo}")
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_right_slot(
+    reminder_text: Option<&str>,
+    audio_enabled: bool,
+    audio_active_outputs: i32,
+    audio_all_muted: bool,
+    audio_main_vol: i32,
+    ambient_mode: i32,
+    pinned_count: usize,
+    date_label: &str,
+) -> RightSlotState {
+    if let Some(rem) = reminder_text.map(str::trim).filter(|s| !s.is_empty()) {
+        return RightSlotState {
+            kind: 1,
+            text: rem.to_string(),
+        };
+    }
+    if audio_enabled && audio_active_outputs > 0 {
+        let text = if audio_all_muted {
+            "Audio bisu".to_string()
+        } else {
+            format!("{audio_active_outputs} output · {}%", audio_main_vol.clamp(0, 100))
+        };
+        return RightSlotState { kind: 2, text };
+    }
+    let ambient_name = match ambient_mode {
+        1 => Some("Hujan"),
+        2 => Some("Brown"),
+        3 => Some("Angin"),
+        _ => None,
+    };
+    if let Some(name) = ambient_name {
+        return RightSlotState {
+            kind: 3,
+            text: name.to_string(),
+        };
+    }
+    if pinned_count > 0 {
+        return RightSlotState {
+            kind: 4,
+            text: format!("{pinned_count} pin"),
+        };
+    }
+    RightSlotState {
+        kind: 0,
+        text: date_label.to_string(),
+    }
+}
+
 /// Keep the top AppBar strip (`6px` or `28px`) full-monitor-width solid black while the centered notch drops below it.
 pub fn compute_notch_geometry(
     full: Area,
@@ -913,6 +984,67 @@ mod tests {
         assert!(should_collapse_island(2, false, false, false, false, false, 550));
         assert!(!should_collapse_island(1, false, false, false, false, false, 300));
         assert!(should_collapse_island(1, false, false, false, false, false, 420));
+    }
+
+    #[test]
+    fn right_slot_priority_and_date_formatting() {
+        assert_eq!(format_id_short_date(1, 29, 12), "Sel, 29 Des");
+        assert_eq!(format_id_short_date(6, 1, 5), "Min, 1 Mei");
+
+        // 1. Reminder takes highest priority over audio, ambient, pinned, date
+        assert_eq!(
+            resolve_right_slot(Some("10:30 Standup"), true, 2, false, 65, 1, 3, "Sel, 29 Des"),
+            RightSlotState {
+                kind: 1,
+                text: "10:30 Standup".into(),
+            }
+        );
+        // 2. Audio router (active & muted)
+        assert_eq!(
+            resolve_right_slot(None, true, 2, false, 65, 1, 3, "Sel, 29 Des"),
+            RightSlotState {
+                kind: 2,
+                text: "2 output · 65%".into(),
+            }
+        );
+        assert_eq!(
+            resolve_right_slot(Some("  "), true, 1, true, 40, 2, 1, "Sel, 29 Des"),
+            RightSlotState {
+                kind: 2,
+                text: "Audio bisu".into(),
+            }
+        );
+        // 3. Ambient when audio disabled or zero active outputs
+        assert_eq!(
+            resolve_right_slot(None, true, 0, false, 100, 1, 2, "Sel, 29 Des"),
+            RightSlotState {
+                kind: 3,
+                text: "Hujan".into(),
+            }
+        );
+        assert_eq!(
+            resolve_right_slot(None, false, 2, false, 100, 3, 2, "Sel, 29 Des"),
+            RightSlotState {
+                kind: 3,
+                text: "Angin".into(),
+            }
+        );
+        // 4. Pinned windows
+        assert_eq!(
+            resolve_right_slot(None, false, 0, false, 100, 0, 2, "Sel, 29 Des"),
+            RightSlotState {
+                kind: 4,
+                text: "2 pin".into(),
+            }
+        );
+        // 5. Idle short Indonesian date
+        assert_eq!(
+            resolve_right_slot(None, false, 0, false, 100, 0, 0, "Sel, 29 Des"),
+            RightSlotState {
+                kind: 0,
+                text: "Sel, 29 Des".into(),
+            }
+        );
     }
 
     #[cfg(not(feature = "ui-test"))]

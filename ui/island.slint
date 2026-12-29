@@ -318,6 +318,8 @@ export component IslandWindow inherits Window {
     in-out property <float> eq-3: 0.22;
     in-out property <[IslandTask]> top-tasks;
     in-out property <[IslandWorkspace]> workspaces;
+    in-out property <int> right-slot-kind;      // 0=date, 1=reminder, 2=audio, 3=ambient, 4=pinned
+    in-out property <string> right-slot-text;
 
     callback hover-changed(bool);
     callback set-mode(int);
@@ -327,6 +329,7 @@ export component IslandWindow inherits Window {
     callback alert-action(string);
     callback toggle-task(int);
     callback launch-workspace(int, string);
+    callback right-slot-click();
     callback open-main(int);
 
     property <color> beacon-color: root.alert-active ? #f0b36a :
@@ -530,11 +533,55 @@ export component IslandWindow inherits Window {
                 }
                 GhostIcon { width: 20px; height: 20px; icon-size: 9px; glyph: @image-url("icons/next.svg"); clicked => { root.media-cmd("next"); } }
             }
-            if root.audio-on : Rectangle {
+            if !(root.show-media && root.media-has-session) && root.right-slot-text != "" : Rectangle {
+                height: 20px;
+                width: min(root.edge-w >= 1440px ? 210px : 165px, rs-row.preferred-width + 12px);
+                border-radius: 5px;
+                clip: true;
+                background: rs-t.has-hover ? #161b1c : (root.right-slot-kind == 1 ? #f0b36a14 : transparent);
+                border-width: root.right-slot-kind == 1 ? 1px : 0px;
+                border-color: root.right-slot-kind == 1 ? (rs-t.has-hover ? #7c582b : #4f3a1e) : transparent;
+                animate background { duration: 140ms; easing: ease-out; }
+                animate border-color { duration: 140ms; easing: ease-out; }
+                rs-row := HorizontalLayout {
+                    x: 6px; y: 0px; width: parent.width - 12px; height: parent.height;
+                    spacing: 5px; cross-axis-alignment: center; alignment: center;
+                    Image {
+                        width: 10px; height: 10px; horizontal-stretch: 0;
+                        source: root.right-slot-kind == 1 ? @image-url("icons/bell.svg") :
+                            root.right-slot-kind == 2 ? (root.audio-all-muted ? @image-url("icons/mute.svg") : @image-url("icons/audio.svg")) :
+                            root.right-slot-kind == 3 ? @image-url("icons/ambient.svg") :
+                            root.right-slot-kind == 4 ? @image-url("icons/pin.svg") :
+                            @image-url("icons/calendar.svg");
+                        colorize: root.right-slot-kind == 1 ? #f0b36a :
+                            root.right-slot-kind == 2 ? (root.audio-all-muted ? #ee886f : #61c9b2) :
+                            root.right-slot-kind == 3 ? #eab97d :
+                            root.right-slot-kind == 4 ? #61c9b2 : #757e7b;
+                    }
+                    Text {
+                        text: root.right-slot-text;
+                        font-size: 10px;
+                        font-weight: root.right-slot-kind == 0 ? 500 : 575;
+                        color: root.right-slot-kind == 1 ? #f6d7ab :
+                            root.right-slot-kind == 2 ? (root.audio-all-muted ? #f3a693 : #cdeee6) :
+                            root.right-slot-kind == 3 ? #f0d1a8 :
+                            root.right-slot-kind == 4 ? #cdeee6 :
+                            (rs-t.has-hover ? #dfe5e3 : #9ea6a3);
+                        vertical-alignment: center;
+                        overflow: elide;
+                        animate color { duration: 140ms; easing: ease-out; }
+                    }
+                }
+                rs-t := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.right-slot-click(); }
+                }
+            }
+            if root.audio-on && ((root.show-media && root.media-has-session) || root.right-slot-kind != 2) : Rectangle {
                 width: 6px; height: 6px; border-radius: 3px;
                 background: root.audio-all-muted ? #ee886f : #61c9b2;
             }
-            if (root.show-media && root.media-has-session) || root.audio-on : Rectangle {
+            if (root.show-media && root.media-has-session) || root.audio-on || root.right-slot-text != "" : Rectangle {
                 width: 1px; height: 12px; background: #1d2223;
             }
             Text {

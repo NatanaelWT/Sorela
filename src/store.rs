@@ -796,6 +796,13 @@ impl Store {
             |r| r.get(0),
         )?)
     }
+    pub fn next_alarm_before(&self, end_ts: i64) -> Result<Option<(String, i64)>> {
+        let mut stmt = self.0.prepare(
+            "SELECT title, due FROM entries WHERE kind IN (1,3,4) AND (kind=4 OR remind=1) AND done=0 AND due>0 AND due<=? ORDER BY due LIMIT 1",
+        )?;
+        let mut rows = stmt.query_map([end_ts], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+        Ok(rows.next().transpose()?)
+    }
     pub fn due(&self, now: i64) -> Result<Vec<(i32, String, i32, i64)>> {
         let mut stmt = self.0.prepare(
             "SELECT id,title,repeat,due FROM entries WHERE kind IN (1,3,4) AND (kind=4 OR remind=1) AND done=0 AND due>0 AND due<=? ORDER BY due",
