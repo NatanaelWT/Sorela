@@ -299,6 +299,12 @@ impl Keylogger {
         }
     }
 
+    pub fn clear_ram_display(&self) {
+        if let Ok(mut guard) = self.shared.entries.lock() {
+            guard.clear();
+        }
+    }
+
     pub fn drain_pending(&self) -> Vec<KeylogEntry> {
         self.shared
             .pending_db
@@ -439,7 +445,7 @@ mod win {
                     if QueryFullProcessImageNameW(proc_h, 0, pbuf.as_mut_ptr(), &mut plen) != 0 {
                         let path = String::from_utf16_lossy(&pbuf[..plen as usize]);
                         app = std::path::Path::new(&path)
-                            .file_stem()
+                            .file_name()
                             .and_then(|s| s.to_str())
                             .map(crate::store::friendly_app_name)
                             .unwrap_or_default();

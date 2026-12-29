@@ -1290,6 +1290,56 @@ pub struct KeylogSession {
     pub text: String,
 }
 
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct KeylogAppStat {
+    pub name: String,
+    pub count: usize,
+    pub ratio: f32,
+}
+
+pub fn format_app_display(raw: &str) -> String {
+    let t = raw.trim();
+    if t.is_empty() {
+        return "Sistem".into();
+    }
+    let with_exe = if t.to_ascii_lowercase().ends_with(".exe") {
+        t.to_string()
+    } else {
+        format!("{t}.exe")
+    };
+    let mapped = friendly_app_name(&with_exe);
+    if !mapped.eq_ignore_ascii_case(t) {
+        return mapped;
+    }
+    let mut chars = t.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_lowercase() => format!("{}{}", c.to_ascii_uppercase(), chars.as_str()),
+        _ => t.to_string(),
+    }
+}
+
+pub fn build_keylog_apps(rows: &[KeylogDbRow]) -> Vec<KeylogAppStat> {
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for r in rows {
+        let name = format_app_display(&r.app);
+        *counts.entry(name).or_insert(0) += 1;
+    }
+    let total = rows.len().max(1) as f32;
+    let mut out: Vec<KeylogAppStat> = counts
+        .into_iter()
+        .map(|(name, count)| KeylogAppStat {
+            name,
+            count,
+            ratio: (count as f32 / total).clamp(0.0, 1.0),
+        })
+        .collect();
+    out.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
+    out
+}
+
 pub fn build_keylog_sessions(rows_newest_first: &[KeylogDbRow], gap_ms: i64) -> Vec<KeylogSession> {
     let mut sessions: Vec<KeylogSession> = Vec::new();
     let mut cur_app = String::new();
@@ -1318,7 +1368,7 @@ pub fn build_keylog_sessions(rows_newest_first: &[KeylogDbRow], gap_ms: i64) -> 
             format!("{t0} – {t1}")
         };
         sessions.push(KeylogSession {
-            app: app.to_string(),
+            app: format_app_display(app),
             title: title.to_string(),
             time_label,
             key_count,
@@ -1327,13 +1377,14 @@ pub fn build_keylog_sessions(rows_newest_first: &[KeylogDbRow], gap_ms: i64) -> 
     };
 
     for row in rows_newest_first.iter().rev() {
-        let same_ctx = row.app == cur_app
+        let row_app = format_app_display(&row.app);
+        let same_ctx = row_app == cur_app
             && row.title == cur_title
             && key_count > 0
             && row.ts_ms.saturating_sub(last_ts) <= gap_ms;
         if !same_ctx {
             flush(&mut sessions, &cur_app, &cur_title, first_ts, last_ts, key_count, &buf);
-            cur_app.clone_from(&row.app);
+            cur_app = row_app;
             cur_title.clone_from(&row.title);
             first_ts = row.ts_ms;
             last_ts = row.ts_ms;
@@ -1755,6 +1806,11 @@ mod tests {
 
         let rows = db.query_keylogs(Some(&day), "", 100)?;
         assert_eq!(rows.len(), 7);
+        let apps = build_keylog_apps(&rows);
+        assert_eq!(apps.len(), 2);
+        assert_eq!(apps[0].name, "Notepad");
+        assert_eq!(apps[0].count, 5);
+        assert_eq!(format_app_display("chrome"), "Chrome");
         let sessions = build_keylog_sessions(&rows, 45_000);
         assert_eq!(sessions.len(), 2);
         assert_eq!(sessions[0].app, "Chrome");

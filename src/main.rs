@@ -306,6 +306,7 @@ enum ConfirmAction {
     ClearDoneTasks,
     ResetWorkToday,
     TrashDiskPath(String),
+    ClearKeylogs { day_filter: Option<String> },
 }
 enum ToastAction {
     Restore(Entry),
@@ -2060,6 +2061,19 @@ impl App {
                         self.info(ui, "Dipindahkan ke Recycle Bin.", false);
                         return Ok(());
                     }
+                    Some(ConfirmAction::ClearKeylogs { day_filter }) => {
+                        ui.set_popup(0);
+                        let removed = self.db.clear_keylogs(day_filter.as_deref())?;
+                        if day_filter.is_none() {
+                            self.keylogger.clear_entries();
+                        } else {
+                            self.keylogger.clear_ram_display();
+                        }
+                        self.sync_keylog_view(ui)?;
+                        self.sync_island(ui, false);
+                        self.info(ui, &format!("{removed} riwayat ketikan dihapus."), false);
+                        return Ok(());
+                    }
                     None => {}
                 }
                 ui.set_popup(0);
@@ -2320,11 +2334,13 @@ impl App {
     fn sync_keylog_view(&self, ui: &MainWindow) -> Result<()> {
         let day_str = self.day.clone();
         let stats = self.db.keylog_stats(&day_str)?;
+        let snap = self.keylogger.snapshot();
         ui.set_keylog_enabled(self.prefs.keylogger_enabled);
         ui.set_keylog_today_count(stats.today_count);
         ui.set_keylog_total_count(stats.total_count);
         ui.set_keylog_app_count(stats.app_count);
-        ui.set_keylog_wpm_label(self.keylogger.snapshot().status_text.into());
+        ui.set_keylog_wpm_label(snap.status_text.into());
+        ui.set_keylog_wpm_active(snap.typing_active);
 
         let day_filter = if ui.get_keylog_range() == 0 {
             Some(day_str.as_str())
@@ -2332,8 +2348,36 @@ impl App {
             None
         };
         let q = ui.get_keylog_filter();
-        let rows = self.db.query_keylogs(day_filter, q.as_str(), 1200)?;
-        let sessions: Vec<KeylogSessionItem> = store::build_keylog_sessions(&rows, 45_000)
+        let mut rows = self.db.query_keylogs(day_filter, q.as_str(), 1200)?;
+
+        // Per-app breakdown computed from current date/search scope before applying single-app filter.
+        let app_stats = store::build_keylog_apps(&rows);
+        if let Some(top) = app_stats.first() {
+            ui.set_keylog_top_app(top.name.as_str().into());
+            ui.set_keylog_top_share(
+                format!("{} tombol · {:.0}%", top.count, top.ratio * 100.0).into(),
+            );
+        } else {
+            ui.set_keylog_top_app("-".into());
+            ui.set_keylog_top_share("Belum ada aktivitas".into());
+        }
+        let app_rows: Vec<KeylogAppRow> = app_stats
+            .into_iter()
+            .map(|a| KeylogAppRow {
+                name: a.name.into(),
+                count_label: a.count.to_string().into(),
+                ratio: a.ratio,
+                pct_label: format!("{:.0}%", a.ratio * 100.0).into(),
+            })
+            .collect();
+        ui.set_keylog_apps(model(app_rows));
+
+        let picked_app = ui.get_keylog_app_filter().to_string();
+        if !picked_app.is_empty() {
+            rows.retain(|r| store::format_app_display(&r.app) == picked_app);
+        }
+
+        let sessions: Vec<KeylogSessionItem> = store::build_keylog_sessions(&rows, 180_000)
             .into_iter()
             .map(|s| KeylogSessionItem {
                 app: s.app.into(),
@@ -2343,13 +2387,15 @@ impl App {
                 text: s.text.into(),
             })
             .collect();
+        ui.set_keylog_session_count(sessions.len() as i32);
+
         let raw_items: Vec<KeylogRawItem> = rows
             .into_iter()
             .take(500)
             .map(|r| KeylogRawItem {
                 id: r.id,
                 time_label: store::local_time(r.ts_ms / 1000, "%H:%M:%S").into(),
-                app: r.app.into(),
+                app: store::format_app_display(&r.app).into(),
                 title: r.title.into(),
                 key_label: r.label.into(),
                 is_typing: r.typing,
@@ -2597,7 +2643,9 @@ impl App {
         self.flush_keylogs(ui)?;
         self.sync_island(ui, false);
         if ui.get_page() == 12 && ui.window().is_visible() {
-            ui.set_keylog_wpm_label(self.keylogger.snapshot().status_text.into());
+            let snap = self.keylogger.snapshot();
+            ui.set_keylog_wpm_label(snap.status_text.into());
+            ui.set_keylog_wpm_active(snap.typing_active);
         }
         if ui.get_page() == 9 && ui.window().is_visible() {
             ui.set_pin_count(windows::status().pinned);
@@ -3429,6 +3477,10 @@ fn start() -> Result<()> {
         app.sync_keylog_view(ui)
     });
     bind!(on_keylog_filter_changed, |_s| |app, ui| app.sync_keylog_view(ui));
+    bind!(on_keylog_pick_app, |picked| |app, ui| {
+        ui.set_keylog_app_filter(picked);
+        app.sync_keylog_view(ui)
+    });
     bind!(on_keylog_copy_text, |txt| |app, ui| {
         if !txt.is_empty() {
             app.native.copy(&txt)?;
@@ -3457,17 +3509,27 @@ fn start() -> Result<()> {
     });
     bind!(on_keylog_clear, || |app, ui| {
         app.flush_keylogs(ui)?;
-        let day_str = app.day.clone();
-        let day_filter = if ui.get_keylog_range() == 0 {
-            Some(day_str.as_str())
+        let stats = app.db.keylog_stats(&app.day)?;
+        let all_scope = ui.get_keylog_range() == 1;
+        let count = if all_scope { stats.total_count } else { stats.today_count };
+        if count == 0 {
+            app.info(ui, "Belum ada riwayat ketikan untuk dihapus.", false);
+            return Ok(());
+        }
+        let msg = if all_scope {
+            format!(
+                "Hapus SEMUA ({count}) riwayat ketikan yang tersimpan di SQLite?\nTindakan ini tidak bisa dibatalkan."
+            )
         } else {
-            None
+            format!(
+                "Hapus semua {count} catatan ketikan hari ini dari SQLite?\nTindakan ini tidak bisa dibatalkan."
+            )
         };
-        app.db.clear_keylogs(day_filter)?;
-        app.keylogger.clear_entries();
-        app.sync_keylog_view(ui)?;
-        app.sync_island(ui, false);
-        app.info(ui, "Riwayat ketikan dibersihkan.", false);
+        ui.set_warning(msg.into());
+        app.confirm = Some(ConfirmAction::ClearKeylogs {
+            day_filter: if all_scope { None } else { Some(app.day.clone()) },
+        });
+        ui.set_popup(2);
         Ok(())
     });
     bind!(on_disk_trash_selected, || |app, ui| {
@@ -4054,7 +4116,7 @@ fn start() -> Result<()> {
         let weak = ui.as_weak();
         island_ui.on_keylogger_clear(move || {
             with_app(&state, &weak, |app, ui| {
-                app.keylogger.clear_entries();
+                app.keylogger.clear_ram_display();
                 app.sync_island(ui, false);
                 Ok(())
             })

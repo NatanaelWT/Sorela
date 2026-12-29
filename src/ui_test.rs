@@ -486,6 +486,11 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
             }
             41 => {
                 snapshot(&ui, "keylog-raw");
+                ui.invoke_keylog_clear();
+            }
+            42 => {
+                snapshot(&ui, "keylog-confirm");
+                ui.set_popup(0);
                 let a = state.borrow();
                 let saved = Settings::read(&a.dir).unwrap();
                 assert_eq!(saved.windows, a.prefs.windows);

@@ -2,7 +2,7 @@ import { WindowsPanel, PinnedItem, PresetItem } from "zones.slint";
 import { WorkspacePanel, WsItem, WsMonitorItem, WsZone, RackApp } from "workspace.slint";
 import { AudioPanel, AudioOutput, AudioPresetItem, AppSessionItem } from "audio.slint";
 import { DiskPanel, DiskTreeRow, DiskRectItem, DiskExtRow, DiskFileRow } from "disk.slint";
-import { KeylogPanel, KeylogSessionItem, KeylogRawItem } from "keylog.slint";
+import { KeylogPanel, KeylogAppRow, KeylogSessionItem, KeylogRawItem } from "keylog.slint";
 import { IslandWindow, IslandTask } from "island.slint";
 import { ComboBox, TextEdit, ListView, ScrollView, Palette } from "std-widgets.slint";
 import { C, Item, DayBar, NoteLine, Chip, T, Mono, Panel, Btn, Nav, Field, SwitchRow, Toggle, SegTrack, SegBtn, Stepper, Keycap, WeekChart, Row, Empty } from "parts.slint";
@@ -10,7 +10,7 @@ export struct AppPick { name: string, target: string, icon: image }
 export struct MonitorChoice { index: int, label: string }
 export struct ChromeProfileChoice { dir: string, label: string }
 export struct GroupLaunch { name: string, count: int }
-export { Item, DayBar, NoteLine, AudioOutput, AudioPresetItem, AppSessionItem, PinnedItem, PresetItem, IslandWindow, IslandTask, WsItem, WsMonitorItem, WsZone, RackApp, DiskTreeRow, DiskRectItem, DiskExtRow, DiskFileRow, KeylogSessionItem, KeylogRawItem }
+export { Item, DayBar, NoteLine, AudioOutput, AudioPresetItem, AppSessionItem, PinnedItem, PresetItem, IslandWindow, IslandTask, WsItem, WsMonitorItem, WsZone, RackApp, DiskTreeRow, DiskRectItem, DiskExtRow, DiskFileRow, KeylogAppRow, KeylogSessionItem, KeylogRawItem }
 
 component MiniPill inherits Rectangle {
     in property <string> label;
@@ -329,10 +329,16 @@ export component MainWindow inherits Window {
     in-out property <int> keylog-tab: 0;
     in-out property <int> keylog-range: 0;
     in-out property <string> keylog-filter: "";
+    in-out property <string> keylog-app-filter: "";
     in-out property <int> keylog-today-count: 0;
     in-out property <int> keylog-total-count: 0;
     in-out property <int> keylog-app-count: 0;
+    in-out property <int> keylog-session-count: 0;
     in-out property <string> keylog-wpm-label: "Siap";
+    in-out property <bool> keylog-wpm-active: false;
+    in-out property <string> keylog-top-app: "-";
+    in-out property <string> keylog-top-share: "Belum ada aktivitas";
+    in-out property <[KeylogAppRow]> keylog-apps;
     in-out property <[KeylogSessionItem]> keylog-sessions;
     in-out property <[KeylogRawItem]> keylog-rows;
     callback keylog-toggle();
@@ -341,6 +347,7 @@ export component MainWindow inherits Window {
     callback keylog-export-csv();
     callback keylog-copy-text(string);
     callback keylog-filter-changed(string);
+    callback keylog-pick-app(string);
     in-out property <int> audio-active-count;
     in-out property <bool> audio-all-muted;
     callback audio-toggle();
@@ -651,6 +658,20 @@ export component MainWindow inherits Window {
                         SegBtn { label: "Tata Ruang"; active: root.ws-tab == 0; clicked => { root.ws-tab = 0; root.refresh(); } }
                         SegBtn { label: "Pintasan"; active: root.ws-tab == 1; clicked => { root.ws-tab = 1; root.refresh(); } }
                         SegBtn { label: "Sematan & Zona"; active: root.ws-tab == 2; clicked => { root.ws-tab = 2; root.refresh(); } }
+                    }
+                    if root.page == 12 : HorizontalLayout {
+                        spacing: 8px; cross-axis-alignment: center;
+                        SegTrack {
+                            SegBtn { label: "Sesi Teks"; active: root.keylog-tab == 0; clicked => { root.keylog-tab = 0; root.keylog-refresh(); } }
+                            SegBtn { label: "Log Tombol"; active: root.keylog-tab == 1; clicked => { root.keylog-tab = 1; root.keylog-refresh(); } }
+                        }
+                        Btn {
+                            height: 32px;
+                            primary: root.keylog-enabled;
+                            danger: !root.keylog-enabled;
+                            label: root.keylog-enabled ? "Pencatatan Aktif" : "Dijeda";
+                            clicked => { root.keylog-toggle(); }
+                        }
                     }
                     if root.agenda-page : Btn {
                         primary: true; height: 34px; glyph: @image-url("icons/plus.svg");
@@ -1027,10 +1048,16 @@ export component MainWindow inherits Window {
                 tab <=> root.keylog-tab;
                 range <=> root.keylog-range;
                 filter <=> root.keylog-filter;
+                app-filter <=> root.keylog-app-filter;
                 today-count: root.keylog-today-count;
                 total-count: root.keylog-total-count;
                 app-count: root.keylog-app-count;
+                session-count: root.keylog-session-count;
                 wpm-label: root.keylog-wpm-label;
+                wpm-active: root.keylog-wpm-active;
+                top-app: root.keylog-top-app;
+                top-share: root.keylog-top-share;
+                apps: root.keylog-apps;
                 sessions: root.keylog-sessions;
                 rows: root.keylog-rows;
                 toggle-enabled => { root.keylog-toggle(); }
@@ -1039,6 +1066,7 @@ export component MainWindow inherits Window {
                 export-csv => { root.keylog-export-csv(); }
                 copy-text(s) => { root.keylog-copy-text(s); }
                 filter-changed(s) => { root.keylog-filter-changed(s); }
+                pick-app(a) => { root.keylog-pick-app(a); }
             }
 
             // PAGE 8: PENGATURAN (Balanced 2-column grid — fits cleanly above the fold with no empty void)
