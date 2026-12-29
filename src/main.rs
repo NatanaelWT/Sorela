@@ -11,6 +11,7 @@ mod store;
 mod sysmon;
 mod updater;
 mod windows;
+mod keylogger;
 
 use chrono::{Datelike, Local, Timelike};
 use focus::Focus;
@@ -340,8 +341,23 @@ struct App {
     island_alert_alarm_id: Option<i32>,
     island_alert_kind: i32,
     island_eq_step: u32,
+    keylogger: keylogger::Keylogger,
+    keylogger_poller: Option<JoinHandle<()>>,
+    keylogger_typing_active: bool,
+    keylogger_wpm: f64,
+    keylogger_recent_entries: Vec<KeylogEntry>,
     island_pulse_step: u32,
     island_topmost_step: u32,
+
+#[derive(Debug, Clone)]
+struct KeylogEntry {
+    timestamp: chrono::DateTime<chrono::Local>,
+    key_code: u16,
+    virtual_key_code: u16,
+    scan_code: u32,
+    flags: u32,
+    is_extended: bool,
+}
     island_open_fg: usize,
     island_next_reminder: Option<String>,
     island_pinned_count: usize,
@@ -606,6 +622,8 @@ impl App {
         island::sync_appbar(island_mon, self.prefs.island_enabled, bar_h);
         let edge_w = island::monitor_logical_width(island_mon);
         isl.set_edge_w(edge_w);
+        isl.set_keylogger_enabled(self.prefs.island_enabled);
+        self.poll_keylogger();
         let visible = self.prefs.island_enabled
             && !(self.prefs.island_hide_fullscreen && island::is_monitor_fullscreen(island_mon));
         #[cfg(not(feature = "ui-test"))]
@@ -2279,7 +2297,59 @@ impl App {
         ui.set_disk_ext_rows(model(exts));
         self.sync_disk_files(ui, ui.get_disk_file_filter().as_str());
     }
-    fn sync_disk_treemap(&self, ui: &MainWindow) {
+
+    fn poll_keylogger(&mut self) {
+        if let Some(isl) = self.island_ui.upgrade() {
+            if let Ok(entries) = self.keylogger.get_entries() {
+                let now = chrono::Local::now();
+
+                // Filter repeat keys and calculate WPM
+                let typed_entries: Vec<_> = entries
+                    .into_iter()
+                    .filter(|entry| {
+                        let prev = entries
+                            .iter()
+                            .rev()
+                            .find(|e| e.scan_code == entry.scan_code && e.key_code == entry.key_code);
+                        if let Some(prev) = prev {
+                            let time_diff = (entry.timestamp - prev.timestamp).num_milliseconds();
+                            time_diff > 200
+                        } else {
+                            true
+                        }
+                    })
+                    .collect();
+
+                // Calculate WPM
+                let wpm = if !typed_entries.is_empty() {
+                    if let Some(first) = typed_entries.first() {
+                        if let Some(last) = typed_entries.last() {
+                            let time_span = last.timestamp - first.timestamp;
+                            let seconds = time_span.num_seconds_f64();
+                            if seconds > 0.0 {
+                                let chars = typed_entries.len() as f64;
+                                let words = chars / 5.0;
+                                (words / seconds) * 60.0
+                            } else {
+                                0.0
+                            }
+                        } else {
+                            0.0
+                        }
+                    } else {
+                        0.0
+                    }
+                } else {
+                    0.0
+                };
+
+                // Update island properties
+                let typing_active = !typed_entries.is_empty();
+                isl.set_keylogger_actively_typing(typing_active);
+                isl.set_keylogger_wpm(wpm);
+            }
+        }
+    }    fn sync_disk_treemap(&self, ui: &MainWindow) {
         let Some(ref res) = self.disk_scan else {
             ui.set_disk_treemap_rects(model(Vec::new()));
             return;
@@ -2626,6 +2696,11 @@ fn start() -> Result<()> {
         sysmon: sysmon::SysMon::new(),
         disk_scanner: disk::DiskScanner::new(),
         disk_drives: Vec::new(),
+        keylogger: keylogger::Keylogger::new(),
+        keylogger_poller: None,
+        keylogger_typing_active: false,
+        keylogger_wpm: 0.0,
+        keylogger_recent_entries: Vec::new(),
         disk_custom_root: None,
         disk_scan: None,
         disk_zoom_idx: 0,
@@ -2648,6 +2723,7 @@ fn start() -> Result<()> {
         island_anim_target: (468.0, 6.0),
         island_anim_start: None,
         island_last_geom: (0, 0, -1, false, false),
+        island_eq_step: 0,
         audio_sources: Vec::new(),
         audio_devices: Vec::new(),
         installed_apps: Vec::new(),
