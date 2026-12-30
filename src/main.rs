@@ -4,6 +4,7 @@ mod audio;
 mod disk;
 mod disk_extra;
 mod disk_models;
+mod disk_sys;
 mod focus;
 mod island;
 mod layout;
@@ -337,6 +338,7 @@ struct App {
     media: media::MediaEngine,
     sysmon: sysmon::SysMon,
     disk_scanner: disk::DiskScanner,
+    disk_watcher: disk_sys::FsWatcher,
     disk_drives: Vec<disk::DriveInfo>,
     disk_custom_root: Option<String>,
     disk_models: Rc<RefCell<disk_models::DiskModelState>>,
@@ -2297,6 +2299,8 @@ impl App {
     }
     fn clear_disk_memory(&mut self, ui: &MainWindow) {
         self.disk_scanner.cancel();
+        self.disk_watcher.stop();
+        ui.set_disk_watch_badge("".into());
         ui.set_disk_scanning(false);
         {
             let mut st = self.disk_models.borrow_mut();
@@ -2364,6 +2368,8 @@ impl App {
         ui.set_disk_dup_only(self.disk_dup_only);
         ui.set_disk_group_min_mode(self.disk_group_min_mode);
         ui.set_disk_active_ext(self.disk_active_ext.as_str().into());
+        ui.set_disk_watch_enabled(self.disk_watcher.is_enabled());
+        ui.set_disk_explorer_menu(disk_sys::is_explorer_context_installed());
     }
     fn sync_disk_views(&mut self, ui: &MainWindow) {
         self.sync_disk_ram(ui);
@@ -4207,6 +4213,19 @@ impl App {
         self.poll_bg_apps(ui);
         if ui.get_page() == 11 {
             self.sync_disk_ram(ui);
+            let (wc, wn) = self.disk_watcher.snapshot();
+            ui.set_disk_watch_badge(
+                if wc > 0 {
+                    if wn.is_empty() {
+                        format!("↻ {wc} berubah · Pindai ulang")
+                    } else {
+                        format!("↻ {wc} berubah ({wn}) · Pindai ulang")
+                    }
+                } else {
+                    String::new()
+                }
+                .into(),
+            );
         }
         if let Some(done) = self.disk_scanner.take_result() {
             ui.set_disk_scanning(false);
@@ -4229,9 +4248,15 @@ impl App {
                         }
                     }
                 }
+            }
+            let watch_root = done.root_path.clone();
+            {
+                let mut st = self.disk_models.borrow_mut();
                 st.dup_map.clear();
                 st.scan = Some(done);
             }
+            self.disk_watcher.watch(&watch_root);
+            ui.set_disk_watch_badge("".into());
             if self.disk_dup_method != 0 {
                 let m = disk_extra::DupMethod::from_i32(self.disk_dup_method);
                 let dm = self.disk_models.borrow().scan.as_ref().map(|r| disk_extra::compute_duplicates(r, m)).unwrap_or_default();
@@ -4457,6 +4482,7 @@ fn start() -> Result<()> {
         media: media::MediaEngine::new(),
         sysmon: sysmon::SysMon::new(),
         disk_scanner: disk::DiskScanner::new(),
+        disk_watcher: disk_sys::FsWatcher::new(),
         disk_drives: Vec::new(),
         keylogger: keylogger::Keylogger::new(),
         disk_custom_root: None,
@@ -5185,6 +5211,114 @@ fn start() -> Result<()> {
                 }
                 Err(e) => app.info(ui, &e.to_string(), true),
             }
+        }
+        Ok(())
+    });
+    bind!(on_disk_open_mft, || |app, ui| {
+        if let Some(src) = native::pick_mft_open_path()? {
+            match disk_sys::load_mft_dump(std::path::Path::new(&src)) {
+                Ok(scan) => {
+                    app.disk_watcher.stop();
+                    ui.set_disk_watch_badge("".into());
+                    app.disk_zoom_idx = 0;
+                    app.disk_zoom_history.clear();
+                    app.disk_selected_idx = None;
+                    {
+                        let mut st = app.disk_models.borrow_mut();
+                        st.expanded.clear();
+                        st.dup_map.clear();
+                        st.scan = Some(scan);
+                    }
+                    ui.set_disk_selected_path("".into());
+                    app.sync_disk_views(ui);
+                    app.info(ui, "Dump MFT berhasil dimuat.", false);
+                }
+                Err(e) => app.info(ui, &e.to_string(), true),
+            }
+        }
+        Ok(())
+    });
+    bind!(on_disk_dump_mft, || |app, ui| {
+        if app.disk_drives.is_empty() {
+            app.refresh_disk_drives(ui);
+        }
+        let Some(target) = app.selected_disk_target(ui) else {
+            return Ok(());
+        };
+        let letter = target.chars().next().unwrap_or('C');
+        let default = format!("mft-drive-{letter}.mft");
+        if let Some(dest) = native::pick_mft_save_path(&default)? {
+            match disk_sys::dump_mft_file(&target, std::path::Path::new(&dest)) {
+                Ok(bytes) => app.info(ui, &format!("MFT di-dump ({}).", disk::format_bytes(bytes)), false),
+                Err(e) => app.info(ui, &e.to_string(), true),
+            }
+        }
+        Ok(())
+    });
+    bind!(on_disk_toggle_watch, || |app, ui| {
+        let next = !app.disk_watcher.is_enabled();
+        app.disk_watcher.set_enabled(next);
+        if next {
+            let root = app.disk_models.borrow().scan.as_ref().map(|s| s.root_path.clone());
+            if let Some(r) = root {
+                app.disk_watcher.watch(&r);
+            }
+        } else {
+            app.disk_watcher.reset_changes();
+            ui.set_disk_watch_badge("".into());
+        }
+        ui.set_disk_watch_enabled(next);
+        app.info(
+            ui,
+            if next { "Pemantauan perubahan file aktif." } else { "Pemantauan file dimatikan." },
+            false,
+        );
+        Ok(())
+    });
+    bind!(on_disk_toggle_explorer_menu, || |app, ui| {
+        let next = !disk_sys::is_explorer_context_installed();
+        match disk_sys::set_explorer_context_menu(next) {
+            Ok(()) => {
+                ui.set_disk_explorer_menu(next);
+                app.info(
+                    ui,
+                    if next {
+                        "Menu Explorer “Pindai dengan Sorela” diaktifkan."
+                    } else {
+                        "Menu Explorer dihapus."
+                    },
+                    false,
+                );
+            }
+            Err(e) => app.info(ui, &e.to_string(), true),
+        }
+        Ok(())
+    });
+    bind!(on_disk_delete_permanent, || |app, ui| {
+        let target = ui.get_disk_selected_path().to_string();
+        if target.is_empty() {
+            return Ok(());
+        }
+        match disk_sys::delete_permanently(&target) {
+            Ok(()) => {
+                {
+                    let mut st = app.disk_models.borrow_mut();
+                    let st_ref = &mut *st;
+                    if let Some(ref mut scan) = st_ref.scan {
+                        disk::remove_path_from_scan(scan, &target);
+                        if !scan.is_valid(app.disk_zoom_idx) {
+                            app.disk_zoom_idx = 0;
+                        }
+                        st_ref.expanded.retain(|&i| scan.is_valid(i));
+                    }
+                }
+                app.disk_selected_idx = None;
+                ui.set_disk_selected_path("".into());
+                app.sync_disk_views(ui);
+                app.refresh_disk_drives(ui);
+                app.info(ui, "Item dihapus permanen.", false);
+            }
+            Err(e) => app.info(ui, &e.to_string(), true),
         }
         Ok(())
     });
@@ -6609,6 +6743,23 @@ fn start() -> Result<()> {
         ui.invoke_navigate(5);
     } else if std::env::args_os().any(|arg| arg == "--audio") {
         ui.invoke_navigate(10);
+    } else {
+        let args: Vec<String> = std::env::args().collect();
+        if let Some(pos) = args.iter().position(|a| a == "--scan")
+            && let Some(scan_path) = args.get(pos + 1).cloned()
+            && !scan_path.trim().is_empty()
+        {
+            ui.invoke_navigate(11);
+            let mut a = state.borrow_mut();
+            a.disk_custom_root = Some(scan_path.clone());
+            a.refresh_disk_drives(&ui);
+            let idx = a.disk_drives.len() as i32;
+            ui.set_disk_drive_index(idx);
+            a.sync_disk_drive_header(&ui, idx);
+            a.disk_scanner.start(scan_path);
+            ui.set_disk_scanning(true);
+            ui.set_disk_tab(0);
+        }
     }
     ui.show()?;
     #[cfg(not(feature = "ui-test"))]
@@ -6651,6 +6802,7 @@ fn start() -> Result<()> {
         let _ = a.db.insert_keylogs(&pending);
         a.keylogger.stop();
         a.disk_scanner.cancel();
+        a.disk_watcher.stop();
     }
     {
         let app = state.borrow();

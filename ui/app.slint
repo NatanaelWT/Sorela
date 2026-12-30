@@ -381,6 +381,9 @@ export component MainWindow inherits Window {
     in-out property <bool> disk-max-mod-date: true;
     in-out property <bool> disk-show-treemap: true;
     in-out property <bool> disk-show-file-types: true;
+    in-out property <bool> disk-watch-enabled: false;
+    in-out property <string> disk-watch-badge: "";
+    in-out property <bool> disk-explorer-menu: false;
     in-out property <[DiskTreeRow]> disk-tree-rows;
     in-out property <[DiskExtRow]> disk-ext-rows;
     in-out property <[DiskFileRow]> disk-file-rows;
@@ -401,12 +404,17 @@ export component MainWindow inherits Window {
     callback disk-start-scan();
     callback disk-cancel-scan();
     callback disk-import-csv();
+    callback disk-open-mft();
+    callback disk-dump-mft();
     callback disk-export-csv-run();
     callback disk-export-ext-csv();
     callback disk-export-png-run();
+    callback disk-toggle-watch();
+    callback disk-toggle-explorer-menu();
     callback disk-set-dup-method(int);
     callback disk-toggle-dup-only();
     callback disk-clear-memory();
+    callback disk-delete-permanent();
     callback disk-toggle-dir(int);
     callback disk-expand-all();
     callback disk-collapse-all();
@@ -1295,6 +1303,9 @@ export component MainWindow inherits Window {
                 max-mod-date: root.disk-max-mod-date;
                 show-treemap: root.disk-show-treemap;
                 show-file-types: root.disk-show-file-types;
+                watch-enabled: root.disk-watch-enabled;
+                watch-badge: root.disk-watch-badge;
+                explorer-menu: root.disk-explorer-menu;
                 tree-rows: root.disk-tree-rows;
                 ext-rows: root.disk-ext-rows;
                 file-rows: root.disk-file-rows;
@@ -1315,12 +1326,17 @@ export component MainWindow inherits Window {
                 start-scan => { root.disk-start-scan(); }
                 cancel-scan => { root.disk-cancel-scan(); }
                 import-csv => { root.disk-import-csv(); }
+                open-mft => { root.disk-open-mft(); }
+                dump-mft => { root.disk-dump-mft(); }
                 export-csv-run => { root.disk-export-csv-run(); }
                 export-ext-csv => { root.disk-export-ext-csv(); }
                 export-png-run => { root.disk-export-png-run(); }
+                toggle-watch => { root.disk-toggle-watch(); }
+                toggle-explorer-menu => { root.disk-toggle-explorer-menu(); }
                 set-dup-method(m) => { root.disk-set-dup-method(m); }
                 toggle-dup-only => { root.disk-toggle-dup-only(); }
                 clear-memory => { root.disk-clear-memory(); }
+                delete-permanent => { root.disk-delete-permanent(); }
                 toggle-dir(i) => { root.disk-toggle-dir(i); }
                 expand-all => { root.disk-expand-all(); }
                 collapse-all => { root.disk-collapse-all(); }

@@ -87,6 +87,7 @@ component MenuItemRow inherits Rectangle {
     in property <string> label;
     in property <string> right-hint: "";
     in property <bool> checked: false;
+    in property <bool> is-check: false;
     in property <bool> danger: false;
     in property <bool> enabled: true;
     in property <color> ink: C.ink;
@@ -97,10 +98,20 @@ component MenuItemRow inherits Rectangle {
     background: root.enabled && ta.has-hover ? (root.danger ? C.danger-bg : root.hover-bg) : transparent;
     HorizontalLayout {
         x: 8px; y: 0px; width: parent.width - 16px; height: parent.height;
-        spacing: 6px; cross-axis-alignment: center;
-        Text {
+        spacing: 7px; cross-axis-alignment: center;
+        if !root.is-check : Text {
             width: 12px; text: root.checked ? "✓" : "";
             font-size: 10.5px; font-weight: 700; color: C.teal; vertical-alignment: center;
+        }
+        if root.is-check : Rectangle {
+            width: 13px; height: 13px; border-radius: 3px;
+            background: root.checked ? C.teal : transparent;
+            border-width: 1px; border-color: root.checked ? C.teal : root.muted;
+            Text {
+                x: 0px; y: -0.5px; width: parent.width; height: parent.height;
+                text: root.checked ? "✓" : ""; font-size: 9px; font-weight: 800;
+                color: #0b1110; horizontal-alignment: center; vertical-alignment: center;
+            }
         }
         Text {
             horizontal-stretch: 1; text: root.label;
@@ -276,6 +287,9 @@ export component DiskPanel inherits Rectangle {
     in-out property <bool> max-mod-date: true;
     in-out property <bool> show-treemap: true;
     in-out property <bool> show-file-types: true;
+    in-out property <bool> watch-enabled: false;
+    in-out property <string> watch-badge: "";
+    in-out property <bool> explorer-menu: false;
 
     // Models + Raster Treemap
     in-out property <[DiskTreeRow]> tree-rows;
@@ -325,12 +339,17 @@ export component DiskPanel inherits Rectangle {
     callback start-scan();
     callback cancel-scan();
     callback import-csv();
+    callback open-mft();
+    callback dump-mft();
     callback export-csv-run();
     callback export-ext-csv();
     callback export-png-run();
+    callback toggle-watch();
+    callback toggle-explorer-menu();
     callback set-dup-method(int);
     callback toggle-dup-only();
     callback clear-memory();
+    callback delete-permanent();
     callback toggle-dir(int);
     callback expand-all();
     callback collapse-all();
@@ -437,6 +456,11 @@ export component DiskPanel inherits Rectangle {
                         Text {
                             text: root.scan-status; font-size: 10.5px; font-weight: 600;
                             color: root.fg-ink; horizontal-stretch: 1; overflow: elide;
+                        }
+                        if root.watch-badge != "" : MiniChip {
+                            height: 17px; label: root.watch-badge; active: true;
+                            active-bg: C.amber-bg; active-fg: C.amber-fg; active-border: C.amber;
+                            clicked => { root.start-scan(); }
                         }
                         if root.ram-label != "" : Mono { text: root.ram-label; font-size: 9.5px; color: root.acc-col; }
                     }
@@ -1020,6 +1044,8 @@ export component DiskPanel inherits Rectangle {
             MenuItemRow { label: "Pilih Banyak Folder…"; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.open-menu = 0; root.modal-mode = 3; } }
             Rectangle { height: 1px; background: root.bd-line; }
             MenuItemRow { label: "Impor CSV…"; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.open-menu = 0; root.import-csv(); } }
+            MenuItemRow { label: "Buka File Dump MFT…"; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.open-menu = 0; root.open-mft(); } }
+            MenuItemRow { label: "Dump MFT Drive Aktif…"; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.open-menu = 0; root.dump-mft(); } }
             MenuItemRow { label: "Ekspor ke CSV (Opsi)…"; enabled: root.has-scan && !root.scanning; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.open-menu = 0; root.modal-mode = 1; } }
             MenuItemRow { label: "Ekspor Tipe File CSV…"; enabled: root.has-scan && !root.scanning; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.open-menu = 0; root.export-ext-csv(); } }
             MenuItemRow { label: "Simpan Treemap PNG…"; enabled: root.has-scan && !root.scanning; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.open-menu = 0; root.modal-mode = 2; } }
@@ -1051,6 +1077,9 @@ export component DiskPanel inherits Rectangle {
             MenuItemRow { label: "Garis horizontal tabel"; checked: root.horz-lines; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.set-option("hlines", root.horz-lines ? 0 : 1); } }
             MenuItemRow { label: "Tanggal ubah maks subfolder"; checked: root.max-mod-date; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.set-option("maxmod", root.max-mod-date ? 0 : 1); } }
             MenuItemRow { label: "Tema WizTree Klasik"; checked: root.classic-theme; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.set-option("classic", root.classic-theme ? 0 : 1); } }
+            Rectangle { height: 1px; background: root.bd-line; }
+            MenuItemRow { label: "Pantau perubahan file (Live)"; checked: root.watch-enabled; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.toggle-watch(); } }
+            MenuItemRow { label: "Menu Explorer (Pindai Sorela)"; checked: root.explorer-menu; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.toggle-explorer-menu(); } }
         }
     }
 
@@ -1093,6 +1122,7 @@ export component DiskPanel inherits Rectangle {
             if !root.selected-is-dir && root.selected-ext != "" && root.selected-ext != "-" : MenuItemRow { label: "Sorot " + root.selected-ext; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.open-menu = 0; root.pick-ext(root.selected-ext, false); } }
             Rectangle { height: 1px; background: root.bd-line; }
             MenuItemRow { label: "Hapus (Recycle Bin)"; danger: true; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.open-menu = 0; root.trash-selected(); } }
+            MenuItemRow { label: "Hapus Permanen…"; danger: true; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.open-menu = 0; root.modal-mode = 4; } }
         }
     }
 
@@ -1113,15 +1143,15 @@ export component DiskPanel inherits Rectangle {
                 x: 0px; y: 0px; width: parent.width; padding: 14px; spacing: 6px;
                 Text { text: "Opsi Ekspor CSV"; font-size: 14px; font-weight: 700; color: root.fg-ink; }
                 Rectangle { height: 1px; background: root.bd-line; }
-                MenuItemRow { label: "Ekspor File"; checked: root.csv-files; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.csv-files = !root.csv-files; } }
-                MenuItemRow { label: "Ekspor Folder"; checked: root.csv-folders; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.csv-folders = !root.csv-folders; } }
-                MenuItemRow { label: "Sertakan info ukuran drive"; checked: root.csv-drive-info; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.csv-drive-info = !root.csv-drive-info; } }
-                MenuItemRow { label: "Sertakan tanggal Created & Accessed"; checked: root.csv-dates; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.csv-dates = !root.csv-dates; } }
-                MenuItemRow { label: "Ukuran folder sendiri (tanpa subfolder)"; checked: root.csv-self-size; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.csv-self-size = !root.csv-self-size; } }
-                MenuItemRow { label: "Sertakan % dari Induk"; checked: root.csv-pct-parent; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.csv-pct-parent = !root.csv-pct-parent; } }
-                MenuItemRow { label: "Sertakan nomor record MFT"; checked: root.csv-mft-no; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.csv-mft-no = !root.csv-mft-no; } }
-                MenuItemRow { label: "Pecah Root / Folder / Nama / Ekstensi"; checked: root.csv-split-names; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.csv-split-names = !root.csv-split-names; } }
-                MenuItemRow { label: "Hanya cabang terpilih"; checked: root.csv-selected-only; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.csv-selected-only = !root.csv-selected-only; } }
+                MenuItemRow { is-check: true; label: "Ekspor File"; checked: root.csv-files; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.csv-files = !root.csv-files; } }
+                MenuItemRow { is-check: true; label: "Ekspor Folder"; checked: root.csv-folders; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.csv-folders = !root.csv-folders; } }
+                MenuItemRow { is-check: true; label: "Sertakan info ukuran drive"; checked: root.csv-drive-info; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.csv-drive-info = !root.csv-drive-info; } }
+                MenuItemRow { is-check: true; label: "Sertakan tanggal Created & Accessed"; checked: root.csv-dates; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.csv-dates = !root.csv-dates; } }
+                MenuItemRow { is-check: true; label: "Ukuran folder sendiri (tanpa subfolder)"; checked: root.csv-self-size; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.csv-self-size = !root.csv-self-size; } }
+                MenuItemRow { is-check: true; label: "Sertakan % dari Induk"; checked: root.csv-pct-parent; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.csv-pct-parent = !root.csv-pct-parent; } }
+                MenuItemRow { is-check: true; label: "Sertakan nomor record MFT"; checked: root.csv-mft-no; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.csv-mft-no = !root.csv-mft-no; } }
+                MenuItemRow { is-check: true; label: "Pecah Root / Folder / Nama / Ekstensi"; checked: root.csv-split-names; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.csv-split-names = !root.csv-split-names; } }
+                MenuItemRow { is-check: true; label: "Hanya cabang terpilih"; checked: root.csv-selected-only; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.csv-selected-only = !root.csv-selected-only; } }
                 HorizontalLayout {
                     height: 28px; spacing: 8px; cross-axis-alignment: center;
                     Text { text: "Batas kedalaman (0 = semua):"; font-size: 10.5px; color: root.fg-mut; horizontal-stretch: 1; }
@@ -1166,7 +1196,7 @@ export component DiskPanel inherits Rectangle {
                         ThemeField { value <=> root.png-height; hint: "720"; classic: root.classic-theme; }
                     }
                 }
-                MenuItemRow { label: "Skala abu-abu (Grayscale)"; checked: root.png-gray; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.png-gray = !root.png-gray; } }
+                MenuItemRow { is-check: true; label: "Skala abu-abu (Grayscale)"; checked: root.png-gray; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.png-gray = !root.png-gray; } }
                 Rectangle { height: 1px; background: root.bd-line; }
                 HorizontalLayout {
                     height: 28px; spacing: 6px; alignment: end;
@@ -1203,6 +1233,48 @@ export component DiskPanel inherits Rectangle {
                     Rectangle { horizontal-stretch: 1; }
                     ThemeBtn { label: "Batal"; classic: root.classic-theme; clicked => { root.modal-mode = 0; } }
                     ThemeBtn { label: "Pindai Semua"; primary: true; classic: root.classic-theme; clicked => { root.modal-mode = 0; root.start-multi-scan(); } }
+                }
+            }
+        }
+
+        if root.modal-mode == 4 || root.modal-mode == 5 : Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 420px; height: pd-col.preferred-height;
+            border-radius: 9px; background: root.bg-surf;
+            border-width: 1px; border-color: C.coral;
+            TouchArea { }
+            pd-col := VerticalLayout {
+                x: 0px; y: 0px; width: parent.width; padding: 14px; spacing: 8px;
+                Text {
+                    text: root.modal-mode == 4 ? "Hapus Permanen (Langkah 1/2)" : "KONFIRMASI TERAKHIR (2/2)";
+                    font-size: 13.5px; font-weight: 700; color: C.coral;
+                }
+                Text {
+                    text: root.modal-mode == 4 ?
+                        "Item berikut akan dihapus permanen tanpa melewati Recycle Bin dan TIDAK dapat dipulihkan:" :
+                        "Yakin 100% ingin menghapus item ini SELAMANYA dari disk?";
+                    font-size: 11px; color: root.fg-ink; wrap: word-wrap;
+                }
+                Rectangle {
+                    height: 30px; border-radius: 5px; background: root.bg-sub;
+                    border-width: 1px; border-color: root.bd-line;
+                    Mono {
+                        x: 8px; y: 0px; width: parent.width - 16px; height: parent.height;
+                        text: root.selected-path; font-size: 10px; color: root.fg-ink;
+                    }
+                }
+                HorizontalLayout {
+                    height: 28px; spacing: 6px; alignment: end;
+                    ThemeBtn { label: "Batal"; classic: root.classic-theme; clicked => { root.modal-mode = 0; } }
+                    if root.modal-mode == 4 : ThemeBtn {
+                        label: "Lanjutkan →"; danger: true; classic: root.classic-theme;
+                        clicked => { root.modal-mode = 5; }
+                    }
+                    if root.modal-mode == 5 : ThemeBtn {
+                        label: "Ya, Hapus Selamanya"; danger: true; classic: root.classic-theme;
+                        clicked => { root.modal-mode = 0; root.delete-permanent(); }
+                    }
                 }
             }
         }

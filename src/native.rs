@@ -910,12 +910,10 @@ pub fn pick_png_save_path(default_name: &str) -> Result<Option<String>> {
     pick_file_save_ext(default_name, w!("PNG (*.png)\0*.png\0Semua file (*.*)\0*.*\0"), w!("png"))
 }
 
-#[allow(dead_code)]
 pub fn pick_mft_open_path() -> Result<Option<String>> {
     pick_file_open_ext(w!("MFT Dump (*.mft;*.bin)\0*.mft;*.bin\0Semua file (*.*)\0*.*\0"))
 }
 
-#[allow(dead_code)]
 pub fn pick_mft_save_path(default_name: &str) -> Result<Option<String>> {
     pick_file_save_ext(default_name, w!("MFT Dump (*.mft)\0*.mft\0Semua file (*.*)\0*.*\0"), w!("mft"))
 }

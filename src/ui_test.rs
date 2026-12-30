@@ -599,9 +599,13 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                 island_ui.set_alert_text("Kirim ringkasan rapat tim".into());
                 island_ui.set_alert_progress(0.45);
                 state.borrow_mut().sync_island(&ui, true);
+                ui.invoke_navigate(11);
+                ui.set_disk_modal_mode(4);
             }
             55 => {
                 snapshot_win(island_ui.window(), "v21-hud-reminder");
+                snapshot(&ui, "disk-perm-modal");
+                ui.set_disk_modal_mode(0);
                 let a = state.borrow();
                 let saved = Settings::read(&a.dir).unwrap();
                 assert_eq!(saved.windows, a.prefs.windows);
