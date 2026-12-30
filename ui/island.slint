@@ -271,15 +271,13 @@ export component IslandWindow inherits Window {
     background: #070809;
     width: root.edge-w;
     height: root.mode == 2 ? 292px :
-        root.mode == 1 ? (root.alert-active ? (root.alert-kind == 3 ? 36px : 44px) : 28px) :
-        (root.alert-active ? (root.bar-mode == 1 ? (root.alert-kind == 3 ? 36px : 44px) : 28px) : root.bar-h);
-    property <length> bar-h: root.bar-mode == 1 ? 28px : 6px;
+        root.alert-active ? (root.alert-kind == 3 ? 36px : 44px) : 28px;
+    property <length> bar-h: 28px;
     property <length> pill-w: root.mode == 2 ? 468px :
-        root.mode == 1 ? (root.alert-active ? (root.alert-kind == 3 ? 332px : 416px) : 468px) :
-        (root.alert-active ? (root.bar-mode == 1 ? (root.alert-kind == 3 ? 332px : 416px) : 276px) : 468px);
+        root.alert-active ? (root.alert-kind == 3 ? 332px : 416px) : 468px;
 
     in-out property <length> edge-w: 1280px;
-    in-out property <int> bar-mode: 0;  // 0=Tipis (6px), 1=Lengkap (28px)
+    in-out property <int> bar-mode: 1;  // Always full 28px bar
     in-out property <string> clock-text: "";
     in-out property <float> day-progress: 0.5;
     in-out property <int> mode: 0;      // 0=Edge Bar, 1=Hover/Peek, 2=Expanded
@@ -633,20 +631,20 @@ export component IslandWindow inherits Window {
     if root.mode > 0 || root.alert-active : Rectangle {
         x: (parent.width - self.width) / 2; y: 0px;
         width: root.pill-w; height: parent.height;
-        background: root.alert-active && root.mode == 1 ? #0c0f12 : #070809;
-        border-bottom-left-radius: root.mode == 1 && root.alert-active ? (root.alert-kind == 3 ? 18px : 14px) : 10px;
-        border-bottom-right-radius: root.mode == 1 && root.alert-active ? (root.alert-kind == 3 ? 18px : 14px) : 10px;
+        background: root.alert-active ? #0c0f12 : #070809;
+        border-bottom-left-radius: root.alert-active ? (root.alert-kind == 3 ? 18px : 14px) : 10px;
+        border-bottom-right-radius: root.alert-active ? (root.alert-kind == 3 ? 18px : 14px) : 10px;
         clip: true;
 
-        // Subtle side/bottom border tucked above y=0 so top merges seamlessly into the 6px black bar
+        // Subtle side/bottom border tucked above y=0 so top merges seamlessly into the full-width black bar
         Rectangle {
             x: 0px; y: -1px; width: parent.width; height: parent.height + 1px;
             background: transparent;
             border-width: 1px;
             border-color: root.alert-active ?
                 (root.alert-kind == 3 ? #2dd4b466 : (root.alert-kind == 2 ? #60a5fa66 : #f5a54a78)) : #262928;
-            border-bottom-left-radius: root.mode == 1 && root.alert-active ? (root.alert-kind == 3 ? 18px : 14px) : 10px;
-            border-bottom-right-radius: root.mode == 1 && root.alert-active ? (root.alert-kind == 3 ? 18px : 14px) : 10px;
+            border-bottom-left-radius: root.alert-active ? (root.alert-kind == 3 ? 18px : 14px) : 10px;
+            border-bottom-right-radius: root.alert-active ? (root.alert-kind == 3 ? 18px : 14px) : 10px;
         }
 
         // Soft contextual top sheen that smoothly shifts with active state
@@ -840,6 +838,7 @@ export component IslandWindow inherits Window {
                             x: 9px; y: 0px; width: parent.width - 18px; height: parent.height;
                             text <=> root.ai-quick-input; font-size: 11px; color: #f2f5f4;
                             single-line: true; vertical-alignment: center;
+                            init => { self.focus(); }
                             accepted => {
                                 if (!root.ai-busy && root.ai-quick-input != "") {
                                     root.ai-quick-send(root.ai-quick-input);

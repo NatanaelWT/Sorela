@@ -480,7 +480,7 @@ impl App {
         ui.set_island_hide_fullscreen(self.prefs.island_hide_fullscreen);
         ui.set_island_show_media(self.prefs.island_show_media);
         ui.set_island_monitor(self.prefs.island_monitor);
-        ui.set_island_bar_mode(self.prefs.island_bar_mode);
+        ui.set_island_bar_mode(1);
         ui.set_keylog_enabled(self.prefs.keylogger_enabled);
         ui.set_sidebar_collapsed(self.prefs.sidebar_collapsed);
         self.sync_ai_settings(ui);
@@ -660,7 +660,7 @@ impl App {
         isl.set_right_slot_kind(slot.kind);
         isl.set_right_slot_text(slot.text.into());
         let island_mon = 0; // Locked to Monitor 1 (primary) Full-Width Edge Bar.
-        let bar_mode = self.prefs.island_bar_mode.clamp(0, 1);
+        let bar_mode = 1; // Always full 28px bar (thin mode removed).
         let bar_h = island::bar_height_for_mode(bar_mode);
         isl.set_bar_mode(bar_mode);
         island::sync_appbar(island_mon, self.prefs.island_enabled, bar_h);
@@ -680,15 +680,7 @@ impl App {
             let clicked_outside = cur_mode == 2 && !inside && island::is_mouse_button_down();
             if inside {
                 self.island_leave_at = None;
-                if bar_mode == 0 {
-                    let entered = self.island_enter_at.get_or_insert(now);
-                    if island::should_enter_hover(true, cur_mode, now.duration_since(*entered).as_millis()) {
-                        self.island_enter_at = None;
-                        isl.set_mode(1);
-                    }
-                } else {
-                    self.island_enter_at = None;
-                }
+                self.island_enter_at = None;
             } else {
                 self.island_enter_at = None;
             }
@@ -715,18 +707,14 @@ impl App {
         }
 
         let mode = isl.get_mode();
+        let alert_sz = if isl.get_alert_kind() == 3 {
+            (332.0, 36.0)
+        } else {
+            (416.0, 44.0)
+        };
         let (lw, lh) = match mode {
             2 => (island::EXPANDED_W, island::EXPANDED_H),
-            1 if alert_active => (428.0, 54.0),
-            1 if bar_mode == 1 => (468.0, bar_h),
-            1 => (468.0, 28.0),
-            _ if alert_active => {
-                if bar_mode == 1 {
-                    (428.0, 54.0)
-                } else {
-                    (276.0, 28.0)
-                }
-            }
+            _ if alert_active => alert_sz,
             _ => (468.0, bar_h),
         };
         let key = (
@@ -2076,6 +2064,13 @@ impl App {
             "check-update" => self.start_update_check(ui, true),
             "install-update" => self.start_update_install(ui),
             "data" => native::open(&self.dir.to_string_lossy())?,
+            "copy-bca" => {
+                self.native.copy("8221422554")?;
+                self.info(ui, "Nomor rekening BCA disalin.", false);
+            }
+            "open-github" => {
+                disk::open_local_path("https://github.com/NatanaelWT/Sorela");
+            }
             "exit" => slint::quit_event_loop()?,
             "clear-done" => {
                 self.confirm = Some(ConfirmAction::ClearDoneTasks);
@@ -4119,10 +4114,10 @@ impl App {
                     save = true;
                     notes.push("Sorela Island diubah".into());
                 }
-                if let Some(im) = args.get("island_mode").and_then(|v| v.as_str()) {
-                    prefs.island_bar_mode = if im == "lengkap" { 1 } else { 0 };
+                if args.get("island_mode").is_some() {
+                    prefs.island_bar_mode = 1;
                     save = true;
-                    notes.push(format!("Bilah Island: {im}"));
+                    notes.push("Bilah Island: lengkap (mode tipis dihapus)".into());
                 }
                 if let Some(tr) = args.get("tray").and_then(|v| v.as_bool()) {
                     prefs.tray = tr;
@@ -4173,6 +4168,25 @@ impl App {
             ui.show()?;
             ui.window().set_minimized(false);
             native::front();
+        }
+        if flags & native::AI_CHAT != 0 {
+            if let Some(isl) = self.island_ui.upgrade() {
+                if isl.get_mode() == 2 && isl.get_ai_quick_open() {
+                    isl.set_ai_quick_open(false);
+                    isl.set_mode(0);
+                    self.island_open_fg = 0;
+                    self.sync_island(ui, true);
+                } else if self.prefs.island_enabled {
+                    self.clear_island_alert();
+                    isl.set_ai_quick_open(true);
+                    isl.set_mode(2);
+                    self.island_enter_at = None;
+                    self.island_leave_at = None;
+                    self.island_open_fg = island::foreground_hwnd();
+                    self.sync_island(ui, true);
+                    island::focus_island_window();
+                }
+            }
         }
         let now = Instant::now();
         if now >= self.toast_until && !ui.get_toast().is_empty() {
@@ -6441,9 +6455,9 @@ fn start() -> Result<()> {
         app.sync_island(ui, true);
         Ok(())
     });
-    bind!(on_set_island_bar_mode, |bm| |app, ui| {
+    bind!(on_set_island_bar_mode, |_bm| |app, ui| {
         let mut next = app.prefs.clone();
-        next.island_bar_mode = bm.clamp(0, 1);
+        next.island_bar_mode = 1;
         next.write(&app.dir)?;
         app.prefs = next;
         if let Some(isl) = app.island_ui.upgrade() {
@@ -6716,19 +6730,8 @@ fn start() -> Result<()> {
     morph_timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
         if let Ok(mut app) = morph_state.try_borrow_mut() {
             #[cfg(not(feature = "ui-test"))]
-            if app.island_last_geom.3
-                && app.island_anim_start.is_none()
-                && let Some(isl) = app.island_ui.upgrade()
-                && isl.get_mode() == 0
-                && !isl.get_alert_active()
-            {
-                // Poll center edge trigger because the 6px Tipis bar uses WS_EX_TRANSPARENT click-through.
-                let bar_h = island::bar_height_for_mode(app.prefs.island_bar_mode);
-                if app.prefs.island_bar_mode == 0 && island::is_cursor_inside_island(0, 0, false, bar_h) {
-                    app.island_enter_at.get_or_insert_with(Instant::now);
-                } else {
-                    app.island_enter_at = None;
-                }
+            if app.island_last_geom.3 && app.island_anim_start.is_none() {
+                app.island_enter_at = None;
             }
             if app.island_enter_at.is_some() {
                 app.check_island_hover(&morph_weak);

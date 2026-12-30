@@ -31,9 +31,9 @@ pub fn compute_island_rect(
 pub const EXPANDED_W: f32 = 468.0;
 pub const EXPANDED_H: f32 = 292.0;
 
-/// Returns logical height reserved for the full-width top AppBar (`0 = Tipis 6px`, `1 = Lengkap 28px`).
-pub fn bar_height_for_mode(bar_mode: i32) -> f32 {
-    if bar_mode == 1 { 28.0 } else { 6.0 }
+/// Always returns full 28px AppBar logical height (thin 6px mode removed).
+pub fn bar_height_for_mode(_bar_mode: i32) -> f32 {
+    28.0
 }
 
 /// Resolved content for the right wing contextual slot when media is not active.
@@ -207,6 +207,9 @@ pub fn verify_island_window(
 }
 
 #[cfg(feature = "ui-test")]
+pub fn focus_island_window() {}
+
+#[cfg(feature = "ui-test")]
 pub fn is_monitor_fullscreen(_monitor_index: i32) -> bool {
     false
 }
@@ -299,7 +302,7 @@ mod win {
                     GetWindowLongPtrW, GetWindowLongW, GetWindowRect, GetWindowTextW,
                     GetWindowThreadProcessId, HWND_TOPMOST, MONITORINFOF_PRIMARY, SW_HIDE,
                     SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-                    SetWindowLongPtrW, SetWindowLongW, SetWindowPos,
+                    SetForegroundWindow, SetWindowLongPtrW, SetWindowLongW, SetWindowPos,
                     ShowWindow, WM_NCACTIVATE, WM_NCPAINT, WNDPROC, WS_BORDER, WS_CAPTION,
                     WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME,
                     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
@@ -316,8 +319,8 @@ mod win {
     static ORIG_WNDPROC: AtomicUsize = AtomicUsize::new(0);
     static APPBAR_HWND: AtomicUsize = AtomicUsize::new(0);
     static APPBAR_HEIGHT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
-    static LAST_RGN_SIG: std::sync::Mutex<(usize, i32, i32, i32, i32, i32)> =
-        std::sync::Mutex::new((0, 0, 0, 0, 0, 0));
+    static LAST_RGN_SIG: std::sync::Mutex<(usize, i32, i32, i32, i32, i32, i32)> =
+        std::sync::Mutex::new((0, 0, 0, 0, 0, 0, 0));
 
     const ABM_NEW: u32 = 0;
     const ABM_REMOVE: u32 = 1;
@@ -736,9 +739,9 @@ mod win {
     ) {
         let is_notch = win_h > bar_h + 2;
         let sig = if is_notch {
-            (hwnd as usize, win_w, win_h, bar_h, pill_x_rel, pill_w)
+            (hwnd as usize, win_w, win_h, bar_h, pill_x_rel, pill_w, rad)
         } else {
-            (hwnd as usize, win_w, bar_h, 0, 0, 0)
+            (hwnd as usize, win_w, bar_h, 0, 0, 0, 0)
         };
         if let Ok(mut last) = LAST_RGN_SIG.lock() {
             if !force && *last == sig {
@@ -814,7 +817,12 @@ mod win {
             let scale = dpi / 96.0;
             let (x, y, w, h, pill_x_rel, pill_w, bar_h) =
                 compute_notch_geometry(full, logical_w, logical_h, bar_h_logical, scale, top_offset);
-            let rad = (10.0 * scale).round().max(6.0) as i32;
+            let rad_logical = if alert_active {
+                if logical_h <= 38.0 { 18.0 } else { 14.0 }
+            } else {
+                10.0
+            };
+            let rad = (rad_logical * scale).round().max(6.0) as i32;
             let mut r = RECT::default();
             let rect_drifted = GetWindowRect(hwnd, &mut r) == 0
                 || (r.left - x).abs() > 1
@@ -852,6 +860,15 @@ mod win {
         }
     }
 
+    pub fn focus_island_window() {
+        let hwnd = island_hwnd();
+        if !hwnd.is_null() {
+            unsafe {
+                let _ = SetForegroundWindow(hwnd);
+            }
+        }
+    }
+
     pub fn sync_island_window(
         monitor_index: i32,
         logical_w: f32,
@@ -882,7 +899,12 @@ mod win {
             let scale = dpi / 96.0;
             let (x, y, w, h, pill_x_rel, pill_w, bar_h) =
                 compute_notch_geometry(full, logical_w, logical_h, bar_h_logical, scale, top_offset);
-            let rad = (10.0 * scale).round().max(6.0) as i32;
+            let rad_logical = if alert_active {
+                if logical_h <= 38.0 { 18.0 } else { 14.0 }
+            } else {
+                10.0
+            };
+            let rad = (rad_logical * scale).round().max(6.0) as i32;
             let mut flags = SWP_NOACTIVATE;
             if style_changed {
                 flags |= SWP_FRAMECHANGED;
@@ -900,9 +922,9 @@ mod win {
 
 #[cfg(not(feature = "ui-test"))]
 pub use win::{
-    foreground_hwnd, initial_island_pos, is_cursor_inside_island, is_monitor_fullscreen,
-    is_mouse_button_down, monitor_logical_width, remove_appbar, sync_appbar, sync_island_window,
-    verify_island_window,
+    focus_island_window, foreground_hwnd, initial_island_pos, is_cursor_inside_island,
+    is_monitor_fullscreen, is_mouse_button_down, monitor_logical_width, remove_appbar, sync_appbar,
+    sync_island_window, verify_island_window,
 };
 
 #[cfg(test)]

@@ -25,6 +25,8 @@ const REOPEN: u32 = WM_APP + 2;
 pub const SHOW: u32 = 1;
 pub const EXIT: u32 = 2;
 pub const RESTORE: u32 = 8;
+pub const AI_CHAT: u32 = 16;
+const AI_HOTKEY_ID: i32 = 87;
 #[cfg(not(feature = "ui-test"))]
 const CLASS: *const u16 = w!("SorelaNativeWindow.1");
 #[cfg(feature = "ui-test")]
@@ -53,6 +55,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     unsafe {
         match msg {
             REOPEN => signal(SHOW),
+            WM_HOTKEY if wp as i32 == AI_HOTKEY_ID => signal(AI_CHAT),
             WM_HOTKEY if (81..=86).contains(&wp) => crate::windows::hotkey(wp as i32),
             WM_TIMER if wp == crate::windows::DRAG_TIMER => crate::windows::on_timer(),
             TRAY => match lp as u32 {
@@ -153,6 +156,14 @@ impl Native {
                 mutex,
                 tray_ok: false,
             };
+            #[cfg(not(feature = "ui-test"))]
+            let _ = windows_sys::Win32::UI::Input::KeyboardAndMouse::RegisterHotKey(
+                hwnd,
+                AI_HOTKEY_ID,
+                windows_sys::Win32::UI::Input::KeyboardAndMouse::MOD_ALT
+                    | windows_sys::Win32::UI::Input::KeyboardAndMouse::MOD_NOREPEAT,
+                b'Q' as u32,
+            );
             s.add_icon();
             Ok(Some(s))
         }
@@ -217,6 +228,10 @@ impl Drop for Native {
         crate::island::remove_appbar();
         crate::windows::shutdown();
         unsafe {
+            let _ = windows_sys::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey(
+                self.hwnd,
+                AI_HOTKEY_ID,
+            );
             Shell_NotifyIconW(NIM_DELETE, &self.nid());
             DestroyWindow(self.hwnd);
             CloseHandle(self.mutex);

@@ -1,0 +1,155 @@
+import { C, T, Mono, Panel, Btn } from "parts.slint";
+
+export component AboutPanel inherits VerticalLayout {
+    in property <string> app-version: "0.25.0";
+    callback copy-bca();
+    callback open-github();
+
+    spacing: 14px;
+    alignment: start;
+
+    VerticalLayout {
+        spacing: 3px;
+        T {
+            text: "Tentang & Donasi";
+            font-family: "Segoe UI Variable Display"; font-size: 20px; font-weight: 650;
+        }
+        T {
+            text: "Informasi pembuat Sorela serta dukungan sukarela untuk pengembangan aplikasi.";
+            font-size: 12px; color: C.muted;
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 14px;
+
+        // Left column: Creator info + BCA bank transfer
+        VerticalLayout {
+            horizontal-stretch: 1; spacing: 12px;
+
+            Panel {
+                height: cr-col.preferred-height;
+                preferred-height: cr-col.preferred-height;
+                cr-col := VerticalLayout {
+                    x: 0px; y: 0px; width: parent.width;
+                    padding: 18px; spacing: 10px; alignment: start;
+                    HorizontalLayout {
+                        height: 44px; spacing: 12px; cross-axis-alignment: center;
+                        Rectangle {
+                            width: 44px; height: 44px; border-radius: 11px;
+                            background: C.pale; border-width: 1px; border-color: C.teal;
+                            Image { width: 22px; height: 22px; source: @image-url("icons/spark.svg"); colorize: C.teal; }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1; spacing: 1px; alignment: center;
+                            T { text: "Sorela"; font-family: "Segoe UI Variable Display"; font-size: 18px; font-weight: 700; }
+                            Mono { text: "Versi v" + root.app-version + " · Windows Desktop"; font-size: 11px; color: C.teal; }
+                        }
+                    }
+                    Rectangle { height: 1px; background: C.line; opacity: 0.7; }
+                    HorizontalLayout {
+                        height: 22px;
+                        T { text: "Pembuat"; font-size: 12px; color: C.muted; width: 108px; }
+                        T { text: "Natanael Wijaya Tiono"; font-size: 12.5px; font-weight: 650; horizontal-stretch: 1; }
+                    }
+                    HorizontalLayout {
+                        height: 22px;
+                        T { text: "Domisili"; font-size: 12px; color: C.muted; width: 108px; }
+                        T { text: "Surabaya, Indonesia"; font-size: 12px; horizontal-stretch: 1; }
+                    }
+                    HorizontalLayout {
+                        height: 22px;
+                        T { text: "Teknologi"; font-size: 12px; color: C.muted; width: 108px; }
+                        Mono { text: "Rust · Slint · SQLite · Win32"; font-size: 11px; horizontal-stretch: 1; }
+                    }
+                    HorizontalLayout {
+                        height: 22px;
+                        T { text: "Shortcut Cepat"; font-size: 12px; color: C.muted; width: 108px; }
+                        Mono { text: "Alt + Q (Chat AI Island) · Win + T (Pin)"; font-size: 10.5px; color: C.teal; horizontal-stretch: 1; }
+                    }
+                    HorizontalLayout {
+                        height: 30px; spacing: 8px; alignment: start;
+                        Btn {
+                            height: 28px; label: "Buka Repositori GitHub";
+                            glyph: @image-url("icons/launch.svg");
+                            clicked => { root.open-github(); }
+                        }
+                    }
+                }
+            }
+
+            Panel {
+                height: bca-col.preferred-height;
+                preferred-height: bca-col.preferred-height;
+                bca-col := VerticalLayout {
+                    x: 0px; y: 0px; width: parent.width;
+                    padding: 18px; spacing: 9px; alignment: start;
+                    T {
+                        text: "DUKUNGAN / DONASI";
+                        font-size: 9.5px; font-weight: 700; letter-spacing: 1px; color: C.amber-fg;
+                    }
+                    T {
+                        text: "Sorela dikembangkan mandiri dan gratis. Jika aplikasi ini membantu aktivitas harian Anda, Anda dapat memberi dukungan melalui transfer BCA atau QRIS di samping.";
+                        font-size: 11.5px; color: C.muted; wrap: word-wrap;
+                    }
+                    Rectangle { height: 1px; background: C.line; opacity: 0.7; }
+                    T { text: "Transfer Bank BCA"; font-size: 11.5px; font-weight: 600; color: C.ink; }
+                    Rectangle {
+                        height: 46px; border-radius: 8px;
+                        background: C.subtle; border-width: 1px; border-color: C.line;
+                        HorizontalLayout {
+                            x: 12px; y: 0px; width: parent.width - 20px; height: parent.height;
+                            spacing: 10px; cross-axis-alignment: center;
+                            Mono {
+                                text: "8221422554"; font-size: 19px; font-weight: 700;
+                                color: C.teal; horizontal-stretch: 1;
+                            }
+                            Btn {
+                                height: 30px; primary: true; label: "Salin";
+                                glyph: @image-url("icons/copy.svg");
+                                clicked => { root.copy-bca(); }
+                            }
+                        }
+                    }
+                    T {
+                        text: "Atas nama: Natanael Wijaya Tiono";
+                        font-size: 12px; font-weight: 600; color: C.ink;
+                    }
+                }
+            }
+        }
+
+        // Right column: Official QRIS card
+        Panel {
+            width: 310px;
+            height: qr-col.preferred-height;
+            preferred-height: qr-col.preferred-height;
+            qr-col := VerticalLayout {
+                x: 0px; y: 0px; width: parent.width;
+                padding: 16px; spacing: 9px; alignment: start;
+                HorizontalLayout {
+                    height: 18px; cross-axis-alignment: center;
+                    T { text: "SCAN QRIS"; font-size: 9.5px; font-weight: 700; letter-spacing: 1px; color: C.muted; horizontal-stretch: 1; }
+                    T { text: "Semua Bank & E-Wallet"; font-size: 10px; color: C.teal; font-weight: 600; }
+                }
+                Rectangle {
+                    height: 360px; border-radius: 10px;
+                    background: #ffffff; border-width: 1px; border-color: C.line; clip: true;
+                    Image {
+                        x: 6px; y: 6px; width: parent.width - 12px; height: parent.height - 12px;
+                        source: @image-url("assets/qris-natanael.jpg");
+                        image-fit: contain;
+                    }
+                }
+                T {
+                    text: "NATANAEL WT, SURABAYA";
+                    font-size: 11.5px; font-weight: 700; horizontal-alignment: center;
+                }
+                Mono {
+                    text: "NMID: ID1024325457165";
+                    font-size: 10px; color: C.muted; horizontal-alignment: center;
+                }
+            }
+        }
+    }
+}

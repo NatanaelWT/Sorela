@@ -1,0 +1,103 @@
+import { C, T, Mono, Panel } from "parts.slint";
+
+component HubCard inherits Rectangle {
+    in property <string> title;
+    in property <string> desc;
+    in property <string> badge;
+    in property <image> glyph;
+    in property <color> accent: C.teal;
+    callback clicked();
+
+    height: 118px;
+    border-radius: 10px;
+    background: ta.has-hover ? C.pale : C.surface;
+    border-width: 1px;
+    border-color: ta.has-hover ? root.accent : C.line;
+
+    VerticalLayout {
+        x: 18px; y: 16px; width: parent.width - 36px; height: parent.height - 32px;
+        spacing: 8px; alignment: center;
+        HorizontalLayout {
+            height: 36px; spacing: 12px; cross-axis-alignment: center;
+            Rectangle {
+                width: 36px; height: 36px; border-radius: 9px;
+                background: C.subtle; border-width: 1px; border-color: C.line;
+                Image { width: 18px; height: 18px; source: root.glyph; colorize: root.accent; }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1; spacing: 2px; alignment: center;
+                T { text: root.title; font-size: 14px; font-weight: 650; color: C.ink; }
+                T { text: root.badge; font-size: 10px; font-weight: 600; color: root.accent; }
+            }
+            Image {
+                width: 14px; height: 14px;
+                source: @image-url("icons/chevron-right.svg");
+                colorize: ta.has-hover ? root.accent : C.muted;
+            }
+        }
+        T { text: root.desc; font-size: 11.5px; color: C.muted; wrap: word-wrap; }
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component ToolsHubPanel inherits VerticalLayout {
+    callback open-tool(int);
+    spacing: 14px;
+    alignment: start;
+
+    VerticalLayout {
+        spacing: 3px;
+        T {
+            text: "Alat Desktop";
+            font-family: "Segoe UI Variable Display"; font-size: 20px; font-weight: 650;
+        }
+        T {
+            text: "Semua utilitas Windows Sorela dirapikan dalam satu halaman agar sidebar tetap ringkas.";
+            font-size: 12px; color: C.muted;
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 12px;
+        HubCard {
+            horizontal-stretch: 1;
+            title: "Ruang Kerja";
+            badge: "JENDELA & PELUNCUR";
+            desc: "Atur zona jendela (Shift+Seret), sematkan di atas (Win+T), dan luncurkan grup aplikasi atau profil Chrome.";
+            glyph: @image-url("icons/windows.svg");
+            accent: C.teal;
+            clicked => { root.open-tool(5); }
+        }
+        HubCard {
+            horizontal-stretch: 1;
+            title: "Audio";
+            badge: "ROUTER & VOLUME APP";
+            desc: "Arahkan satu sumber suara Windows ke beberapa speaker sekaligus, atur jeda ms, preset, dan volume tiap aplikasi.";
+            glyph: @image-url("icons/audio.svg");
+            accent: #60a5fa;
+            clicked => { root.open-tool(10); }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 12px;
+        HubCard {
+            horizontal-stretch: 1;
+            title: "Ruang Disk";
+            badge: "ANALISIS GAYA WIZTREE";
+            desc: "Pohon 9 kolom, peta treemap cushion cepat, pencari duplikat, filter Include/Exclude, ekspor/impor CSV, dan MFT.";
+            glyph: @image-url("icons/disk.svg");
+            accent: C.amber;
+            clicked => { root.open-tool(11); }
+        }
+        HubCard {
+            horizontal-stretch: 1;
+            title: "Ketikan";
+            badge: "RIWAYAT LOKAL SQLITE";
+            desc: "Catat dan cari riwayat ketikan per aplikasi secara lokal di komputer Anda beserta statistik WPM harian.";
+            glyph: @image-url("icons/keyboard.svg");
+            accent: #a78bfa;
+            clicked => { root.open-tool(12); }
+        }
+    }
+}

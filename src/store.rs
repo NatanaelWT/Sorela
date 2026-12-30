@@ -55,7 +55,7 @@ impl Default for Settings {
             island_hide_fullscreen: true,
             island_show_media: true,
             island_monitor: 0,
-            island_bar_mode: 0,
+            island_bar_mode: 1,
             island_top_offset: 0,
             keylogger_enabled: true,
             sidebar_collapsed: false,
@@ -81,7 +81,7 @@ impl Settings {
         s.ambient_mode = s.ambient_mode.clamp(0, 3);
         s.ambient_volume = s.ambient_volume.clamp(0, 100);
         s.island_monitor = s.island_monitor.clamp(0, 8);
-        s.island_bar_mode = s.island_bar_mode.clamp(0, 1);
+        s.island_bar_mode = 1;
         s.island_top_offset = s.island_top_offset.clamp(0, 40);
         if !crate::updater::valid_repo(&s.update_repo) {
             s.update_repo = "NatanaelWT/Sorela".into();

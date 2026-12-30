@@ -358,7 +358,7 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
             }
             31 => {
                 snapshot_win(island_ui.window(), "island-fullbar");
-                state.borrow_mut().prefs.island_bar_mode = 0;
+                state.borrow_mut().prefs.island_bar_mode = 1;
                 state.borrow_mut().prefs.island_show_media = false;
                 island_ui.set_mode(2);
                 state.borrow_mut().sync_island(&ui, true);
@@ -606,6 +606,14 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                 snapshot_win(island_ui.window(), "v21-hud-reminder");
                 snapshot(&ui, "disk-perm-modal");
                 ui.set_disk_modal_mode(0);
+                ui.invoke_navigate(14);
+            }
+            56 => {
+                snapshot(&ui, "tools-hub");
+                ui.invoke_navigate(15);
+            }
+            57 => {
+                snapshot(&ui, "about-donate");
                 let a = state.borrow();
                 let saved = Settings::read(&a.dir).unwrap();
                 assert_eq!(saved.windows, a.prefs.windows);
