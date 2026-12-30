@@ -1,5 +1,5 @@
-// External AI Assistant client supporting OpenAI-compatible, Gemini, Anthropic Claude, and custom endpoints.
-// Runs HTTP requests via system curl.exe on a background thread with bidirectional tool calling.
+// External AI Agent client supporting OpenAI-compatible, Gemini, Anthropic Claude, and custom endpoints.
+// Tracks real provider token usage, context window budgeting, agent modes, tool execution traces, and compaction.
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::{
@@ -12,7 +12,11 @@ pub const PROVIDER_OPENAI: i32 = 0;
 pub const PROVIDER_GEMINI: i32 = 1;
 pub const PROVIDER_ANTHROPIC: i32 = 2;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub const MODE_AGENT: i32 = 0;
+pub const MODE_PLAN: i32 = 1;
+pub const MODE_ASK: i32 = 2;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AiOptions {
     /// 0 = OpenAI / Custom compatible, 1 = Gemini, 2 = Anthropic Claude
@@ -24,6 +28,10 @@ pub struct AiOptions {
     pub allow_notes: bool,
     pub allow_keylogs: bool,
     pub confirm_destructive: bool,
+    /// 0 = auto-detect from model name
+    pub context_window: u32,
+    pub temperature: f32,
+    pub max_steps: u32,
 }
 
 impl Default for AiOptions {
@@ -37,6 +45,9 @@ impl Default for AiOptions {
             allow_notes: true,
             allow_keylogs: false,
             confirm_destructive: true,
+            context_window: 0,
+            temperature: 0.4,
+            max_steps: 10,
         }
     }
 }
@@ -54,6 +65,14 @@ impl AiOptions {
         if self.endpoint.is_empty() {
             self.endpoint = default_endpoint(self.provider).into();
         }
+        if self.context_window > 0 {
+            self.context_window = self.context_window.clamp(2_048, 2_097_152);
+        }
+        if !self.temperature.is_finite() {
+            self.temperature = 0.4;
+        }
+        self.temperature = self.temperature.clamp(0.0, 1.5);
+        self.max_steps = self.max_steps.clamp(1, 15);
     }
 
     pub fn provider_label(&self) -> &'static str {
@@ -69,6 +88,68 @@ impl AiOptions {
         lower.starts_with("http://localhost")
             || lower.starts_with("http://127.0.0.1")
             || lower.starts_with("https://localhost")
+    }
+
+    pub fn effective_context_window(&self) -> u32 {
+        if self.context_window >= 2_048 {
+            self.context_window
+        } else {
+            infer_context_window(&self.model)
+        }
+    }
+}
+
+pub fn infer_context_window(model: &str) -> u32 {
+    let m = model.to_ascii_lowercase();
+    if m.contains("gemini") {
+        1_048_576
+    } else if m.contains("gpt-4.1") || m.contains("o3") || m.contains("o4") {
+        1_047_576
+    } else if m.contains("claude") || m.contains("o1") {
+        200_000
+    } else if m.contains("gpt-3.5") {
+        16_385
+    } else if m.contains("gpt-4o") || m.contains("gpt-4-turbo") || m.contains("deepseek") || m.contains("qwen") {
+        128_000
+    } else if m.contains("llama-3") || m.contains("llama3") || m.contains("hermes") || m.contains("mistral") {
+        131_072
+    } else {
+        128_000
+    }
+}
+
+pub fn mode_label(mode: i32) -> &'static str {
+    match mode {
+        MODE_PLAN => "Rencana",
+        MODE_ASK => "Tanya",
+        _ => "Agent",
+    }
+}
+
+pub fn estimate_tokens(text: &str) -> i64 {
+    let chars = text.chars().count();
+    if chars == 0 {
+        0
+    } else {
+        ((chars as f64) / 3.8).ceil() as i64
+    }
+}
+
+pub fn format_tokens(n: i64) -> String {
+    let n = n.max(0);
+    if n >= 1_000_000 {
+        let val = (n as f64) / 1_000_000.0;
+        if val >= 10.0 {
+            format!("{val:.0}M")
+        } else {
+            format!("{val:.1}M")
+        }
+    } else if n >= 10_000 {
+        format!("{:.0}k", (n as f64) / 1_000.0)
+    } else if n >= 1_000 {
+        format!("{:.1}k", (n as f64) / 1_000.0)
+    } else {
+        n.to_string()
     }
 }
 
@@ -155,6 +236,48 @@ pub struct ToolCallSpec {
     pub args: Value,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TokenUsage {
+    pub prompt_tokens: i64,
+    pub completion_tokens: i64,
+    pub cached_tokens: i64,
+    pub total_tokens: i64,
+    pub exact: bool,
+}
+
+impl TokenUsage {
+    pub fn accumulate_round(&mut self, round: &TokenUsage) {
+        if round.exact {
+            self.exact = true;
+        }
+        self.prompt_tokens += round.prompt_tokens;
+        self.completion_tokens += round.completion_tokens;
+        self.cached_tokens += round.cached_tokens;
+        self.total_tokens = if round.total_tokens > 0 {
+            self.total_tokens + round.total_tokens
+        } else {
+            self.prompt_tokens + self.completion_tokens
+        };
+    }
+
+    pub fn last_prompt(&self, round: &TokenUsage) -> i64 {
+        if round.prompt_tokens > 0 {
+            round.prompt_tokens
+        } else {
+            self.prompt_tokens
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TraceStep {
+    pub name: String,
+    pub args: String,
+    pub result: String,
+    pub ok: bool,
+    pub ms: i64,
+}
+
 #[derive(Clone, Debug)]
 pub enum AiEvent {
     Status(String),
@@ -166,6 +289,14 @@ pub enum AiEvent {
     Done {
         reply: String,
         actions: Vec<String>,
+        usage: TokenUsage,
+        last_prompt_tokens: i64,
+    },
+    CompactDone {
+        summary: String,
+        exact: bool,
+        tokens_in: i64,
+        tokens_out: i64,
     },
     TestOk(String),
     Error(String),
@@ -186,6 +317,7 @@ pub struct AiWorkerHandle {
 
 pub struct ToolSpec {
     pub name: &'static str,
+    pub read_only: bool,
     pub description: &'static str,
     pub parameters: Value,
 }
@@ -194,11 +326,13 @@ pub fn sorela_tools() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: "get_overview",
+            read_only: true,
             description: "Ambil ringkasan kondisi Sorela: waktu kerja hari ini, target, suara latar, tema, performa CPU/RAM/Disk/GPU/WiFi-LAN, audio router, dan jumlah pin jendela.",
             parameters: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
         },
         ToolSpec {
             name: "list_agenda",
+            read_only: true,
             description: "Lihat daftar tugas, catatan, dan pengingat di SQLite.",
             parameters: json!({
                 "type": "object",
@@ -210,6 +344,7 @@ pub fn sorela_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "save_agenda",
+            read_only: false,
             description: "Buat baru (id=0) atau ubah tugas/catatan/pengingat. Format due: 'YYYY-MM-DD HH:MM' atau kosong.",
             parameters: json!({
                 "type": "object",
@@ -229,6 +364,7 @@ pub fn sorela_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "toggle_task",
+            read_only: false,
             description: "Ubah status selesai/belum tugas berdasarkan id.",
             parameters: json!({
                 "type": "object",
@@ -238,6 +374,7 @@ pub fn sorela_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "delete_agenda",
+            read_only: false,
             description: "Hapus tugas, catatan, atau pengingat berdasarkan id (aksi berisiko).",
             parameters: json!({
                 "type": "object",
@@ -247,6 +384,7 @@ pub fn sorela_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "control_focus",
+            read_only: false,
             description: "Kontrol timer kerja harian, target menit, suara latar (ambient), dan tema Sorela.",
             parameters: json!({
                 "type": "object",
@@ -261,11 +399,13 @@ pub fn sorela_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "get_audio_state",
+            read_only: true,
             description: "Lihat status Router Audio, daftar output speaker, volume/mute/delay, preset grup, dan sesi volume per aplikasi.",
             parameters: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
         },
         ToolSpec {
             name: "control_audio",
+            read_only: false,
             description: "Atur Router Audio, volume/mute/delay speaker output, volume/mute per aplikasi, atau terapkan preset.",
             parameters: json!({
                 "type": "object",
@@ -286,11 +426,13 @@ pub fn sorela_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "list_workspaces_and_windows",
+            read_only: true,
             description: "Lihat daftar Ruang Kerja, jendela yang sedang di-pin Always on Top, serta pengaturan zona jendela.",
             parameters: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
         },
         ToolSpec {
             name: "control_workspace_and_windows",
+            read_only: false,
             description: "Luncurkan Ruang Kerja, atur zona/tata letak jendela, atau lepas pin jendela.",
             parameters: json!({
                 "type": "object",
@@ -307,6 +449,7 @@ pub fn sorela_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "control_disk",
+            read_only: false,
             description: "Lihat drive, jalankan scan disk, baca ringkasan hasil scan terakhir, atau bersihkan RAM Sorela.",
             parameters: json!({
                 "type": "object",
@@ -319,6 +462,7 @@ pub fn sorela_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "get_keylogs",
+            read_only: true,
             description: "Baca statistik atau ringkasan riwayat ketikan dari SQLite (hanya tersedia jika izin ketikan aktif).",
             parameters: json!({
                 "type": "object",
@@ -332,6 +476,7 @@ pub fn sorela_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "control_keylogger",
+            read_only: false,
             description: "Aktifkan/jedakan pencatatan ketikan, atau bersihkan riwayat ketikan di SQLite (hapus memerlukan konfirmasi).",
             parameters: json!({
                 "type": "object",
@@ -343,6 +488,7 @@ pub fn sorela_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "navigate_and_settings",
+            read_only: false,
             description: "Buka halaman tertentu di Sorela atau ubah pengaturan Sorela Island & system tray.",
             parameters: json!({
                 "type": "object",
@@ -357,16 +503,85 @@ pub fn sorela_tools() -> Vec<ToolSpec> {
     ]
 }
 
-pub fn build_system_instruction(opts: &AiOptions, live_context: &str) -> String {
+pub fn sorela_tools_for_mode(mode: i32) -> Vec<ToolSpec> {
+    if mode == MODE_AGENT {
+        sorela_tools()
+    } else {
+        let mut out: Vec<ToolSpec> = sorela_tools()
+            .into_iter()
+            .filter(|t| t.read_only || t.name == "control_disk")
+            .collect();
+        if let Some(d) = out.iter_mut().find(|t| t.name == "control_disk") {
+            d.read_only = true;
+            d.description = "Baca ringkasan drive dan hasil scan disk terakhir (mode baca saja).";
+            d.parameters = json!({
+                "type": "object",
+                "properties": { "action": { "type": "string", "enum": ["summary"] } },
+                "required": ["action"]
+            });
+        }
+        out
+    }
+}
+
+pub fn is_read_only_tool(name: &str, args: &Value) -> bool {
+    match name {
+        "get_overview"
+        | "list_agenda"
+        | "get_audio_state"
+        | "list_workspaces_and_windows"
+        | "get_keylogs" => true,
+        "control_disk" => args.get("action").and_then(|v| v.as_str()) == Some("summary"),
+        _ => false,
+    }
+}
+
+pub fn estimate_tool_schema_tokens(mode: i32) -> i64 {
+    let raw: String = sorela_tools_for_mode(mode)
+        .into_iter()
+        .map(|t| format!("{}:{}:{}", t.name, t.description, t.parameters))
+        .collect::<Vec<_>>()
+        .join("\n");
+    estimate_tokens(&raw)
+}
+
+pub fn build_system_instruction(
+    opts: &AiOptions,
+    mode: i32,
+    live_context: &str,
+    session_summary: &str,
+) -> String {
+    let mode_rule = match mode {
+        MODE_PLAN => {
+            "MODE AKTIF: RENCANA (hanya baca, DILARANG mengubah data/pengaturan).\n\
+             Susun rencana langkah demi langkah yang jelas dan bernomor berdasarkan data live, lalu tawarkan pengguna berpindah ke mode Agent untuk menjalankannya."
+        }
+        MODE_ASK => {
+            "MODE AKTIF: TANYA (hanya baca, DILARANG mengubah data/pengaturan).\n\
+             Jawab pertanyaan pengguna secara ringkas dan akurat dengan merujuk data live Sorela."
+        }
+        _ => {
+            "MODE AKTIF: AGENT (akses penuh baca, ubah, dan kontrol Sorela).\n\
+             Jalankan tool yang diperlukan secara langsung hingga tugas benar-benar selesai dan terverifikasi."
+        }
+    };
     let mut base = format!(
-        "Kamu adalah Asisten AI Sorela — aplikasi utilitas desktop Windows lokal.\n\
-         Jawab dalam Bahasa Indonesia yang ringkas, jelas, dan membantu.\n\
-         Gunakan tool yang tersedia untuk membaca data atau menjalankan aksi nyata di Sorela. \
-         Jangan pernah mengarang data jika belum memanggil tool terkait.\n\
+        "Kamu adalah Asisten AI Agent Sorela — aplikasi produktivitas desktop Windows lokal.\n\
+         Jawab dalam Bahasa Indonesia yang ringkas, rapi, jujur, dan membantu.\n\
+         {mode_rule}\n\
+         Aturan akurasi wajib:\n\
+         1. Gunakan tool untuk membaca data atau menjalankan aksi nyata. Jangan pernah mengarang data.\n\
+         2. Percayai seluruh entri [Riwayat tool dijalankan: ...] pada pesan asisten sebelumnya serta Kondisi Live Sorela di bawah. \
+         Jangan pernah menyangkal aksi tool yang sudah tercatat berhasil (✓). Jika ragu mengenai daftar terbaru, panggil tool baca terkait.\n\
+         3. Bila sebuah aksi gagal atau ditolak izin privasi/pengguna, sampaikan alasannya dengan jelas.\n\
          Izin privasi saat ini: akses_catatan={}, akses_ketikan={}, konfirmasi_aksi_berisiko={}.\n\n\
-         Konteks aplikasi saat ini:\n{live_context}",
+         Kondisi live Sorela saat ini:\n{live_context}",
         opts.allow_notes, opts.allow_keylogs, opts.confirm_destructive
     );
+    if !session_summary.trim().is_empty() {
+        base.push_str("\n\nRingkasan memori percakapan sebelumnya:\n");
+        base.push_str(session_summary.trim());
+    }
     if !opts.system_prompt.trim().is_empty() {
         base.push_str("\n\nInstruksi tambahan pengguna:\n");
         base.push_str(opts.system_prompt.trim());
@@ -397,7 +612,36 @@ pub fn is_destructive_tool(name: &str, args: &Value) -> Option<String> {
     }
 }
 
-pub fn parse_openai_response(raw: &str) -> Result<(Option<String>, Vec<ToolCallSpec>), String> {
+pub fn build_local_summary(existing: &str, transcript: &str) -> String {
+    let mut lines = Vec::new();
+    if !existing.trim().is_empty() {
+        lines.push(existing.trim().to_string());
+    }
+    for raw in transcript.lines() {
+        let t = raw.trim();
+        if t.is_empty() {
+            continue;
+        }
+        let clipped: String = t.chars().take(180).collect();
+        lines.push(if clipped.len() < t.len() {
+            format!("• {clipped}…")
+        } else {
+            format!("• {clipped}")
+        });
+        if lines.len() >= 14 {
+            break;
+        }
+    }
+    if lines.is_empty() {
+        "Tidak ada pesan sebelumnya untuk diringkas.".into()
+    } else {
+        lines.join("\n")
+    }
+}
+
+pub fn parse_openai_response(
+    raw: &str,
+) -> Result<(Option<String>, Vec<ToolCallSpec>, TokenUsage), String> {
     let v: Value = serde_json::from_str(raw).map_err(|_| "Respons JSON tidak valid.".to_string())?;
     if let Some(err) = v.get("error").and_then(|e| e.get("message")).and_then(|m| m.as_str()) {
         return Err(err.to_string());
@@ -433,11 +677,34 @@ pub fn parse_openai_response(raw: &str) -> Result<(Option<String>, Vec<ToolCallS
             }
         }
     }
-    Ok((content, calls))
+    let mut usage = TokenUsage::default();
+    if let Some(u) = v.get("usage") {
+        let p = u.get("prompt_tokens").and_then(|x| x.as_i64()).unwrap_or(0);
+        let c = u.get("completion_tokens").and_then(|x| x.as_i64()).unwrap_or(0);
+        let tot = u.get("total_tokens").and_then(|x| x.as_i64()).unwrap_or(p + c);
+        let cached = u
+            .get("prompt_tokens_details")
+            .and_then(|d| d.get("cached_tokens"))
+            .and_then(|x| x.as_i64())
+            .unwrap_or(0);
+        if p > 0 || c > 0 || tot > 0 {
+            usage = TokenUsage {
+                prompt_tokens: p,
+                completion_tokens: c,
+                cached_tokens: cached,
+                total_tokens: tot,
+                exact: true,
+            };
+        }
+    }
+    Ok((content, calls, usage))
 }
 
-pub fn parse_gemini_response(raw: &str) -> Result<(Option<String>, Vec<ToolCallSpec>), String> {
-    let v: Value = serde_json::from_str(raw).map_err(|_| "Respons JSON Gemini tidak valid.".to_string())?;
+pub fn parse_gemini_response(
+    raw: &str,
+) -> Result<(Option<String>, Vec<ToolCallSpec>, TokenUsage), String> {
+    let v: Value =
+        serde_json::from_str(raw).map_err(|_| "Respons JSON Gemini tidak valid.".to_string())?;
     if let Some(err) = v.get("error").and_then(|e| e.get("message")).and_then(|m| m.as_str()) {
         return Err(err.to_string());
     }
@@ -473,10 +740,28 @@ pub fn parse_gemini_response(raw: &str) -> Result<(Option<String>, Vec<ToolCallS
     } else {
         Some(text_parts.join("\n"))
     };
-    Ok((text, calls))
+    let mut usage = TokenUsage::default();
+    if let Some(u) = v.get("usageMetadata") {
+        let p = u.get("promptTokenCount").and_then(|x| x.as_i64()).unwrap_or(0);
+        let c = u.get("candidatesTokenCount").and_then(|x| x.as_i64()).unwrap_or(0);
+        let tot = u.get("totalTokenCount").and_then(|x| x.as_i64()).unwrap_or(p + c);
+        let cached = u.get("cachedContentTokenCount").and_then(|x| x.as_i64()).unwrap_or(0);
+        if p > 0 || c > 0 || tot > 0 {
+            usage = TokenUsage {
+                prompt_tokens: p,
+                completion_tokens: c,
+                cached_tokens: cached,
+                total_tokens: tot,
+                exact: true,
+            };
+        }
+    }
+    Ok((text, calls, usage))
 }
 
-pub fn parse_anthropic_response(raw: &str) -> Result<(Option<String>, Vec<ToolCallSpec>), String> {
+pub fn parse_anthropic_response(
+    raw: &str,
+) -> Result<(Option<String>, Vec<ToolCallSpec>, TokenUsage), String> {
     let v: Value =
         serde_json::from_str(raw).map_err(|_| "Respons JSON Claude tidak valid.".to_string())?;
     if let Some(err) = v.get("error").and_then(|e| e.get("message")).and_then(|m| m.as_str()) {
@@ -517,15 +802,32 @@ pub fn parse_anthropic_response(raw: &str) -> Result<(Option<String>, Vec<ToolCa
     } else {
         Some(text_parts.join("\n"))
     };
-    Ok((text, calls))
+    let mut usage = TokenUsage::default();
+    if let Some(u) = v.get("usage") {
+        let p = u.get("input_tokens").and_then(|x| x.as_i64()).unwrap_or(0);
+        let c = u.get("output_tokens").and_then(|x| x.as_i64()).unwrap_or(0);
+        let cached = u.get("cache_read_input_tokens").and_then(|x| x.as_i64()).unwrap_or(0);
+        if p > 0 || c > 0 {
+            usage = TokenUsage {
+                prompt_tokens: p + cached,
+                completion_tokens: c,
+                cached_tokens: cached,
+                total_tokens: p + cached + c,
+                exact: true,
+            };
+        }
+    }
+    Ok((text, calls, usage))
 }
 
 #[cfg(feature = "ui-test")]
 pub fn spawn_chat_turn(
     opts: AiOptions,
-    _system_prompt: String,
+    mode: i32,
+    system_prompt: String,
     history: Vec<HistoryTurn>,
 ) -> AiWorkerHandle {
+    let _ = Ordering::Relaxed;
     let (tx_ev, rx_ev) = mpsc::channel();
     let (tx_tool, rx_tool) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
@@ -533,26 +835,56 @@ pub fn spawn_chat_turn(
         .last()
         .map(|h| h.content.to_lowercase())
         .unwrap_or_default();
+    let prompt_est = estimate_tokens(&system_prompt)
+        + estimate_tool_schema_tokens(mode)
+        + history.iter().map(|h| estimate_tokens(&h.content)).sum::<i64>();
     std::thread::spawn(move || {
-        if last_user.contains("hapus") {
+        if last_user.contains("hapus") && mode == MODE_AGENT {
             let _ = tx_ev.send(AiEvent::ToolRequest {
                 call_id: "test_del".into(),
                 name: "delete_agenda".into(),
                 args: json!({ "id": 99 }),
             });
             let _ = rx_tool.recv();
+            let reply = "Permintaan penghapusan diproses sesuai pilihan konfirmasi Anda.".to_string();
+            let out_est = estimate_tokens(&reply);
             let _ = tx_ev.send(AiEvent::Done {
-                reply: "Permintaan penghapusan diproses sesuai pilihan konfirmasi Anda.".into(),
+                reply,
                 actions: Vec::new(),
+                usage: TokenUsage {
+                    prompt_tokens: prompt_est,
+                    completion_tokens: out_est,
+                    cached_tokens: 0,
+                    total_tokens: prompt_est + out_est,
+                    exact: true,
+                },
+                last_prompt_tokens: prompt_est,
             });
         } else {
+            let _ = tx_ev.send(AiEvent::ToolRequest {
+                call_id: "test_ov".into(),
+                name: "get_overview".into(),
+                args: json!({}),
+            });
+            let _ = rx_tool.recv();
+            let reply = format!(
+                "Siap! Mode {} aktif lewat {} ({}). Saya telah membaca status Sorela secara langsung — siap membuat tugas, mengatur audio, atau merencanakan jadwal Anda.",
+                mode_label(mode),
+                opts.provider_label(),
+                opts.model
+            );
+            let out_est = estimate_tokens(&reply);
             let _ = tx_ev.send(AiEvent::Done {
-                reply: format!(
-                    "Siap! Terhubung via {} ({}). Saya bisa membuat tugas, mengatur suara/audio, dan memeriksa data Sorela.",
-                    opts.provider_label(),
-                    opts.model
-                ),
-                actions: vec!["✓ get_overview: Ringkasan kondisi Sorela".into()],
+                reply,
+                actions: vec!["✓ Cek ringkasan Sorela".into()],
+                usage: TokenUsage {
+                    prompt_tokens: prompt_est,
+                    completion_tokens: out_est,
+                    cached_tokens: 512,
+                    total_tokens: prompt_est + out_est,
+                    exact: true,
+                },
+                last_prompt_tokens: prompt_est,
             });
         }
     });
@@ -564,12 +896,32 @@ pub fn spawn_chat_turn(
 }
 
 #[cfg(feature = "ui-test")]
+pub fn spawn_compact_turn(
+    _opts: AiOptions,
+    existing_summary: String,
+    transcript: String,
+) -> Receiver<AiEvent> {
+    let (tx, rx) = mpsc::channel();
+    let summary = build_local_summary(&existing_summary, &transcript);
+    let tok_in = estimate_tokens(&transcript);
+    let tok_out = estimate_tokens(&summary);
+    let _ = tx.send(AiEvent::CompactDone {
+        summary,
+        exact: false,
+        tokens_in: tok_in,
+        tokens_out: tok_out,
+    });
+    rx
+}
+
+#[cfg(feature = "ui-test")]
 pub fn spawn_test_connection(opts: AiOptions) -> Receiver<AiEvent> {
     let (tx, rx) = mpsc::channel();
     let _ = tx.send(AiEvent::TestOk(format!(
-        "Koneksi siap ({} · {}).",
+        "Koneksi siap ({} · {} · konteks {}).",
         opts.provider_label(),
-        opts.model
+        opts.model,
+        format_tokens(opts.effective_context_window() as i64)
     )));
     rx
 }
@@ -584,15 +936,22 @@ pub fn spawn_test_connection(mut opts: AiOptions) -> Receiver<AiEvent> {
             role: "user".into(),
             content: "Balas singkat dengan satu kata: Siap".into(),
         }];
-        let res = run_http_chat_once(&opts, "Jawab sangat singkat.", &history, false, &cancel);
+        let res = run_http_chat_once(&opts, "Jawab sangat singkat.", &history, &cancel);
         let ev = match res {
-            Ok((Some(txt), _)) => AiEvent::TestOk(format!(
-                "Terhubung ke {} ({}) · Balasan: {}",
-                opts.provider_label(),
-                opts.model,
-                txt.chars().take(60).collect::<String>()
-            )),
-            Ok((None, _)) => AiEvent::TestOk(format!(
+            Ok((Some(txt), _, usage)) => {
+                let tok = if usage.exact {
+                    format!(" · {} tok", format_tokens(usage.total_tokens))
+                } else {
+                    String::new()
+                };
+                AiEvent::TestOk(format!(
+                    "Terhubung ke {} ({}){tok} · Balasan: {}",
+                    opts.provider_label(),
+                    opts.model,
+                    txt.chars().take(60).collect::<String>()
+                ))
+            }
+            Ok((None, _, _)) => AiEvent::TestOk(format!(
                 "Terhubung ke {} ({}).",
                 opts.provider_label(),
                 opts.model
@@ -605,8 +964,70 @@ pub fn spawn_test_connection(mut opts: AiOptions) -> Receiver<AiEvent> {
 }
 
 #[cfg(not(feature = "ui-test"))]
+pub fn spawn_compact_turn(
+    mut opts: AiOptions,
+    existing_summary: String,
+    transcript: String,
+) -> Receiver<AiEvent> {
+    opts.normalize();
+    let (tx, rx) = mpsc::channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    std::thread::spawn(move || {
+        let prompt = format!(
+            "Ringkas riwayat percakapan berikut menjadi poin-poin singkat Bahasa Indonesia (maksimal 8 poin).\n\
+             Pertahankan semua fakta penting: ID/judul tugas, pengingat, preferensi pengguna, keputusan, dan aksi tool yang SUDAH dijalankan.\n\n\
+             Ringkasan sebelumnya:\n{}\n\nPercakapan untuk diringkas:\n{}",
+            if existing_summary.trim().is_empty() {
+                "(kosong)"
+            } else {
+                existing_summary.trim()
+            },
+            transcript
+        );
+        let history = vec![HistoryTurn {
+            role: "user".into(),
+            content: prompt,
+        }];
+        let res = run_http_chat_once(
+            &opts,
+            "Kamu meringkas memori sesi AI Agent secara faktual dan padat.",
+            &history,
+            &cancel,
+        );
+        let ev = match res {
+            Ok((Some(txt), _, usage)) if !txt.trim().is_empty() => AiEvent::CompactDone {
+                summary: txt.trim().to_string(),
+                exact: usage.exact,
+                tokens_in: if usage.prompt_tokens > 0 {
+                    usage.prompt_tokens
+                } else {
+                    estimate_tokens(&transcript)
+                },
+                tokens_out: if usage.completion_tokens > 0 {
+                    usage.completion_tokens
+                } else {
+                    estimate_tokens(&txt)
+                },
+            },
+            _ => {
+                let fallback = build_local_summary(&existing_summary, &transcript);
+                AiEvent::CompactDone {
+                    summary: fallback.clone(),
+                    exact: false,
+                    tokens_in: estimate_tokens(&transcript),
+                    tokens_out: estimate_tokens(&fallback),
+                }
+            }
+        };
+        let _ = tx.send(ev);
+    });
+    rx
+}
+
+#[cfg(not(feature = "ui-test"))]
 pub fn spawn_chat_turn(
     mut opts: AiOptions,
+    mode: i32,
     system_prompt: String,
     history: Vec<HistoryTurn>,
 ) -> AiWorkerHandle {
@@ -616,7 +1037,9 @@ pub fn spawn_chat_turn(
     let cancel = Arc::new(AtomicBool::new(false));
     let cancel_worker = Arc::clone(&cancel);
     std::thread::spawn(move || {
-        if let Err(err) = run_turn_loop(opts, system_prompt, history, &tx_ev, &rx_tool, &cancel_worker) {
+        if let Err(err) =
+            run_turn_loop(opts, mode, system_prompt, history, &tx_ev, &rx_tool, &cancel_worker)
+        {
             if !cancel_worker.load(Ordering::Relaxed) {
                 let _ = tx_ev.send(AiEvent::Error(err));
             }
@@ -632,6 +1055,7 @@ pub fn spawn_chat_turn(
 #[cfg(not(feature = "ui-test"))]
 fn run_turn_loop(
     opts: AiOptions,
+    mode: i32,
     system_prompt: String,
     history: Vec<HistoryTurn>,
     tx_ev: &Sender<AiEvent>,
@@ -641,18 +1065,75 @@ fn run_turn_loop(
     if opts.api_key.is_empty() && !opts.is_localhost() {
         return Err("API Key belum diisi. Klik 'Atur API' untuk mengatur endpoint & API Key.".into());
     }
-    let _ = tx_ev.send(AiEvent::Status(format!("Menghubungi {}…", opts.model)));
+    let _ = tx_ev.send(AiEvent::Status(format!(
+        "Menghubungi {} ({})…",
+        opts.model,
+        mode_label(mode)
+    )));
     let mut actions = Vec::new();
+    let max_rounds = opts.max_steps.clamp(1, 15) as usize;
     match opts.provider {
-        PROVIDER_GEMINI => run_gemini_loop(&opts, &system_prompt, &history, tx_ev, rx_tool, cancel, &mut actions),
-        PROVIDER_ANTHROPIC => run_anthropic_loop(&opts, &system_prompt, &history, tx_ev, rx_tool, cancel, &mut actions),
-        _ => run_openai_loop(&opts, &system_prompt, &history, tx_ev, rx_tool, cancel, &mut actions),
+        PROVIDER_GEMINI => run_gemini_loop(
+            &opts,
+            mode,
+            max_rounds,
+            &system_prompt,
+            &history,
+            tx_ev,
+            rx_tool,
+            cancel,
+            &mut actions,
+        ),
+        PROVIDER_ANTHROPIC => run_anthropic_loop(
+            &opts,
+            mode,
+            max_rounds,
+            &system_prompt,
+            &history,
+            tx_ev,
+            rx_tool,
+            cancel,
+            &mut actions,
+        ),
+        _ => run_openai_loop(
+            &opts,
+            mode,
+            max_rounds,
+            &system_prompt,
+            &history,
+            tx_ev,
+            rx_tool,
+            cancel,
+            &mut actions,
+        ),
     }
 }
 
 #[cfg(not(feature = "ui-test"))]
+fn finalize_round_usage(
+    total: &mut TokenUsage,
+    round: &TokenUsage,
+    last_prompt: &mut i64,
+    est_in: i64,
+    est_out: i64,
+) {
+    if round.exact {
+        total.accumulate_round(round);
+        *last_prompt = total.last_prompt(round);
+    } else {
+        total.prompt_tokens += est_in;
+        total.completion_tokens += est_out;
+        total.total_tokens = total.prompt_tokens + total.completion_tokens;
+        *last_prompt = est_in;
+    }
+}
+
+#[cfg(not(feature = "ui-test"))]
+#[allow(clippy::too_many_arguments)]
 fn run_openai_loop(
     opts: &AiOptions,
+    mode: i32,
+    max_rounds: usize,
     system_prompt: &str,
     history: &[HistoryTurn],
     tx_ev: &Sender<AiEvent>,
@@ -661,7 +1142,7 @@ fn run_openai_loop(
     actions: &mut Vec<String>,
 ) -> Result<(), String> {
     let url = resolve_endpoint(PROVIDER_OPENAI, &opts.endpoint, &opts.model)?;
-    let tools: Vec<Value> = sorela_tools()
+    let tools: Vec<Value> = sorela_tools_for_mode(mode)
         .into_iter()
         .map(|t| {
             json!({
@@ -679,23 +1160,35 @@ fn run_openai_loop(
         messages.push(json!({ "role": h.role, "content": h.content }));
     }
 
-    for _round in 0..6 {
+    let mut total_usage = TokenUsage::default();
+    let mut last_prompt = 0i64;
+    let schema_est = estimate_tool_schema_tokens(mode);
+
+    for round_idx in 0..max_rounds {
         if cancel.load(Ordering::Relaxed) {
             return Ok(());
         }
         let body = json!({
             "model": opts.model,
+            "temperature": opts.temperature,
             "messages": messages,
             "tools": tools,
             "tool_choice": "auto"
         });
+        let est_in = estimate_tokens(&messages.iter().map(|m| m.to_string()).collect::<Vec<_>>().join("\n")) + schema_est;
         let raw = post_json_curl(&url, opts, &body, cancel)?;
-        let (content, calls) = parse_openai_response(&raw)?;
+        let (content, calls, usage) = parse_openai_response(&raw)?;
+        let est_out = estimate_tokens(content.as_deref().unwrap_or(""))
+            + calls.iter().map(|c| estimate_tokens(&c.args.to_string()) + 16).sum::<i64>();
+        finalize_round_usage(&mut total_usage, &usage, &mut last_prompt, est_in, est_out);
+
         if calls.is_empty() {
             let reply = content.unwrap_or_else(|| "Selesai.".into());
             let _ = tx_ev.send(AiEvent::Done {
                 reply,
                 actions: std::mem::take(actions),
+                usage: total_usage,
+                last_prompt_tokens: last_prompt,
             });
             return Ok(());
         }
@@ -718,7 +1211,12 @@ fn run_openai_loop(
             "tool_calls": tc_json
         }));
         for c in calls {
-            let _ = tx_ev.send(AiEvent::Status(format!("Menjalankan {}…", c.name)));
+            let _ = tx_ev.send(AiEvent::Status(format!(
+                "Langkah {}/{} · {}…",
+                round_idx + 1,
+                max_rounds,
+                c.name
+            )));
             let _ = tx_ev.send(AiEvent::ToolRequest {
                 call_id: c.id.clone(),
                 name: c.name.clone(),
@@ -742,12 +1240,15 @@ fn run_openai_loop(
         }
         let _ = tx_ev.send(AiEvent::Status(format!("Menyusun jawaban ({})…", opts.model)));
     }
-    Err("Batas langkah tool (6 putaran) tercapai.".into())
+    Err(format!("Batas langkah tool ({max_rounds} putaran) tercapai."))
 }
 
 #[cfg(not(feature = "ui-test"))]
+#[allow(clippy::too_many_arguments)]
 fn run_gemini_loop(
     opts: &AiOptions,
+    mode: i32,
+    max_rounds: usize,
     system_prompt: &str,
     history: &[HistoryTurn],
     tx_ev: &Sender<AiEvent>,
@@ -756,7 +1257,7 @@ fn run_gemini_loop(
     actions: &mut Vec<String>,
 ) -> Result<(), String> {
     let url = resolve_endpoint(PROVIDER_GEMINI, &opts.endpoint, &opts.model)?;
-    let decls: Vec<Value> = sorela_tools()
+    let decls: Vec<Value> = sorela_tools_for_mode(mode)
         .into_iter()
         .map(|t| {
             json!({
@@ -774,22 +1275,36 @@ fn run_gemini_loop(
         })
         .collect();
 
-    for _round in 0..6 {
+    let mut total_usage = TokenUsage::default();
+    let mut last_prompt = 0i64;
+    let schema_est = estimate_tool_schema_tokens(mode);
+
+    for round_idx in 0..max_rounds {
         if cancel.load(Ordering::Relaxed) {
             return Ok(());
         }
         let body = json!({
             "systemInstruction": { "parts": [{ "text": system_prompt }] },
+            "generationConfig": { "temperature": opts.temperature },
             "contents": contents,
             "tools": [{ "functionDeclarations": decls }]
         });
+        let est_in = estimate_tokens(system_prompt)
+            + estimate_tokens(&contents.iter().map(|m| m.to_string()).collect::<Vec<_>>().join("\n"))
+            + schema_est;
         let raw = post_json_curl(&url, opts, &body, cancel)?;
-        let (content, calls) = parse_gemini_response(&raw)?;
+        let (content, calls, usage) = parse_gemini_response(&raw)?;
+        let est_out = estimate_tokens(content.as_deref().unwrap_or(""))
+            + calls.iter().map(|c| estimate_tokens(&c.args.to_string()) + 16).sum::<i64>();
+        finalize_round_usage(&mut total_usage, &usage, &mut last_prompt, est_in, est_out);
+
         if calls.is_empty() {
             let reply = content.unwrap_or_else(|| "Selesai.".into());
             let _ = tx_ev.send(AiEvent::Done {
                 reply,
                 actions: std::mem::take(actions),
+                usage: total_usage,
+                last_prompt_tokens: last_prompt,
             });
             return Ok(());
         }
@@ -806,7 +1321,12 @@ fn run_gemini_loop(
 
         let mut resp_parts = Vec::new();
         for c in calls {
-            let _ = tx_ev.send(AiEvent::Status(format!("Menjalankan {}…", c.name)));
+            let _ = tx_ev.send(AiEvent::Status(format!(
+                "Langkah {}/{} · {}…",
+                round_idx + 1,
+                max_rounds,
+                c.name
+            )));
             let _ = tx_ev.send(AiEvent::ToolRequest {
                 call_id: c.id.clone(),
                 name: c.name.clone(),
@@ -834,12 +1354,15 @@ fn run_gemini_loop(
         contents.push(json!({ "role": "user", "parts": resp_parts }));
         let _ = tx_ev.send(AiEvent::Status(format!("Menyusun jawaban ({})…", opts.model)));
     }
-    Err("Batas langkah tool (6 putaran) tercapai.".into())
+    Err(format!("Batas langkah tool ({max_rounds} putaran) tercapai."))
 }
 
 #[cfg(not(feature = "ui-test"))]
+#[allow(clippy::too_many_arguments)]
 fn run_anthropic_loop(
     opts: &AiOptions,
+    mode: i32,
+    max_rounds: usize,
     system_prompt: &str,
     history: &[HistoryTurn],
     tx_ev: &Sender<AiEvent>,
@@ -848,7 +1371,7 @@ fn run_anthropic_loop(
     actions: &mut Vec<String>,
 ) -> Result<(), String> {
     let url = resolve_endpoint(PROVIDER_ANTHROPIC, &opts.endpoint, &opts.model)?;
-    let tools: Vec<Value> = sorela_tools()
+    let tools: Vec<Value> = sorela_tools_for_mode(mode)
         .into_iter()
         .map(|t| {
             json!({
@@ -863,24 +1386,38 @@ fn run_anthropic_loop(
         .map(|h| json!({ "role": h.role, "content": h.content }))
         .collect();
 
-    for _round in 0..6 {
+    let mut total_usage = TokenUsage::default();
+    let mut last_prompt = 0i64;
+    let schema_est = estimate_tool_schema_tokens(mode);
+
+    for round_idx in 0..max_rounds {
         if cancel.load(Ordering::Relaxed) {
             return Ok(());
         }
         let body = json!({
             "model": opts.model,
             "max_tokens": 2048,
+            "temperature": opts.temperature,
             "system": system_prompt,
             "messages": messages,
             "tools": tools
         });
+        let est_in = estimate_tokens(system_prompt)
+            + estimate_tokens(&messages.iter().map(|m| m.to_string()).collect::<Vec<_>>().join("\n"))
+            + schema_est;
         let raw = post_json_curl(&url, opts, &body, cancel)?;
-        let (content, calls) = parse_anthropic_response(&raw)?;
+        let (content, calls, usage) = parse_anthropic_response(&raw)?;
+        let est_out = estimate_tokens(content.as_deref().unwrap_or(""))
+            + calls.iter().map(|c| estimate_tokens(&c.args.to_string()) + 16).sum::<i64>();
+        finalize_round_usage(&mut total_usage, &usage, &mut last_prompt, est_in, est_out);
+
         if calls.is_empty() {
             let reply = content.unwrap_or_else(|| "Selesai.".into());
             let _ = tx_ev.send(AiEvent::Done {
                 reply,
                 actions: std::mem::take(actions),
+                usage: total_usage,
+                last_prompt_tokens: last_prompt,
             });
             return Ok(());
         }
@@ -900,7 +1437,12 @@ fn run_anthropic_loop(
 
         let mut user_results = Vec::new();
         for c in calls {
-            let _ = tx_ev.send(AiEvent::Status(format!("Menjalankan {}…", c.name)));
+            let _ = tx_ev.send(AiEvent::Status(format!(
+                "Langkah {}/{} · {}…",
+                round_idx + 1,
+                max_rounds,
+                c.name
+            )));
             let _ = tx_ev.send(AiEvent::ToolRequest {
                 call_id: c.id.clone(),
                 name: c.name.clone(),
@@ -925,7 +1467,7 @@ fn run_anthropic_loop(
         messages.push(json!({ "role": "user", "content": user_results }));
         let _ = tx_ev.send(AiEvent::Status(format!("Menyusun jawaban ({})…", opts.model)));
     }
-    Err("Batas langkah tool (6 putaran) tercapai.".into())
+    Err(format!("Batas langkah tool ({max_rounds} putaran) tercapai."))
 }
 
 #[cfg(not(feature = "ui-test"))]
@@ -933,9 +1475,8 @@ fn run_http_chat_once(
     opts: &AiOptions,
     system_prompt: &str,
     history: &[HistoryTurn],
-    _with_tools: bool,
     cancel: &AtomicBool,
-) -> Result<(Option<String>, Vec<ToolCallSpec>), String> {
+) -> Result<(Option<String>, Vec<ToolCallSpec>, TokenUsage), String> {
     if opts.api_key.is_empty() && !opts.is_localhost() {
         return Err("API Key belum diisi.".into());
     }
@@ -952,7 +1493,7 @@ fn run_http_chat_once(
         PROVIDER_ANTHROPIC => {
             let body = json!({
                 "model": opts.model,
-                "max_tokens": 128,
+                "max_tokens": 512,
                 "system": system_prompt,
                 "messages": history.iter().map(|h| json!({ "role": h.role, "content": h.content })).collect::<Vec<_>>()
             });
@@ -1026,12 +1567,7 @@ fn post_json_curl(
     }
 
     let out = Command::new(r"C:\Windows\System32\curl.exe")
-        .args([
-            "-sS",
-            "--max-time",
-            "90",
-            "-K",
-        ])
+        .args(["-sS", "--max-time", "90", "-K"])
         .arg(&cfg_path)
         .arg("--data-binary")
         .arg(format!("@{}", body_path.display()))
@@ -1095,25 +1631,55 @@ mod tests {
         );
         assert!(resolve_endpoint(PROVIDER_OPENAI, "ftp://bad", "x").is_err());
 
-        let oai = r#"{"choices":[{"message":{"content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"save_agenda","arguments":"{\"kind\":\"task\",\"title\":\"Bayar listrik\"}"}}]}}]}"#;
-        let (txt, calls) = parse_openai_response(oai).unwrap();
+        let oai = r#"{"choices":[{"message":{"content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"save_agenda","arguments":"{\"kind\":\"task\",\"title\":\"Bayar listrik\"}"}}]}}],"usage":{"prompt_tokens":120,"completion_tokens":34,"total_tokens":154,"prompt_tokens_details":{"cached_tokens":40}}}"#;
+        let (txt, calls, u) = parse_openai_response(oai).unwrap();
         assert!(txt.is_none());
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].name, "save_agenda");
         assert_eq!(calls[0].args["title"], "Bayar listrik");
+        assert!(u.exact);
+        assert_eq!(u.prompt_tokens, 120);
+        assert_eq!(u.completion_tokens, 34);
+        assert_eq!(u.cached_tokens, 40);
+        assert_eq!(u.total_tokens, 154);
 
-        let gem = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"control_audio","args":{"mute_all":true}}}]}}]}"#;
-        let (_, gcalls) = parse_gemini_response(gem).unwrap();
+        let gem = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"control_audio","args":{"mute_all":true}}}]}}],"usageMetadata":{"promptTokenCount":210,"candidatesTokenCount":19,"cachedContentTokenCount":80,"totalTokenCount":229}}"#;
+        let (_, gcalls, gu) = parse_gemini_response(gem).unwrap();
         assert_eq!(gcalls[0].name, "control_audio");
         assert_eq!(gcalls[0].args["mute_all"], true);
+        assert!(gu.exact);
+        assert_eq!(gu.prompt_tokens, 210);
+        assert_eq!(gu.cached_tokens, 80);
 
-        let ant = r#"{"content":[{"type":"text","text":"Baik"},{"type":"tool_use","id":"u1","name":"control_focus","input":{"action":"start"}}]}"#;
-        let (atxt, acalls) = parse_anthropic_response(ant).unwrap();
+        let ant = r#"{"content":[{"type":"text","text":"Baik"},{"type":"tool_use","id":"u1","name":"control_focus","input":{"action":"start"}}],"usage":{"input_tokens":150,"output_tokens":28,"cache_read_input_tokens":50}}"#;
+        let (atxt, acalls, au) = parse_anthropic_response(ant).unwrap();
         assert_eq!(atxt.as_deref(), Some("Baik"));
         assert_eq!(acalls[0].name, "control_focus");
+        assert!(au.exact);
+        assert_eq!(au.prompt_tokens, 200);
+        assert_eq!(au.cached_tokens, 50);
+        assert_eq!(au.total_tokens, 228);
 
         assert!(is_destructive_tool("delete_agenda", &json!({"id": 3})).is_some());
         assert!(is_destructive_tool("control_focus", &json!({"action": "reset"})).is_some());
         assert!(is_destructive_tool("control_focus", &json!({"action": "start"})).is_none());
+
+        assert_eq!(infer_context_window("Hermes-3-Llama-3.1-70B"), 131_072);
+        assert_eq!(infer_context_window("gemini-2.5-flash"), 1_048_576);
+        assert_eq!(infer_context_window("claude-sonnet-4-5"), 200_000);
+        assert_eq!(infer_context_window("gpt-4o-mini"), 128_000);
+        assert_eq!(format_tokens(842), "842");
+        assert_eq!(format_tokens(4_210), "4.2k");
+        assert_eq!(format_tokens(128_000), "128k");
+        assert_eq!(format_tokens(1_048_576), "1.0M");
+
+        assert_eq!(sorela_tools_for_mode(MODE_AGENT).len(), 14);
+        assert_eq!(sorela_tools_for_mode(MODE_PLAN).len(), 6);
+        assert_eq!(sorela_tools_for_mode(MODE_ASK).len(), 6);
+        assert!(is_read_only_tool("list_agenda", &json!({})));
+        assert!(is_read_only_tool("control_disk", &json!({"action": "summary"})));
+        assert!(!is_read_only_tool("control_disk", &json!({"action": "scan"})));
+        assert!(!is_read_only_tool("save_agenda", &json!({})));
+        assert!(build_local_summary("", "User: Buat tugas Memasak\nAsisten: Selesai").contains("Memasak"));
     }
 }

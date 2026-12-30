@@ -494,21 +494,37 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                 ui.invoke_navigate(13);
             }
             43 => {
-                snapshot(&ui, "ai-empty");
-                ui.set_ai_config_open(true);
+                // Verify empty state renders full-width with zero right-side void on wide screens!
+                ui.window().set_size(slint::LogicalSize::new(1440.0, 860.0));
+                ui.set_toast("".into());
             }
             44 => {
+                snapshot(&ui, "ai-empty-wide");
+                ui.set_ai_config_open(true);
+            }
+            45 => {
                 snapshot(&ui, "ai-config");
                 ui.set_ai_config_open(false);
                 ui.invoke_ai_send("Halo Sorela, ringkas kondisi aplikasi".into());
             }
-            45 => {
-                // Give background ui-test mock worker 1 tick if needed via manual poll.
-                let _ = state.borrow_mut().poll_ai(&ui);
-            }
             46 => {
                 let _ = state.borrow_mut().poll_ai(&ui);
-                snapshot(&ui, "ai-chat");
+                let _ = state.borrow_mut().poll_ai(&ui);
+                ui.set_ai_inspector_open(true);
+            }
+            47 => {
+                let _ = state.borrow_mut().poll_ai(&ui);
+                if let Some(m) = ui.get_ai_messages().iter().last() {
+                    ui.invoke_ai_toggle_trace(m.id);
+                }
+                snapshot(&ui, "ai-chat-inspector");
+                ui.set_ai_draft("/".into());
+                ui.invoke_ai_draft_changed("/".into());
+            }
+            48 => {
+                snapshot(&ui, "ai-slash");
+                ui.invoke_ai_run_slash("/compact".into());
+                let _ = state.borrow_mut().poll_ai(&ui);
                 let a = state.borrow();
                 let saved = Settings::read(&a.dir).unwrap();
                 assert_eq!(saved.windows, a.prefs.windows);

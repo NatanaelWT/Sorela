@@ -384,6 +384,13 @@ struct App {
     auto_update_at: Option<Instant>,
     ai_worker: Option<ai::AiWorkerHandle>,
     ai_actions: Vec<String>,
+    ai_trace: Vec<ai::TraceStep>,
+    ai_turn_started: Option<Instant>,
+    ai_compact_rx: Option<std::sync::mpsc::Receiver<ai::AiEvent>>,
+    ai_compact_cutoff_id: i32,
+    ai_expanded_msgs: std::collections::HashSet<i32>,
+    ai_mode: i32,
+    ai_session_query: String,
     ai_active_session: i32,
     ai_pending_confirm: Option<PendingAiConfirm>,
     ai_test_rx: Option<std::sync::mpsc::Receiver<ai::AiEvent>>,
@@ -2484,14 +2491,52 @@ impl App {
         ui.set_disk_file_rows(model(rows));
     }
 
+    fn ai_slash_catalog() -> &'static [(&'static str, &'static str, &'static str)] {
+        &[
+            ("/compact", "Ringkas konteks", "Kompres riwayat lama ke memori ringkas"),
+            ("/ringkas", "Ringkas hari ini", "Tugas, pengingat & waktu kerja"),
+            ("/tugas", "Buat tugas baru", "Tambah tugas baru ke Agenda Sorela"),
+            ("/fokus", "Mode kerja fokus", "Mulai timer kerja & suara latar hujan"),
+            ("/audio", "Audit audio & app", "Cek Router Audio & volume aplikasi"),
+            ("/disk", "Performa & disk", "CPU/RAM/GPU & ringkasan Ruang Disk"),
+            ("/ketikan", "Statistik ketikan", "Ringkas catatan ketikan hari ini"),
+            ("/baru", "Obrolan baru", "Buka sesi percakapan kosong"),
+        ]
+    }
+    fn sync_ai_slash(&self, ui: &MainWindow, text: &str) {
+        let trimmed = text.trim_start();
+        if trimmed.starts_with('/') && !trimmed.contains(' ') {
+            let needle = trimmed.to_lowercase();
+            let list: Vec<AiSlashCmd> = Self::ai_slash_catalog()
+                .iter()
+                .filter(|(cmd, _, _)| cmd.starts_with(&needle))
+                .map(|(cmd, label, detail)| AiSlashCmd {
+                    cmd: (*cmd).into(),
+                    label: (*label).into(),
+                    detail: (*detail).into(),
+                })
+                .collect();
+            let open = !list.is_empty();
+            ui.set_ai_slash_cmds(model(list));
+            ui.set_ai_slash_open(open);
+        } else {
+            ui.set_ai_slash_open(false);
+        }
+    }
     fn sync_ai_settings(&self, ui: &MainWindow) {
         ui.set_ai_provider_label(self.prefs.ai.provider_label().into());
+        ui.set_ai_needs_key(self.prefs.ai.api_key.is_empty() && !self.prefs.ai.is_localhost());
+        let auto_win = ai::infer_context_window(&self.prefs.ai.model) as i64;
+        ui.set_ai_cfg_context_auto_label(format!("Auto: {}", ai::format_tokens(auto_win)).into());
         if !ui.get_ai_config_open() {
             ui.set_ai_provider(self.prefs.ai.provider);
             ui.set_ai_endpoint(self.prefs.ai.endpoint.as_str().into());
             ui.set_ai_model(self.prefs.ai.model.as_str().into());
             ui.set_ai_api_key(self.prefs.ai.api_key.as_str().into());
             ui.set_ai_system_prompt(self.prefs.ai.system_prompt.as_str().into());
+            ui.set_ai_cfg_context_window(self.prefs.ai.context_window.to_string().into());
+            ui.set_ai_cfg_temperature(format!("{:.1}", self.prefs.ai.temperature).into());
+            ui.set_ai_cfg_max_steps(self.prefs.ai.max_steps.to_string().into());
             ui.set_ai_allow_notes(self.prefs.ai.allow_notes);
             ui.set_ai_allow_keylogs(self.prefs.ai.allow_keylogs);
             ui.set_ai_confirm_destructive(self.prefs.ai.confirm_destructive);
@@ -2507,31 +2552,199 @@ impl App {
             self.ai_active_session = sessions[0].id;
         }
         let sid = self.ai_active_session;
+        let active_ses = sessions
+            .iter()
+            .find(|s| s.id == sid)
+            .cloned()
+            .unwrap_or_default();
+        self.ai_mode = active_ses.mode.clamp(0, 2);
         ui.set_ai_session_id(sid);
+        ui.set_ai_mode(self.ai_mode);
+        ui.set_ai_active_tool_count(ai::sorela_tools_for_mode(self.ai_mode).len() as i32);
 
+        let q = self.ai_session_query.trim().to_lowercase();
         let ses_ui: Vec<AiChatSession> = sessions
             .into_iter()
-            .map(|s| AiChatSession {
-                id: s.id,
-                title: s.title.into(),
-                preview: s.preview.into(),
-                updated: store::local_time(s.updated, "%d/%m %H:%M").into(),
+            .filter(|s| {
+                q.is_empty()
+                    || s.title.to_lowercase().contains(&q)
+                    || s.preview.to_lowercase().contains(&q)
+            })
+            .map(|s| {
+                let ts = store::local_time(s.updated, "%d/%m %H:%M");
+                let tok = s.tokens_in + s.tokens_out;
+                let meta = if s.msg_count == 0 {
+                    ts
+                } else if tok > 0 {
+                    format!("{} psn · {} tok · {}", s.msg_count, ai::format_tokens(tok), ts)
+                } else {
+                    format!("{} psn · {}", s.msg_count, ts)
+                };
+                AiChatSession {
+                    id: s.id,
+                    title: s.title.into(),
+                    preview: s.preview.into(),
+                    meta: meta.into(),
+                    pinned: s.pinned,
+                }
             })
             .collect();
         ui.set_ai_sessions(model(ses_ui));
 
         let msgs = self.db.ai_messages(sid)?;
+        let last_assistant_id = msgs
+            .iter()
+            .rev()
+            .find(|m| m.role == "assistant")
+            .map(|m| m.id)
+            .unwrap_or(0);
+
+        let mut compacted_count = 0usize;
+        let mut active_msg_tokens = 0i64;
+        for m in &msgs {
+            if m.id <= active_ses.compacted_before_id {
+                compacted_count += 1;
+            } else {
+                active_msg_tokens += ai::estimate_tokens(&m.content);
+                if !m.actions.is_empty() {
+                    active_msg_tokens += ai::estimate_tokens(&m.actions) + 8;
+                }
+            }
+        }
+
         let msg_ui: Vec<AiChatMessage> = msgs
-            .into_iter()
-            .map(|m| AiChatMessage {
-                id: m.id,
-                is_user: m.role == "user",
-                text: m.content.into(),
-                actions: m.actions.into(),
-                time_label: store::local_time(m.ts, "%H:%M").into(),
+            .iter()
+            .map(|m| {
+                let is_user = m.role == "user";
+                let parsed_trace: Vec<ai::TraceStep> = if !m.trace_json.trim().is_empty() {
+                    serde_json::from_str(&m.trace_json).unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                let (trace_count, trace_summary, trace_detail) = if !parsed_trace.is_empty() {
+                    let ok_count = parsed_trace.iter().filter(|t| t.ok).count();
+                    let total_ms: i64 = parsed_trace.iter().map(|t| t.ms).sum();
+                    let sum = if ok_count == parsed_trace.len() {
+                        format!("{} langkah tool · {:.1}s", parsed_trace.len(), (total_ms as f64) / 1000.0)
+                    } else {
+                        format!("{ok_count}/{} langkah berhasil · {:.1}s", parsed_trace.len(), (total_ms as f64) / 1000.0)
+                    };
+                    let detail = parsed_trace
+                        .iter()
+                        .map(|t| {
+                            let mark = if t.ok { "✓" } else { "✗" };
+                            let args_part = if t.args.is_empty() || t.args == "{}" {
+                                String::new()
+                            } else {
+                                format!(" {}", t.args)
+                            };
+                            format!("{mark} {}{}  ({} ms)\n   ↳ {}", t.name, args_part, t.ms, t.result)
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    (parsed_trace.len() as i32, sum, detail)
+                } else if !m.actions.trim().is_empty() {
+                    let lines: Vec<&str> = m.actions.lines().filter(|l| !l.trim().is_empty()).collect();
+                    let sum = if lines.len() == 1 {
+                        lines[0].to_string()
+                    } else {
+                        format!("{} langkah tool dijalankan", lines.len())
+                    };
+                    (lines.len() as i32, sum, lines.join("\n"))
+                } else {
+                    (0, String::new(), String::new())
+                };
+                let mut meta_parts = Vec::new();
+                if m.duration_ms > 0 {
+                    meta_parts.push(format!("{:.1}s", (m.duration_ms as f64) / 1000.0));
+                }
+                let msg_tok = m.tokens_in + m.tokens_out;
+                if msg_tok > 0 {
+                    meta_parts.push(format!("{} tok", ai::format_tokens(msg_tok)));
+                }
+                AiChatMessage {
+                    id: m.id,
+                    is_user,
+                    text: m.content.clone().into(),
+                    trace_summary: trace_summary.into(),
+                    trace_detail: trace_detail.into(),
+                    trace_count,
+                    expanded: self.ai_expanded_msgs.contains(&m.id),
+                    time_label: store::local_time(m.ts, "%H:%M").into(),
+                    meta_label: meta_parts.join(" · ").into(),
+                    model_label: if is_user {
+                        "".into()
+                    } else if !m.model.is_empty() {
+                        m.model.clone().into()
+                    } else {
+                        self.prefs.ai.model.clone().into()
+                    },
+                    is_last_assistant: !is_user && m.id == last_assistant_id,
+                }
             })
             .collect();
         ui.set_ai_messages(model(msg_ui));
+
+        // Real context window budget & breakdown
+        let live_ctx = self.build_ai_context();
+        let sys_plain = ai::build_system_instruction(&self.prefs.ai, self.ai_mode, &live_ctx, "");
+        let sys_tok = ai::estimate_tokens(&sys_plain) + ai::estimate_tool_schema_tokens(self.ai_mode);
+        let mem_tok = ai::estimate_tokens(&active_ses.summary);
+        let est_total = sys_tok + mem_tok + active_msg_tokens;
+        let limit = self.prefs.ai.effective_context_window() as i64;
+        let use_exact = active_ses.usage_exact && active_ses.last_prompt_tokens > 0;
+        let used = if use_exact {
+            active_ses.last_prompt_tokens.max(sys_tok + mem_tok)
+        } else {
+            est_total
+        };
+        let pct = ((used as f64 / limit.max(1) as f64) * 100.0).round().clamp(0.0, 100.0) as i32;
+        let scale = if est_total > 0 && use_exact {
+            used as f64 / est_total as f64
+        } else {
+            1.0
+        };
+        let frac_sys = ((sys_tok as f64 * scale) / limit.max(1) as f64).clamp(0.0, 1.0) as f32;
+        let frac_mem = ((mem_tok as f64 * scale) / limit.max(1) as f64).clamp(0.0, 1.0) as f32;
+        let frac_msg = ((active_msg_tokens as f64 * scale) / limit.max(1) as f64).clamp(0.0, 1.0) as f32;
+        let prefix = if use_exact { "" } else { "~" };
+        let used_lbl = format!(
+            "{prefix}{} / {}",
+            ai::format_tokens(used),
+            ai::format_tokens(limit)
+        );
+        ui.set_ai_ctx_short_label(format!("{used_lbl} · {pct}%").into());
+        ui.set_ai_ctx_used_label(used_lbl.into());
+        ui.set_ai_ctx_pct(pct);
+        ui.set_ai_ctx_frac_sys(frac_sys);
+        ui.set_ai_ctx_frac_mem(frac_mem);
+        ui.set_ai_ctx_frac_msg(frac_msg);
+        ui.set_ai_ctx_sys_label(format!("~{} tok", ai::format_tokens(sys_tok)).into());
+        ui.set_ai_ctx_mem_label(format!("~{} tok", ai::format_tokens(mem_tok)).into());
+        ui.set_ai_ctx_msg_label(format!("~{} tok", ai::format_tokens(active_msg_tokens)).into());
+        ui.set_ai_ctx_total_io_label(
+            format!(
+                "{} / {}",
+                ai::format_tokens(active_ses.tokens_in),
+                ai::format_tokens(active_ses.tokens_out)
+            )
+            .into(),
+        );
+        ui.set_ai_ctx_cache_label(ai::format_tokens(active_ses.tokens_cached).into());
+        ui.set_ai_ctx_tool_label(format!("{}x", active_ses.tool_calls).into());
+        ui.set_ai_ctx_exact(use_exact);
+        ui.set_ai_ctx_source_label(if use_exact { "API" } else { "est. ~" }.into());
+        ui.set_ai_ctx_msg_count(msgs.len() as i32);
+        ui.set_ai_has_summary(!active_ses.summary.trim().is_empty());
+        ui.set_ai_session_summary(active_ses.summary.into());
+        ui.set_ai_summary_saved_label(
+            if compacted_count > 0 {
+                format!("{compacted_count} pesan diringkas")
+            } else {
+                "aktif".into()
+            }
+            .into(),
+        );
         Ok(())
     }
     fn build_ai_context(&self) -> String {
@@ -2551,9 +2764,65 @@ impl App {
             2 => "Otomatis",
             _ => "Terang",
         };
+        let agenda_snap = match self.db.agenda_entries() {
+            Ok(list) => {
+                let pending_tasks: Vec<_> = list
+                    .iter()
+                    .filter(|e| e.kind != NOTE && !e.done)
+                    .collect();
+                let done_count = list.iter().filter(|e| e.kind != NOTE && e.done).count();
+                let note_titles: Vec<String> = list
+                    .iter()
+                    .filter(|e| e.kind == NOTE)
+                    .take(5)
+                    .map(|e| e.title.clone())
+                    .collect();
+                let mut s = format!(
+                    "{} belum selesai, {} selesai, {} catatan",
+                    pending_tasks.len(),
+                    done_count,
+                    list.iter().filter(|e| e.kind == NOTE).count()
+                );
+                if !pending_tasks.is_empty() {
+                    let preview: Vec<String> = pending_tasks
+                        .iter()
+                        .take(10)
+                        .map(|e| {
+                            let star = if e.star { "★" } else { "" };
+                            let due = if e.due > 0 {
+                                format!(" [{}]", store::local_time(e.due, "%d/%m %H:%M"))
+                            } else {
+                                String::new()
+                            };
+                            format!("#{} {}{}{}", e.id, star, e.title, due)
+                        })
+                        .collect();
+                    s.push_str(&format!(" | Aktif: {}", preview.join("; ")));
+                }
+                if !note_titles.is_empty() {
+                    s.push_str(&format!(" | Judul catatan: {}", note_titles.join(", ")));
+                }
+                s
+            }
+            Err(_) => "gagal dibaca".into(),
+        };
+        let ws_names: String = self
+            .db
+            .workspaces()
+            .map(|ws| {
+                if ws.is_empty() {
+                    "belum ada".into()
+                } else {
+                    ws.iter().take(6).map(|w| w.name.as_str()).collect::<Vec<_>>().join(", ")
+                }
+            })
+            .unwrap_or_else(|_| "tidak tersedia".into());
+        let pins = windows::pinned_list().len();
         format!(
             "- Waktu lokal: {}\n\
              - Waktu kerja hari ini: {:02}j {:02}m (status: {}, target {} mnt)\n\
+             - Agenda live SQLite: {agenda_snap}\n\
+             - Ruang Kerja: {ws_names} · Pin jendela aktif: {pins}\n\
              - Suara latar: {} ({}%), Tema: {}\n\
              - Router Audio: {} (sumber: {})\n\
              - Performa PC: CPU {}%, RAM {}%, Disk {}%, GPU {}%, {} {}\n\
@@ -2577,22 +2846,93 @@ impl App {
             if self.prefs.keylogger_enabled { "aktif" } else { "dijeda" }
         )
     }
+    fn start_ai_compact(&mut self, ui: &MainWindow) -> Result<()> {
+        if self.ai_worker.is_some() || self.ai_compact_rx.is_some() {
+            return Ok(());
+        }
+        self.sync_ai_view(ui)?;
+        let sid = self.ai_active_session;
+        let Some(ses) = self.db.ai_session(sid)? else {
+            return Ok(());
+        };
+        let msgs = self.db.ai_messages(sid)?;
+        let active: Vec<_> = msgs
+            .iter()
+            .filter(|m| m.id > ses.compacted_before_id)
+            .collect();
+        if active.len() < 2 {
+            self.info(ui, "Minimal 2 pesan aktif untuk diringkas.", false);
+            return Ok(());
+        }
+        let keep = if active.len() > 4 { 4 } else { 1 };
+        let to_compact = &active[..active.len() - keep];
+        let cutoff_id = to_compact.last().map(|m| m.id).unwrap_or(ses.compacted_before_id);
+        let transcript = to_compact
+            .iter()
+            .map(|m| {
+                let who = if m.role == "user" { "User" } else { "Asisten" };
+                if m.actions.trim().is_empty() {
+                    format!("{who}: {}", m.content)
+                } else {
+                    format!("{who}: {}\n  [Tool: {}]", m.content, m.actions.replace('\n', " | "))
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.ai_compact_cutoff_id = cutoff_id;
+        ui.set_ai_busy(true);
+        ui.set_ai_status("Meringkas konteks percakapan…".into());
+        self.ai_turn_started = Some(Instant::now());
+        self.ai_compact_rx = Some(ai::spawn_compact_turn(
+            self.prefs.ai.clone(),
+            ses.summary,
+            transcript,
+        ));
+        Ok(())
+    }
     fn start_ai_turn(&mut self, ui: &MainWindow, raw_prompt: &str, from_island: bool) -> Result<()> {
-        if self.ai_worker.is_some() {
+        if self.ai_worker.is_some() || self.ai_compact_rx.is_some() {
             return Ok(());
         }
         let prompt = raw_prompt.trim();
         if prompt.is_empty() {
             return Ok(());
         }
+        ui.set_ai_slash_open(false);
+        if prompt == "/compact" {
+            if !from_island {
+                ui.set_ai_draft("".into());
+            }
+            return self.start_ai_compact(ui);
+        }
+        if prompt == "/baru" {
+            if !from_island {
+                ui.set_ai_draft("".into());
+            }
+            let sid = self.db.create_ai_session("Obrolan Baru")?;
+            self.ai_active_session = sid;
+            return self.sync_ai_view(ui);
+        }
         self.sync_ai_view(ui)?;
         let sid = self.ai_active_session;
+        let ses = self.db.ai_session(sid)?.unwrap_or_default();
         let existing = self.db.ai_messages(sid)?;
         if existing.is_empty() {
-            let title: String = prompt.chars().take(36).collect();
+            let title: String = prompt.chars().take(38).collect();
             self.db.rename_ai_session(sid, &title)?;
         }
-        self.db.append_ai_message(sid, "user", prompt, "")?;
+        self.db.append_ai_message_ex(
+            sid,
+            "user",
+            prompt,
+            "",
+            "",
+            ai::estimate_tokens(prompt),
+            0,
+            0,
+            "",
+            self.ai_mode,
+        )?;
         if from_island {
             if let Some(isl) = self.island_ui.upgrade() {
                 isl.set_ai_quick_input("".into());
@@ -2604,33 +2944,98 @@ impl App {
         self.sync_ai_view(ui)?;
 
         let all_msgs = self.db.ai_messages(sid)?;
-        let start_idx = all_msgs.len().saturating_sub(16);
-        let history: Vec<ai::HistoryTurn> = all_msgs[start_idx..]
-            .iter()
-            .map(|m| ai::HistoryTurn {
+        let ctx_budget = ((self.prefs.ai.effective_context_window() as f64) * 0.65) as i64;
+        let mut selected: Vec<ai::HistoryTurn> = Vec::new();
+        let mut used_budget = 0i64;
+        for m in all_msgs.iter().rev() {
+            if m.id <= ses.compacted_before_id {
+                break;
+            }
+            // Keep tool execution history embedded so the model never doubts prior completed actions!
+            let content = if m.role == "assistant" && !m.actions.trim().is_empty() {
+                format!(
+                    "{}\n[Riwayat tool dijalankan: {}]",
+                    m.content,
+                    m.actions.replace('\n', " | ")
+                )
+            } else {
+                m.content.clone()
+            };
+            let t = ai::estimate_tokens(&content) + 8;
+            if !selected.is_empty() && (used_budget + t > ctx_budget || selected.len() >= 40) {
+                break;
+            }
+            used_budget += t;
+            selected.push(ai::HistoryTurn {
                 role: m.role.clone(),
-                content: m.content.clone(),
-            })
-            .collect();
+                content,
+            });
+        }
+        selected.reverse();
 
         let ctx = self.build_ai_context();
-        let sys_prompt = ai::build_system_instruction(&self.prefs.ai, &ctx);
+        let sys_prompt =
+            ai::build_system_instruction(&self.prefs.ai, self.ai_mode, &ctx, &ses.summary);
         self.ai_actions.clear();
+        self.ai_trace.clear();
+        self.ai_turn_started = Some(Instant::now());
         self.ai_pending_confirm = None;
         self.ai_from_island = from_island;
         ui.set_ai_has_confirm(false);
         ui.set_ai_confirm_text("".into());
         ui.set_ai_busy(true);
-        ui.set_ai_status(format!("Menghubungi {}…", self.prefs.ai.model).into());
+        ui.set_ai_busy_elapsed("0.0s".into());
+        ui.set_ai_status(
+            format!("Menghubungi {} ({})…", self.prefs.ai.model, ai::mode_label(self.ai_mode)).into(),
+        );
 
         self.ai_worker = Some(ai::spawn_chat_turn(
             self.prefs.ai.clone(),
+            self.ai_mode,
             sys_prompt,
-            history,
+            selected,
         ));
         Ok(())
     }
     fn poll_ai(&mut self, ui: &MainWindow) -> Result<()> {
+        if let Some(started) = self.ai_turn_started
+            && (self.ai_worker.is_some() || self.ai_compact_rx.is_some())
+        {
+            ui.set_ai_busy_elapsed(format!("{:.1}s", started.elapsed().as_secs_f32()).into());
+        }
+        if let Some(ref rx) = self.ai_compact_rx {
+            match rx.try_recv() {
+                Ok(ai::AiEvent::CompactDone {
+                    summary,
+                    exact,
+                    tokens_in,
+                    tokens_out,
+                }) => {
+                    let sid = self.ai_active_session;
+                    let cutoff = self.ai_compact_cutoff_id;
+                    self.ai_compact_rx = None;
+                    self.ai_turn_started = None;
+                    ui.set_ai_busy(false);
+                    ui.set_ai_busy_elapsed("".into());
+                    ui.set_ai_status("".into());
+                    if sid > 0 {
+                        self.db.set_ai_session_compaction(sid, &summary, cutoff)?;
+                        self.db
+                            .update_ai_session_usage(sid, tokens_in, tokens_out, 0, 0, exact, 0)?;
+                    }
+                    self.sync_ai_view(ui)?;
+                    self.info(ui, "Konteks diringkas ke memori sesi.", false);
+                }
+                Ok(_) | Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.ai_compact_rx = None;
+                    self.ai_turn_started = None;
+                    ui.set_ai_busy(false);
+                    ui.set_ai_busy_elapsed("".into());
+                    ui.set_ai_status("".into());
+                }
+            }
+        }
         if let Some(ref rx) = self.ai_test_rx {
             match rx.try_recv() {
                 Ok(ai::AiEvent::TestOk(msg)) => {
@@ -2678,7 +3083,8 @@ impl App {
                     name,
                     args,
                 } => {
-                    if self.prefs.ai.confirm_destructive
+                    if self.ai_mode == ai::MODE_AGENT
+                        && self.prefs.ai.confirm_destructive
                         && let Some(warn) = ai::is_destructive_tool(&name, &args)
                     {
                         let _ = call_id;
@@ -2696,7 +3102,21 @@ impl App {
                         }
                         break;
                     }
+                    let t0 = Instant::now();
                     let (output_json, summary_pill) = self.execute_ai_tool(ui, &name, &args);
+                    let ms = t0.elapsed().as_millis() as i64;
+                    let ok = !output_json.contains("\"error\"") && !output_json.contains("\"blocked\"");
+                    let args_s: String = args.to_string().chars().take(120).collect();
+                    let res_s: String = summary_pill
+                        .clone()
+                        .unwrap_or_else(|| output_json.chars().take(140).collect());
+                    self.ai_trace.push(ai::TraceStep {
+                        name: name.clone(),
+                        args: args_s,
+                        result: res_s,
+                        ok,
+                        ms,
+                    });
                     if let Some(ref p) = summary_pill {
                         self.ai_actions.push(p.clone());
                     }
@@ -2708,40 +3128,91 @@ impl App {
                         });
                     }
                 }
-                ai::AiEvent::Done { reply, actions } => {
+                ai::AiEvent::Done {
+                    reply,
+                    actions,
+                    usage,
+                    last_prompt_tokens,
+                } => {
                     let combined = if actions.is_empty() {
                         std::mem::take(&mut self.ai_actions)
                     } else {
                         actions
                     };
-                    self.finish_ai_turn(ui, &reply, combined)?;
+                    self.finish_ai_turn(ui, &reply, combined, usage, last_prompt_tokens)?;
                     return Ok(());
                 }
                 ai::AiEvent::Error(err) => {
                     let msg = format!("⚠ {err}");
                     let acts = std::mem::take(&mut self.ai_actions);
-                    self.finish_ai_turn(ui, &msg, acts)?;
+                    self.finish_ai_turn(ui, &msg, acts, ai::TokenUsage::default(), 0)?;
                     self.info(ui, &err, true);
                     return Ok(());
                 }
-                ai::AiEvent::TestOk(_) => {}
+                ai::AiEvent::TestOk(_) | ai::AiEvent::CompactDone { .. } => {}
             }
         }
         if disconnected && self.ai_worker.is_some() {
             let acts = std::mem::take(&mut self.ai_actions);
-            self.finish_ai_turn(ui, "Selesai.", acts)?;
+            self.finish_ai_turn(ui, "Selesai.", acts, ai::TokenUsage::default(), 0)?;
         }
         Ok(())
     }
-    fn finish_ai_turn(&mut self, ui: &MainWindow, reply: &str, actions: Vec<String>) -> Result<()> {
+    fn finish_ai_turn(
+        &mut self,
+        ui: &MainWindow,
+        reply: &str,
+        actions: Vec<String>,
+        usage: ai::TokenUsage,
+        last_prompt_tokens: i64,
+    ) -> Result<()> {
         let act_text = actions.join("\n");
+        let trace_vec = std::mem::take(&mut self.ai_trace);
+        let trace_json = if trace_vec.is_empty() {
+            String::new()
+        } else {
+            serde_json::to_string(&trace_vec).unwrap_or_default()
+        };
+        let duration_ms = self
+            .ai_turn_started
+            .take()
+            .map(|t| t.elapsed().as_millis() as i64)
+            .unwrap_or(0);
         let sid = self.ai_active_session;
         if sid > 0 {
-            self.db.append_ai_message(sid, "assistant", reply, &act_text)?;
+            let tok_in = usage.prompt_tokens;
+            let tok_out = usage.completion_tokens;
+            self.db.append_ai_message_ex(
+                sid,
+                "assistant",
+                reply,
+                &act_text,
+                &trace_json,
+                tok_in,
+                tok_out,
+                duration_ms,
+                &self.prefs.ai.model,
+                self.ai_mode,
+            )?;
+            let last_p = if last_prompt_tokens > 0 {
+                last_prompt_tokens
+            } else {
+                tok_in
+            };
+            self.db.update_ai_session_usage(
+                sid,
+                tok_in,
+                tok_out,
+                usage.cached_tokens,
+                last_p,
+                usage.exact,
+                trace_vec.len() as i32,
+            )?;
         }
         self.ai_worker = None;
         self.ai_pending_confirm = None;
         ui.set_ai_busy(false);
+        ui.set_ai_busy_elapsed("".into());
         ui.set_ai_status("".into());
         ui.set_ai_has_confirm(false);
         ui.set_ai_confirm_text("".into());
@@ -2762,6 +3233,7 @@ impl App {
         };
         ui.set_ai_has_confirm(false);
         ui.set_ai_confirm_text("".into());
+        let t0 = Instant::now();
         let (output_json, summary_pill) = if approved {
             self.execute_ai_tool(ui, &pending.name, &pending.args)
         } else {
@@ -2770,6 +3242,14 @@ impl App {
                 Some(format!("✗ {} dibatalkan pengguna", pending.name)),
             )
         };
+        let ms = t0.elapsed().as_millis() as i64;
+        self.ai_trace.push(ai::TraceStep {
+            name: pending.name.clone(),
+            args: pending.args.to_string().chars().take(120).collect(),
+            result: summary_pill.clone().unwrap_or_default(),
+            ok: approved && !output_json.contains("\"error\""),
+            ms,
+        });
         if let Some(ref p) = summary_pill {
             self.ai_actions.push(p.clone());
         }
@@ -2781,6 +3261,24 @@ impl App {
         }
         Ok(())
     }
+    fn regenerate_last_ai(&mut self, ui: &MainWindow) -> Result<()> {
+        if self.ai_worker.is_some() || self.ai_compact_rx.is_some() {
+            return Ok(());
+        }
+        let sid = self.ai_active_session;
+        let msgs = self.db.ai_messages(sid)?;
+        if let Some(last) = msgs.last()
+            && last.role == "assistant"
+            && let Some(prev) = msgs.iter().rev().nth(1)
+            && prev.role == "user"
+        {
+            let prompt = prev.content.clone();
+            self.db.delete_ai_message(last.id)?;
+            self.db.delete_ai_message(prev.id)?;
+            return self.start_ai_turn(ui, &prompt, false);
+        }
+        Ok(())
+    }
     fn execute_ai_tool(
         &mut self,
         ui: &MainWindow,
@@ -2788,6 +3286,17 @@ impl App {
         args: &serde_json::Value,
     ) -> (String, Option<String>) {
         use serde_json::json;
+        if self.ai_mode != ai::MODE_AGENT && !ai::is_read_only_tool(name, args) {
+            return (
+                json!({
+                    "blocked": true,
+                    "mode": ai::mode_label(self.ai_mode),
+                    "message": format!("Mode {} hanya mengizinkan baca. Minta pengguna beralih ke mode Agent untuk mengubah data.", ai::mode_label(self.ai_mode))
+                })
+                .to_string(),
+                Some(format!("✗ {name} dibatasi mode {}", ai::mode_label(self.ai_mode))),
+            );
+        }
         match name {
             "get_overview" => {
                 let sys = self.sysmon.snapshot();
@@ -3774,6 +4283,13 @@ fn start() -> Result<()> {
         },
         ai_worker: None,
         ai_actions: Vec::new(),
+        ai_trace: Vec::new(),
+        ai_turn_started: None,
+        ai_compact_rx: None,
+        ai_compact_cutoff_id: 0,
+        ai_expanded_msgs: std::collections::HashSet::new(),
+        ai_mode: ai::MODE_AGENT,
+        ai_session_query: String::new(),
         ai_active_session: 0,
         ai_pending_confirm: None,
         ai_test_rx: None,
@@ -4458,15 +4974,70 @@ fn start() -> Result<()> {
             handle.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         app.ai_worker = None;
+        app.ai_compact_rx = None;
+        app.ai_turn_started = None;
         app.ai_pending_confirm = None;
         app.ai_actions.clear();
+        app.ai_trace.clear();
         ui.set_ai_busy(false);
+        ui.set_ai_busy_elapsed("".into());
         ui.set_ai_status("".into());
         ui.set_ai_has_confirm(false);
         if let Some(isl) = app.island_ui.upgrade() {
             isl.set_ai_busy(false);
         }
         Ok(())
+    });
+    bind!(on_ai_set_mode, |mode| |app, ui| {
+        app.ai_mode = mode.clamp(0, 2);
+        if app.ai_active_session > 0 {
+            app.db.set_ai_session_mode(app.ai_active_session, app.ai_mode)?;
+        }
+        app.sync_ai_view(ui)
+    });
+    bind!(on_ai_draft_changed, |text| |app, ui| {
+        app.sync_ai_slash(ui, &text);
+        Ok(())
+    });
+    bind!(on_ai_run_slash, |cmd| |app, ui| {
+        ui.set_ai_slash_open(false);
+        match cmd.as_str() {
+            "/compact" => {
+                ui.set_ai_draft("".into());
+                app.start_ai_compact(ui)
+            }
+            "/baru" => {
+                ui.set_ai_draft("".into());
+                let sid = app.db.create_ai_session("Obrolan Baru")?;
+                app.ai_active_session = sid;
+                app.sync_ai_view(ui)
+            }
+            "/ringkas" => {
+                ui.set_ai_draft("".into());
+                app.start_ai_turn(ui, "Ringkas tugas, pengingat, dan waktu kerja saya hari ini.", false)
+            }
+            "/fokus" => {
+                ui.set_ai_draft("".into());
+                app.start_ai_turn(ui, "Mulai waktu kerja fokus dan nyalakan suara latar hujan volume 40%.", false)
+            }
+            "/audio" => {
+                ui.set_ai_draft("".into());
+                app.start_ai_turn(ui, "Cek status Router Audio, output aktif, dan aplikasi yang sedang bersuara.", false)
+            }
+            "/disk" => {
+                ui.set_ai_draft("".into());
+                app.start_ai_turn(ui, "Periksa performa PC saat ini dan ringkasan Ruang Disk terakhir.", false)
+            }
+            "/ketikan" => {
+                ui.set_ai_draft("".into());
+                app.start_ai_turn(ui, "Tampilkan statistik ketikan hari ini dari SQLite.", false)
+            }
+            "/tugas" => {
+                ui.set_ai_draft("Buatkan tugas baru: ".into());
+                Ok(())
+            }
+            _ => Ok(()),
+        }
     });
     bind!(on_ai_new_session, || |app, ui| {
         let sid = app.db.create_ai_session("Obrolan Baru")?;
@@ -4484,6 +5055,47 @@ fn start() -> Result<()> {
         }
         app.sync_ai_view(ui)
     });
+    bind!(on_ai_pin_session, |sid| |app, ui| {
+        if let Some(ses) = app.db.ai_session(sid)? {
+            app.db.set_ai_session_pinned(sid, !ses.pinned)?;
+        }
+        app.sync_ai_view(ui)
+    });
+    bind!(on_ai_rename_session, |sid, title| |app, ui| {
+        app.db.rename_ai_session(sid, &title)?;
+        app.sync_ai_view(ui)
+    });
+    bind!(on_ai_session_query_changed, |q| |app, ui| {
+        app.ai_session_query = q.to_string();
+        app.sync_ai_view(ui)
+    });
+    bind!(on_ai_copy_message, |txt| |app, ui| {
+        if !txt.is_empty() {
+            app.native.copy(&txt)?;
+            app.info(ui, "Pesan disalin ke clipboard.", false);
+        }
+        Ok(())
+    });
+    bind!(on_ai_regenerate_last, || |app, ui| {
+        app.regenerate_last_ai(ui)
+    });
+    bind!(on_ai_toggle_trace, |msg_id| |app, ui| {
+        if !app.ai_expanded_msgs.remove(&msg_id) {
+            app.ai_expanded_msgs.insert(msg_id);
+        }
+        app.sync_ai_view(ui)
+    });
+    bind!(on_ai_compact_session, || |app, ui| {
+        app.start_ai_compact(ui)
+    });
+    bind!(on_ai_reset_summary, || |app, ui| {
+        if app.ai_active_session > 0 {
+            app.db.set_ai_session_compaction(app.ai_active_session, "", 0)?;
+        }
+        app.sync_ai_view(ui)?;
+        app.info(ui, "Ringkasan memori direset.", false);
+        Ok(())
+    });
     bind!(on_ai_approve_tool, |ok| |app, ui| {
         app.resolve_pending_ai_tool(ui, ok)
     });
@@ -4499,6 +5111,9 @@ fn start() -> Result<()> {
         ui.set_ai_provider(prov);
         ui.set_ai_endpoint(ep.into());
         ui.set_ai_model(model.into());
+        ui.set_ai_cfg_context_auto_label(
+            format!("Auto: {}", ai::format_tokens(ai::infer_context_window(model) as i64)).into(),
+        );
         ui.set_ai_cfg_status("".into());
         let _ = app;
         Ok(())
@@ -4513,6 +5128,9 @@ fn start() -> Result<()> {
             allow_notes: ui.get_ai_allow_notes(),
             allow_keylogs: ui.get_ai_allow_keylogs(),
             confirm_destructive: ui.get_ai_confirm_destructive(),
+            context_window: ui.get_ai_cfg_context_window().trim().parse::<u32>().unwrap_or(0),
+            temperature: ui.get_ai_cfg_temperature().trim().parse::<f32>().unwrap_or(0.4),
+            max_steps: ui.get_ai_cfg_max_steps().trim().parse::<u32>().unwrap_or(10),
         };
         next_ai.normalize();
         if let Err(e) = ai::validate_endpoint(&next_ai.endpoint) {
@@ -4526,6 +5144,7 @@ fn start() -> Result<()> {
         app.prefs = prefs;
         ui.set_ai_config_open(false);
         app.sync_ai_settings(ui);
+        app.sync_ai_view(ui)?;
         app.info(ui, "Pengaturan Asisten AI disimpan.", false);
         Ok(())
     });
@@ -4539,6 +5158,9 @@ fn start() -> Result<()> {
             allow_notes: ui.get_ai_allow_notes(),
             allow_keylogs: ui.get_ai_allow_keylogs(),
             confirm_destructive: ui.get_ai_confirm_destructive(),
+            context_window: ui.get_ai_cfg_context_window().trim().parse::<u32>().unwrap_or(0),
+            temperature: ui.get_ai_cfg_temperature().trim().parse::<f32>().unwrap_or(0.4),
+            max_steps: ui.get_ai_cfg_max_steps().trim().parse::<u32>().unwrap_or(10),
         };
         opts.normalize();
         if let Err(e) = ai::validate_endpoint(&opts.endpoint) {

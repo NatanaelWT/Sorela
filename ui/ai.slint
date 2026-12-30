@@ -5,43 +5,166 @@ export struct AiChatSession {
     id: int,
     title: string,
     preview: string,
-    updated: string,
+    meta: string,
+    pinned: bool,
 }
 
 export struct AiChatMessage {
     id: int,
     is-user: bool,
     text: string,
-    actions: string,
+    trace-summary: string,
+    trace-detail: string,
+    trace-count: int,
+    expanded: bool,
     time-label: string,
+    meta-label: string,
+    model-label: string,
+    is-last-assistant: bool,
+}
+
+export struct AiSlashCmd {
+    cmd: string,
+    label: string,
+    detail: string,
 }
 
 component QuickChip inherits Rectangle {
     in property <string> label;
     callback clicked();
-    height: 30px;
+    height: 28px;
     width: qc-lbl.preferred-width + 20px;
-    border-radius: 8px;
+    horizontal-stretch: 0;
+    border-radius: 7px;
     background: qc-t.has-hover ? C.pale : C.surface;
-    border-width: 1px; border-color: qc-t.has-hover ? C.teal : C.line;
+    border-width: 1px;
+    border-color: qc-t.has-hover ? C.teal : C.line;
     qc-lbl := T {
         x: 10px; y: 0px; width: parent.width - 20px; height: parent.height;
-        text: root.label; font-size: 11.5px; font-weight: 550;
+        text: root.label; font-size: 11px; font-weight: 550;
         color: qc-t.has-hover ? C.teal : C.ink;
         vertical-alignment: center;
     }
     qc-t := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
+component StarterCard inherits Rectangle {
+    in property <string> title;
+    in property <string> detail;
+    in property <image> glyph;
+    callback clicked();
+    height: 62px;
+    border-radius: 10px;
+    background: sc-t.has-hover ? C.pale : C.subtle;
+    border-width: 1px;
+    border-color: sc-t.has-hover ? C.teal : C.line;
+    HorizontalLayout {
+        x: 12px; y: 0px; width: parent.width - 24px; height: parent.height;
+        spacing: 10px; cross-axis-alignment: center;
+        Rectangle {
+            width: 30px; height: 30px; border-radius: 8px;
+            background: C.surface; border-width: 1px; border-color: C.line;
+            Image { width: 14px; height: 14px; source: root.glyph; colorize: C.teal; }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1; alignment: center; spacing: 2px;
+            T {
+                text: root.title; font-size: 12px; font-weight: 650;
+                color: sc-t.has-hover ? C.teal : C.ink; overflow: elide;
+            }
+            T { text: root.detail; font-size: 10.5px; color: C.muted; overflow: elide; }
+        }
+    }
+    sc-t := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component IconAction inherits Rectangle {
+    in property <image> glyph;
+    in property <color> tint: C.muted;
+    in property <bool> danger: false;
+    in property <bool> active: false;
+    callback clicked();
+    width: 22px; height: 22px; border-radius: 5px;
+    background: ia-t.has-hover ? (root.danger ? C.danger-bg : C.hover) : (root.active ? C.pale : transparent);
+    Image {
+        width: 11px; height: 11px; source: root.glyph;
+        colorize: ia-t.has-hover && root.danger ? C.coral : (root.active ? C.teal : root.tint);
+    }
+    ia-t := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component StatRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <color> val-color: C.ink;
+    height: 20px; cross-axis-alignment: center;
+    T { text: root.label; font-size: 11px; color: C.muted; horizontal-stretch: 1; }
+    Mono { text: root.value; font-size: 11px; font-weight: 600; color: root.val-color; }
+}
+
+component CapPill inherits Rectangle {
+    in property <string> label;
+    in property <bool> writable;
+    in property <bool> allowed: true;
+    height: 24px; border-radius: 6px;
+    background: !root.allowed ? C.danger-bg : (root.writable ? C.pale : C.subtle);
+    border-width: 1px;
+    border-color: !root.allowed ? C.coral : (root.writable ? C.teal : C.line);
+    HorizontalLayout {
+        x: 8px; y: 0px; width: parent.width - 16px; height: parent.height;
+        spacing: 5px; cross-axis-alignment: center;
+        Rectangle {
+            width: 5px; height: 5px; border-radius: 2.5px;
+            background: !root.allowed ? C.coral : (root.writable ? C.teal : C.amber);
+        }
+        T {
+            text: root.label; font-size: 10.5px; font-weight: 600;
+            color: !root.allowed ? C.coral : (root.writable ? C.teal : C.ink);
+            horizontal-stretch: 1; overflow: elide;
+        }
+    }
+}
+
 export component AiPanel inherits Rectangle {
     in-out property <int> active-session-id: 0;
+    in-out property <int> agent-mode: 0; // 0=Agent, 1=Rencana, 2=Tanya
+    in-out property <string> session-query: "";
+    in-out property <int> renaming-session-id: 0;
+    in-out property <string> rename-draft: "";
     in-out property <string> draft-prompt: "";
     in-out property <bool> busy: false;
     in-out property <string> status-text: "";
+    in-out property <string> busy-elapsed: "";
     in-out property <bool> has-pending-confirm: false;
     in-out property <string> pending-confirm-text: "";
+    in-out property <bool> inspector-open: false;
+    in-out property <bool> slash-open: false;
+    in-out property <bool> needs-key: false;
+
+    // Context window & telemetry
+    in-out property <string> ctx-short-label: "0 / 128k · 0%";
+    in-out property <string> ctx-used-label: "0 / 128k";
+    in-out property <int> ctx-pct: 0;
+    in-out property <float> ctx-frac-sys: 0.0;
+    in-out property <float> ctx-frac-mem: 0.0;
+    in-out property <float> ctx-frac-msg: 0.0;
+    in-out property <string> ctx-sys-label: "0 tok";
+    in-out property <string> ctx-mem-label: "0 tok";
+    in-out property <string> ctx-msg-label: "0 tok";
+    in-out property <string> ctx-total-io-label: "0 / 0";
+    in-out property <string> ctx-cache-label: "0";
+    in-out property <string> ctx-tool-label: "0x";
+    in-out property <string> ctx-source-label: "est. ~";
+    in-out property <bool> ctx-exact: false;
+    in-out property <int> ctx-msg-count: 0;
+    in-out property <int> active-tool-count: 14;
+    in-out property <bool> has-summary: false;
+    in-out property <string> session-summary: "";
+    in-out property <string> summary-saved-label: "";
+
     in-out property <[AiChatSession]> sessions;
     in-out property <[AiChatMessage]> messages;
+    in-out property <[AiSlashCmd]> slash-cmds;
 
     // Config & Privacy properties
     in-out property <bool> config-open: false;
@@ -50,6 +173,10 @@ export component AiPanel inherits Rectangle {
     in-out property <string> cfg-model: "";
     in-out property <string> cfg-api-key: "";
     in-out property <string> cfg-system-prompt: "";
+    in-out property <string> cfg-context-window: "0";
+    in-out property <string> cfg-context-auto-label: "Auto: 128k";
+    in-out property <string> cfg-temperature: "0.4";
+    in-out property <string> cfg-max-steps: "10";
     in-out property <bool> cfg-allow-notes: true;
     in-out property <bool> cfg-allow-keylogs: false;
     in-out property <bool> cfg-confirm-destructive: true;
@@ -58,290 +185,918 @@ export component AiPanel inherits Rectangle {
     in-out property <bool> cfg-test-error: false;
     property <bool> show-secret: false;
 
+    // Deterministic 3-pane widths (eliminates Slint empty-state shrink bug across any monitor width)
+    property <length> pane-gap: 12px;
+    property <length> rail-w: root.width < 1040px ? 208px : 238px;
+    property <length> insp-w: root.inspector-open ? (root.width < 1180px ? 248px : 272px) : 0px;
+    property <length> center-x: root.rail-w + root.pane-gap;
+    property <length> center-w: max(320px, root.width - root.center-x - (root.inspector-open ? root.insp-w + root.pane-gap : 0px));
+    property <color> ctx-color: root.ctx-pct >= 85 ? C.coral : (root.ctx-pct >= 60 ? C.amber : C.teal);
+
     callback send-prompt(string);
     callback stop-turn();
+    callback set-mode(int);
+    callback draft-changed(string);
+    callback run-slash(string);
     callback new-session();
     callback select-session(int);
     callback delete-session(int);
+    callback pin-session(int);
+    callback rename-session(int, string);
+    callback session-query-changed(string);
+    callback copy-message(string);
+    callback regenerate-last();
+    callback toggle-trace(int);
+    callback compact-session();
+    callback reset-summary();
     callback approve-tool(bool);
     callback save-config();
     callback test-config();
     callback apply-preset(string);
     callback toggle-privacy(string);
 
-    HorizontalLayout {
-        x: 0px; y: 0px; width: parent.width; height: parent.height;
-        spacing: 12px;
-
-        // LEFT SIDEBAR: Chat sessions + active privacy status
+    // ─── LEFT RAIL: Searchable, pinnable, renamable session history ───
+    Panel {
+        x: 0px; y: 0px; width: root.rail-w; height: parent.height; clip: true;
         VerticalLayout {
-            width: 226px; spacing: 10px;
-            Panel {
-                vertical-stretch: 1; clip: true;
-                VerticalLayout {
-                    padding: 12px; spacing: 8px;
-                    HorizontalLayout {
-                        height: 24px; cross-axis-alignment: center;
-                        T { text: "RIWAYAT OBROLAN"; font-size: 10px; font-weight: 700; letter-spacing: 1px; color: C.muted; horizontal-stretch: 1; }
-                        Btn {
-                            height: 22px; primary: true; glyph: @image-url("icons/plus.svg"); label: "Baru";
-                            clicked => { root.new-session(); }
-                        }
-                    }
-                    if root.sessions.length == 0 : Empty {
-                        vertical-stretch: 1;
-                        glyph: @image-url("icons/spark.svg");
-                        title: "Belum ada obrolan";
-                        detail: "Mulai kirim pesan atau perintah.";
-                    }
-                    if root.sessions.length > 0 : ListView {
-                        vertical-stretch: 1;
-                        for ses in root.sessions : Rectangle {
-                            height: 46px; border-radius: 7px;
-                            background: root.active-session-id == ses.id ? C.pale : (st-t.has-hover ? C.hover : transparent);
-                            border-width: root.active-session-id == ses.id ? 1px : 0px;
-                            border-color: root.active-session-id == ses.id ? C.teal : transparent;
-                            st-t := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.select-session(ses.id); }
-                            }
-                            HorizontalLayout {
-                                x: 8px; y: 4px; width: parent.width - 12px; height: parent.height - 8px;
-                                spacing: 6px; cross-axis-alignment: center;
-                                VerticalLayout {
-                                    horizontal-stretch: 1; alignment: center; spacing: 1px;
-                                    T {
-                                        text: ses.title; font-size: 11.5px;
-                                        font-weight: root.active-session-id == ses.id ? 650 : 550;
-                                        color: root.active-session-id == ses.id ? C.teal : C.ink;
-                                        overflow: elide;
-                                    }
-                                    T {
-                                        text: ses.preview == "" ? ses.updated : ses.preview;
-                                        font-size: 10px; color: C.muted; overflow: elide;
-                                    }
-                                }
-                                Rectangle {
-                                    width: 22px; height: 22px; border-radius: 5px;
-                                    background: del-t.has-hover ? C.danger-bg : transparent;
-                                    opacity: (st-t.has-hover || del-t.has-hover || root.active-session-id == ses.id) ? 1.0 : 0.0;
-                                    Image { width: 11px; height: 11px; source: @image-url("icons/close.svg"); colorize: del-t.has-hover ? C.coral : C.muted; }
-                                    del-t := TouchArea {
-                                        mouse-cursor: pointer;
-                                        clicked => { root.delete-session(ses.id); }
-                                    }
-                                }
-                            }
-                        }
+            padding: 10px; spacing: 8px;
+
+            HorizontalLayout {
+                height: 22px; cross-axis-alignment: center; spacing: 6px;
+                T {
+                    text: "RIWAYAT OBROLAN";
+                    font-size: 9.5px; font-weight: 700; letter-spacing: 0.9px;
+                    color: C.muted; horizontal-stretch: 1;
+                }
+                Rectangle {
+                    height: 18px; width: cnt-lbl.preferred-width + 10px;
+                    border-radius: 5px; background: C.soft;
+                    cnt-lbl := Mono {
+                        x: 5px; y: 0px; height: parent.height;
+                        text: root.sessions.length;
+                        font-size: 9.5px; font-weight: 600; color: C.muted;
+                        vertical-alignment: center;
                     }
                 }
             }
 
-            // Compact Privacy & API card
-            Panel {
-                height: 152px;
-                VerticalLayout {
-                    padding: 12px; spacing: 6px;
-                    HorizontalLayout {
-                        height: 20px; cross-axis-alignment: center;
-                        T { text: "KONTROL & PRIVASI"; font-size: 10px; font-weight: 700; letter-spacing: 1px; color: C.muted; horizontal-stretch: 1; }
-                        Btn {
-                            height: 20px; quiet: true; label: "Atur API";
-                            clicked => { root.config-open = true; }
-                        }
-                    }
-                    HorizontalLayout {
-                        height: 26px; cross-axis-alignment: center;
-                        T { text: "Konfirmasi hapus"; font-size: 11.5px; color: C.ink; horizontal-stretch: 1; }
-                        Btn {
-                            height: 22px;
-                            active: root.cfg-confirm-destructive;
-                            quiet: !root.cfg-confirm-destructive;
-                            label: root.cfg-confirm-destructive ? "Aktif" : "Mati";
-                            clicked => { root.toggle-privacy("confirm"); }
-                        }
-                    }
-                    HorizontalLayout {
-                        height: 26px; cross-axis-alignment: center;
-                        T { text: "Akses Catatan"; font-size: 11.5px; color: C.ink; horizontal-stretch: 1; }
-                        Btn {
-                            height: 22px;
-                            active: root.cfg-allow-notes;
-                            quiet: !root.cfg-allow-notes;
-                            label: root.cfg-allow-notes ? "Izinkan" : "Tutup";
-                            clicked => { root.toggle-privacy("notes"); }
-                        }
-                    }
-                    HorizontalLayout {
-                        height: 26px; cross-axis-alignment: center;
-                        T { text: "Akses Ketikan"; font-size: 11.5px; color: C.ink; horizontal-stretch: 1; }
-                        Btn {
-                            height: 22px;
-                            active: root.cfg-allow-keylogs;
-                            quiet: !root.cfg-allow-keylogs;
-                            label: root.cfg-allow-keylogs ? "Izinkan" : "Tutup";
-                            clicked => { root.toggle-privacy("keylogs"); }
-                        }
-                    }
-                }
-            }
-        }
-
-        // RIGHT MAIN CHAT AREA
-        Panel {
-            horizontal-stretch: 1; clip: true;
-            VerticalLayout {
-                padding: 14px; spacing: 10px;
-
-                // Setup reminder banner when no API key and not localhost
-                if root.cfg-api-key == "" : Rectangle {
-                    height: 36px; border-radius: 8px;
-                    background: C.amber-bg; border-width: 1px; border-color: C.line;
-                    HorizontalLayout {
-                        x: 12px; y: 0px; width: parent.width - 18px; height: parent.height;
-                        spacing: 10px; cross-axis-alignment: center;
-                        T {
-                            text: "API Key belum diisi (atau pakai Ollama lokal di Atur API).";
-                            font-size: 11.5px; color: C.amber-fg; horizontal-stretch: 1; overflow: elide;
-                        }
-                        Btn { height: 26px; accent: true; label: "Atur API"; clicked => { root.config-open = true; } }
-                    }
-                }
-
-                // Empty Welcome Screen + Quick Prompts
-                if root.messages.length == 0 : VerticalLayout {
-                    vertical-stretch: 1; alignment: center; spacing: 14px;
-                    VerticalLayout {
-                        alignment: center; spacing: 6px;
-                        Rectangle {
-                            x: (parent.width - self.width) / 2;
-                            width: 44px; height: 44px; border-radius: 12px;
-                            background: C.pale; border-width: 1px; border-color: C.line;
-                            Image { width: 22px; height: 22px; source: @image-url("icons/spark.svg"); colorize: C.teal; }
-                        }
-                        T {
-                            text: "Asisten AI Sorela";
-                            font-family: "Segoe UI Variable Display"; font-size: 17px; font-weight: 650;
-                            color: C.ink; horizontal-alignment: center;
-                        }
-                        T {
-                            text: "Minta dibuatkan tugas/pengingat, atur volume speaker atau app, kontrol timer fokus, luncurkan Ruang Kerja, hingga cek Ruang Disk & Ketikan.";
-                            font-size: 12px; color: C.muted; horizontal-alignment: center; wrap: word-wrap;
-                        }
-                    }
-                    HorizontalLayout {
-                        alignment: center; spacing: 8px;
-                        QuickChip { label: "Ringkas jadwalku hari ini"; clicked => { root.send-prompt("Ringkas tugas, pengingat, dan waktu kerja saya hari ini."); } }
-                        QuickChip { label: "Siapkan mode kerja"; clicked => { root.send-prompt("Mulai waktu kerja fokus dan nyalakan suara latar hujan volume 40%."); } }
-                        QuickChip { label: "Cek audio & volume app"; clicked => { root.send-prompt("Cek status Router Audio, output aktif, dan aplikasi yang sedang bersuara."); } }
-                    }
-                }
-
-                // Conversation Bubbles
-                if root.messages.length > 0 : ListView {
-                    vertical-stretch: 1;
-                    for m in root.messages : Rectangle {
-                        height: max(58px, bbl-col.preferred-height + 10px);
-                        background: transparent;
-                        Rectangle {
-                            width: m.is-user ? parent.width * 0.72 : parent.width * 0.86;
-                            x: m.is-user ? parent.width - self.width : 0px;
-                            y: 4px;
-                            height: parent.height - 8px;
-                            border-radius: 10px;
-                            background: m.is-user ? C.pale : (C.dark ? #141918 : #f7f3ea);
-                            border-width: 1px;
-                            border-color: m.is-user ? C.teal : C.line;
-                            bbl-col := VerticalLayout {
-                                x: 0px; y: 0px; width: parent.width; height: parent.height;
-                                padding-left: 12px; padding-right: 12px;
-                                padding-top: 10px; padding-bottom: 10px;
-                                spacing: 6px; alignment: start;
-                                T {
-                                    text: m.text;
-                                    font-size: 12.5px; color: C.ink;
-                                    wrap: word-wrap;
-                                }
-                                if m.actions != "" : Rectangle {
-                                    border-radius: 6px;
-                                    background: C.dark ? #0e1312 : #eee8da;
-                                    border-width: 1px; border-color: C.line;
-                                    height: act-lbl.preferred-height + 12px;
-                                    act-lbl := Mono {
-                                        x: 8px; y: 6px; width: parent.width - 16px;
-                                        text: m.actions;
-                                        font-size: 10.5px; color: C.teal;
-                                        wrap: word-wrap;
-                                    }
-                                }
-                                HorizontalLayout {
-                                    height: 16px; spacing: 6px; cross-axis-alignment: center;
-                                    T {
-                                        text: (m.is-user ? "Anda" : "Asisten") + " · " + m.time-label;
-                                        font-size: 10px; color: C.muted; vertical-alignment: center;
-                                        horizontal-alignment: m.is-user ? right : left;
-                                        horizontal-stretch: 1;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Inline Risky Tool Confirmation Card
-                if root.has-pending-confirm : Rectangle {
-                    height: 54px; border-radius: 9px;
-                    background: C.danger-bg; border-width: 1px; border-color: C.coral;
-                    HorizontalLayout {
-                        x: 12px; y: 0px; width: parent.width - 24px; height: parent.height;
-                        spacing: 10px; cross-axis-alignment: center;
-                        VerticalLayout {
-                            horizontal-stretch: 1; alignment: center; spacing: 1px;
-                            T { text: "Perlu Persetujuan Anda"; font-size: 11px; font-weight: 700; color: C.coral; }
-                            T { text: root.pending-confirm-text; font-size: 12px; color: C.ink; overflow: elide; }
-                        }
-                        Btn { height: 28px; quiet: true; label: "Tolak"; clicked => { root.approve-tool(false); } }
-                        Btn { height: 28px; danger: true; label: "Setujui"; clicked => { root.approve-tool(true); } }
-                    }
-                }
-
-                // Thinking / Status strip
-                if root.busy : HorizontalLayout {
-                    height: 24px; spacing: 8px; cross-axis-alignment: center;
-                    Rectangle { width: 7px; height: 7px; border-radius: 3.5px; background: C.teal; }
-                    T {
-                        text: root.status-text == "" ? "Asisten sedang memproses…" : root.status-text;
-                        font-size: 11.5px; color: C.teal; horizontal-stretch: 1; overflow: elide;
-                    }
-                    Btn { height: 22px; danger: true; label: "Hentikan"; clicked => { root.stop-turn(); } }
-                }
-
-                // Bottom Composer
+            // Search input
+            Rectangle {
+                height: 30px; border-radius: 7px;
+                background: C.subtle; border-width: 1px; border-color: C.line;
                 HorizontalLayout {
-                    height: 36px; spacing: 8px; cross-axis-alignment: center;
+                    x: 8px; y: 0px; width: parent.width - 14px; height: parent.height;
+                    spacing: 6px; cross-axis-alignment: center;
+                    Image { width: 12px; height: 12px; source: @image-url("icons/search.svg"); colorize: C.muted; }
+                    Rectangle {
+                        horizontal-stretch: 1; height: parent.height; clip: true;
+                        if root.session-query == "" : T {
+                            x: 0px; y: 0px; width: parent.width; height: parent.height;
+                            text: "Cari obrolan…"; font-size: 11px; color: C.muted; vertical-alignment: center;
+                        }
+                        TextInput {
+                            x: 0px; y: 0px; width: parent.width; height: parent.height;
+                            text <=> root.session-query;
+                            font-size: 11px; color: C.ink;
+                            vertical-alignment: center; single-line: true;
+                            edited => { root.session-query-changed(self.text); }
+                        }
+                    }
+                    if root.session-query != "" : IconAction {
+                        glyph: @image-url("icons/close.svg");
+                        clicked => {
+                            root.session-query = "";
+                            root.session-query-changed("");
+                        }
+                    }
+                }
+            }
+
+            // Inline rename bar
+            if root.renaming-session-id > 0 : Rectangle {
+                height: 60px; border-radius: 7px;
+                background: C.pale; border-width: 1px; border-color: C.teal;
+                VerticalLayout {
+                    padding: 6px; spacing: 4px;
                     Field {
-                        horizontal-stretch: 1; height: 36px;
-                        hint: "Tulis pesan atau perintah untuk Sorela (mis. buat pengingat, atur speaker, cek disk)…";
-                        value <=> root.draft-prompt;
+                        height: 24px; hint: "Judul obrolan…";
+                        value <=> root.rename-draft;
                         accepted => {
-                            if (!root.busy && root.draft-prompt != "") {
-                                root.send-prompt(root.draft-prompt);
+                            root.rename-session(root.renaming-session-id, root.rename-draft);
+                            root.renaming-session-id = 0;
+                        }
+                    }
+                    HorizontalLayout {
+                        height: 20px; spacing: 4px; alignment: end;
+                        Btn {
+                            height: 20px; quiet: true; label: "Batal";
+                            clicked => { root.renaming-session-id = 0; }
+                        }
+                        Btn {
+                            height: 20px; primary: true; label: "Simpan";
+                            clicked => {
+                                root.rename-session(root.renaming-session-id, root.rename-draft);
+                                root.renaming-session-id = 0;
                             }
                         }
                     }
-                    Btn {
-                        height: 36px; primary: true;
-                        enabled: !root.busy && root.draft-prompt != "";
-                        glyph: @image-url("icons/spark.svg");
-                        label: "Kirim";
-                        clicked => { root.send-prompt(root.draft-prompt); }
+                }
+            }
+
+            if root.sessions.length == 0 : Empty {
+                vertical-stretch: 1;
+                glyph: @image-url("icons/spark.svg");
+                title: root.session-query == "" ? "Belum ada obrolan" : "Tidak ditemukan";
+                detail: root.session-query == "" ? "Kirim pesan pertama Anda." : "Coba kata kunci lain.";
+            }
+
+            if root.sessions.length > 0 : ListView {
+                vertical-stretch: 1;
+                for ses in root.sessions : Rectangle {
+                    height: 58px; border-radius: 8px;
+                    background: root.active-session-id == ses.id ? C.pale : (st-t.has-hover ? C.hover : transparent);
+                    border-width: root.active-session-id == ses.id ? 1px : 0px;
+                    border-color: root.active-session-id == ses.id ? C.teal : transparent;
+                    st-t := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.select-session(ses.id); }
+                    }
+                    if root.active-session-id == ses.id : Rectangle {
+                        x: 0px; y: 12px; width: 3px; height: parent.height - 24px;
+                        border-radius: 1.5px; background: C.teal;
+                    }
+                    VerticalLayout {
+                        x: 10px; y: 6px; width: parent.width - 16px; height: parent.height - 12px;
+                        spacing: 2px; alignment: center;
+                        HorizontalLayout {
+                            height: 16px; spacing: 4px; cross-axis-alignment: center;
+                            if ses.pinned : Image {
+                                width: 10px; height: 10px; source: @image-url("icons/pin.svg"); colorize: C.teal;
+                            }
+                            T {
+                                text: ses.title; font-size: 11.5px;
+                                font-weight: root.active-session-id == ses.id ? 650 : 550;
+                                color: root.active-session-id == ses.id ? C.teal : C.ink;
+                                horizontal-stretch: 1; overflow: elide;
+                            }
+                            if st-t.has-hover || root.active-session-id == ses.id : HorizontalLayout {
+                                spacing: 1px;
+                                IconAction {
+                                    width: 18px; height: 18px;
+                                    glyph: @image-url("icons/pin.svg");
+                                    active: ses.pinned;
+                                    clicked => { root.pin-session(ses.id); }
+                                }
+                                IconAction {
+                                    width: 18px; height: 18px;
+                                    glyph: @image-url("icons/edit.svg");
+                                    clicked => {
+                                        root.renaming-session-id = ses.id;
+                                        root.rename-draft = ses.title;
+                                    }
+                                }
+                                IconAction {
+                                    width: 18px; height: 18px;
+                                    glyph: @image-url("icons/close.svg");
+                                    danger: true;
+                                    clicked => { root.delete-session(ses.id); }
+                                }
+                            }
+                        }
+                        T {
+                            text: ses.preview == "" ? "Siap menerima perintah" : ses.preview;
+                            font-size: 10px; color: C.muted; overflow: elide;
+                        }
+                        Mono {
+                            text: ses.meta;
+                            font-size: 9px; color: C.muted; opacity: 0.85; overflow: elide;
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: C.line; opacity: 0.7; }
+
+            // Compact live Context Window card anchored at rail bottom
+            Rectangle {
+                height: 60px; border-radius: 8px;
+                background: ctx-card-t.has-hover ? C.hover : C.subtle;
+                border-width: 1px; border-color: root.inspector-open ? C.teal : C.line;
+                ctx-card-t := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.inspector-open = !root.inspector-open; }
+                }
+                VerticalLayout {
+                    x: 10px; y: 8px; width: parent.width - 20px; height: parent.height - 16px;
+                    spacing: 5px; alignment: center;
+                    HorizontalLayout {
+                        height: 14px; cross-axis-alignment: center;
+                        T { text: "KONTEKS SESI"; font-size: 9px; font-weight: 700; letter-spacing: 0.8px; color: C.muted; horizontal-stretch: 1; }
+                        Mono { text: root.ctx-pct + "%"; font-size: 10px; font-weight: 700; color: root.ctx-color; }
+                    }
+                    Rectangle {
+                        height: 4px; border-radius: 2px; background: C.track; clip: true;
+                        Rectangle {
+                            x: 0px; y: 0px; height: parent.height; border-radius: 2px;
+                            width: parent.width * max(root.ctx-frac-sys + root.ctx-frac-mem + root.ctx-frac-msg > 0 ? 0.02 : 0.0, min(1.0, root.ctx-frac-sys + root.ctx-frac-mem + root.ctx-frac-msg));
+                            background: root.ctx-color;
+                        }
+                    }
+                    HorizontalLayout {
+                        height: 14px; cross-axis-alignment: center;
+                        Mono { text: root.ctx-used-label; font-size: 9.5px; color: C.ink; horizontal-stretch: 1; overflow: elide; }
+                        T { text: root.inspector-open ? "Tutup" : "Detail ›"; font-size: 9.5px; font-weight: 600; color: C.teal; }
                     }
                 }
             }
         }
     }
 
-    // API CONFIGURATION OVERLAY MODAL
+    // ─── CENTER WORKSPACE: Full deterministic width, editorial thread & unified composer ───
+    Panel {
+        x: root.center-x; y: 0px; width: root.center-w; height: parent.height; clip: true;
+
+        VerticalLayout {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            padding: 14px; spacing: 10px;
+
+            // Setup reminder banner (hidden for localhost / Ollama!)
+            if root.needs-key : Rectangle {
+                height: 36px; border-radius: 8px;
+                background: C.amber-bg; border-width: 1px; border-color: C.line;
+                HorizontalLayout {
+                    x: 12px; y: 0px; width: parent.width - 18px; height: parent.height;
+                    spacing: 10px; cross-axis-alignment: center;
+                    T {
+                        text: "API Key belum diisi. Isi API Key atau gunakan endpoint Ollama lokal di Atur API.";
+                        font-size: 11px; color: C.amber-fg; horizontal-stretch: 1; overflow: elide;
+                    }
+                    Btn { height: 24px; accent: true; label: "Atur API"; clicked => { root.config-open = true; } }
+                }
+            }
+
+            // Compacted memory banner
+            if root.has-summary && root.messages.length > 0 : Rectangle {
+                height: 30px; border-radius: 7px;
+                background: C.subtle; border-width: 1px; border-color: C.line;
+                HorizontalLayout {
+                    x: 10px; y: 0px; width: parent.width - 16px; height: parent.height;
+                    spacing: 8px; cross-axis-alignment: center;
+                    Rectangle { width: 6px; height: 6px; border-radius: 3px; background: C.amber; }
+                    T {
+                        text: "Memori diringkas (" + root.summary-saved-label + ") · pesan lama tetap tersimpan.";
+                        font-size: 10.5px; color: C.muted; horizontal-stretch: 1; overflow: elide;
+                    }
+                    Btn { height: 20px; quiet: true; label: "Lihat"; clicked => { root.inspector-open = true; } }
+                    Btn { height: 20px; quiet: true; label: "Reset"; clicked => { root.reset-summary(); } }
+                }
+            }
+
+            // ── EMPTY WELCOME STATE (strictly full-width & centered!) ──
+            if root.messages.length == 0 : Rectangle {
+                vertical-stretch: 1;
+                clip: true;
+                VerticalLayout {
+                    x: (parent.width - self.width) / 2;
+                    y: 0px;
+                    width: min(620px, parent.width - 24px);
+                    height: parent.height;
+                    alignment: center;
+                    spacing: 18px;
+
+                    // Badge + Heading + Mode indicator
+                    VerticalLayout {
+                        spacing: 7px;
+                        HorizontalLayout {
+                            height: 46px; alignment: center;
+                            Rectangle {
+                                width: 46px; height: 46px; border-radius: 13px;
+                                background: C.pale; border-width: 1px; border-color: C.teal;
+                                Image { width: 22px; height: 22px; source: @image-url("icons/spark.svg"); colorize: C.teal; }
+                            }
+                        }
+                        T {
+                            text: "Asisten AI Sorela";
+                            font-family: "Segoe UI Variable Display"; font-size: 20px; font-weight: 650;
+                            color: C.ink; horizontal-alignment: center;
+                        }
+                        T {
+                            text: "Asisten agent desktop yang bisa membaca data live, menjalankan tool Sorela, melacak konteks & token, serta merencanakan tugas Anda.";
+                            font-size: 12px; color: C.muted; horizontal-alignment: center; wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            height: 22px; alignment: center;
+                            Rectangle {
+                                height: 22px; width: md-lbl.preferred-width + 20px;
+                                border-radius: 11px; background: C.subtle; border-width: 1px; border-color: C.line;
+                                md-lbl := Mono {
+                                    x: 10px; y: 0px; height: parent.height;
+                                    text: (root.agent-mode == 0 ? "Mode Agent · 14 tool aktif" : (root.agent-mode == 1 ? "Mode Rencana · baca saja" : "Mode Tanya · baca saja")) + " · " + root.ctx-used-label;
+                                    font-size: 10px; color: root.agent-mode == 0 ? C.teal : C.amber-fg;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+
+                    // 2x2 Starter prompt cards
+                    VerticalLayout {
+                        spacing: 8px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            StarterCard {
+                                horizontal-stretch: 1;
+                                glyph: @image-url("icons/tasks.svg");
+                                title: "Ringkas hari ini";
+                                detail: "Tugas, pengingat & waktu kerja";
+                                clicked => { root.send-prompt("Ringkas tugas, pengingat, dan waktu kerja saya hari ini."); }
+                            }
+                            StarterCard {
+                                horizontal-stretch: 1;
+                                glyph: @image-url("icons/focus.svg");
+                                title: "Siapkan mode kerja";
+                                detail: "Mulai timer & suara latar hujan";
+                                clicked => { root.send-prompt("Mulai waktu kerja fokus dan nyalakan suara latar hujan volume 40%."); }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            StarterCard {
+                                horizontal-stretch: 1;
+                                glyph: @image-url("icons/audio.svg");
+                                title: "Audit audio & aplikasi";
+                                detail: "Router Audio, output & volume app";
+                                clicked => { root.send-prompt("Cek status Router Audio, output aktif, dan aplikasi yang sedang bersuara."); }
+                            }
+                            StarterCard {
+                                horizontal-stretch: 1;
+                                glyph: @image-url("icons/disk.svg");
+                                title: "Cek performa & disk";
+                                detail: "CPU/RAM/GPU & ringkasan Ruang Disk";
+                                clicked => { root.send-prompt("Periksa performa PC saat ini dan ringkasan Ruang Disk terakhir."); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ── CONVERSATION THREAD (Editorial Codex/Antigravity layout) ──
+            if root.messages.length > 0 : ListView {
+                vertical-stretch: 1;
+                for m in root.messages : msg-row := VerticalLayout {
+                    property <length> col-w: min(860px, self.width - 8px);
+                    padding-top: 5px; padding-bottom: 5px; spacing: 0px;
+                    HorizontalLayout {
+                        spacing: 0px;
+                        padding-left: (msg-row.width - msg-row.col-w) / 2;
+                        padding-right: (msg-row.width - msg-row.col-w) / 2;
+                        if m.is-user : Rectangle { horizontal-stretch: 1; height: 1px; }
+
+                        // USER TURN: tight right-aligned tinted bubble
+                        if m.is-user : Rectangle {
+                            width: min(600px, msg-row.col-w * 0.72);
+                            height: usr-col.preferred-height;
+                            preferred-height: usr-col.preferred-height;
+                            border-radius: 10px;
+                            background: C.pale;
+                            border-width: 1px;
+                            border-color: C.teal;
+                            usr-col := VerticalLayout {
+                                x: 0px; y: 0px; width: parent.width;
+                                padding-left: 12px; padding-right: 12px;
+                                padding-top: 8px; padding-bottom: 7px;
+                                spacing: 4px; alignment: start;
+                                T {
+                                    text: m.text; font-size: 12.5px; color: C.ink;
+                                    wrap: word-wrap;
+                                }
+                                HorizontalLayout {
+                                    height: 18px; spacing: 6px; cross-axis-alignment: center;
+                                    Rectangle { horizontal-stretch: 1; }
+                                    IconAction {
+                                        width: 18px; height: 18px;
+                                        glyph: @image-url("icons/copy.svg");
+                                        clicked => { root.copy-message(m.text); }
+                                    }
+                                    Mono {
+                                        text: "Anda · " + m.time-label;
+                                        font-size: 9.5px; color: C.muted;
+                                    }
+                                }
+                            }
+                        }
+
+                        // ASSISTANT TURN: open editorial block + collapsible tool trace + telemetry bar
+                        if !m.is-user : Rectangle {
+                            width: msg-row.col-w;
+                            height: ast-col.preferred-height;
+                            preferred-height: ast-col.preferred-height;
+                            border-radius: 10px;
+                            background: C.subtle;
+                            border-width: 1px;
+                            border-color: C.line;
+                            ast-col := VerticalLayout {
+                                x: 0px; y: 0px; width: parent.width;
+                                padding-left: 14px; padding-right: 14px;
+                                padding-top: 10px; padding-bottom: 8px;
+                                spacing: 7px; alignment: start;
+
+                                // Top micro header: spark badge + model + time
+                                HorizontalLayout {
+                                    height: 18px; spacing: 6px; cross-axis-alignment: center;
+                                    Rectangle {
+                                        width: 18px; height: 18px; border-radius: 5px;
+                                        background: C.pale; border-width: 1px; border-color: C.line;
+                                        Image { width: 10px; height: 10px; source: @image-url("icons/spark.svg"); colorize: C.teal; }
+                                    }
+                                    T {
+                                        text: m.model-label == "" ? "Asisten Sorela" : m.model-label;
+                                        font-size: 11px; font-weight: 650; color: C.ink;
+                                    }
+                                    Mono {
+                                        text: "· " + m.time-label;
+                                        font-size: 9.5px; color: C.muted;
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    if m.meta-label != "" : Mono {
+                                        text: m.meta-label;
+                                        font-size: 9.5px; color: C.muted;
+                                    }
+                                }
+
+                                // Collapsible Agent Tool Trace Accordion
+                                if m.trace-count > 0 : Rectangle {
+                                    border-radius: 7px;
+                                    background: C.dark ? #101514 : #eee9df;
+                                    border-width: 1px; border-color: C.line;
+                                    height: m.expanded ? (30px + tr-detail.preferred-height + 12px) : 28px;
+                                    clip: true;
+                                    tr-hdr := TouchArea {
+                                        x: 0px; y: 0px; width: parent.width; height: 28px;
+                                        mouse-cursor: pointer;
+                                        clicked => { root.toggle-trace(m.id); }
+                                    }
+                                    HorizontalLayout {
+                                        x: 9px; y: 0px; width: parent.width - 18px; height: 28px;
+                                        spacing: 6px; cross-axis-alignment: center;
+                                        Image {
+                                            width: 11px; height: 11px;
+                                            source: m.expanded ? @image-url("icons/chevron-down.svg") : @image-url("icons/chevron-right.svg");
+                                            colorize: C.teal;
+                                        }
+                                        Mono {
+                                            text: m.trace-summary;
+                                            font-size: 10px; font-weight: 600; color: C.teal;
+                                            horizontal-stretch: 1; overflow: elide;
+                                        }
+                                        T {
+                                            text: m.expanded ? "Tutup" : "Lihat langkah";
+                                            font-size: 9.5px; color: C.muted;
+                                        }
+                                    }
+                                    if m.expanded : Rectangle {
+                                        x: 0px; y: 28px; width: parent.width; height: 1px; background: C.line;
+                                    }
+                                    tr-detail := Mono {
+                                        visible: m.expanded;
+                                        x: 10px; y: 34px; width: parent.width - 20px;
+                                        text: m.trace-detail;
+                                        font-size: 10px; color: C.ink;
+                                        wrap: word-wrap;
+                                    }
+                                }
+
+                                // Main editorial answer body
+                                T {
+                                    text: m.text;
+                                    font-size: 12.5px; color: C.ink;
+                                    wrap: word-wrap;
+                                }
+
+                                // Subtle action bar
+                                HorizontalLayout {
+                                    height: 20px; spacing: 6px; cross-axis-alignment: center;
+                                    Rectangle {
+                                        height: 20px; width: cp-row.preferred-width + 12px;
+                                        border-radius: 5px;
+                                        background: cp-t.has-hover ? C.hover : transparent;
+                                        cp-row := HorizontalLayout {
+                                            x: 6px; y: 0px; height: parent.height; spacing: 4px; cross-axis-alignment: center;
+                                            Image { width: 10px; height: 10px; source: @image-url("icons/copy.svg"); colorize: C.muted; }
+                                            T { text: "Salin"; font-size: 10px; color: C.muted; }
+                                        }
+                                        cp-t := TouchArea { mouse-cursor: pointer; clicked => { root.copy-message(m.text); } }
+                                    }
+                                    if m.is-last-assistant && !root.busy : Rectangle {
+                                        height: 20px; width: rg-row.preferred-width + 12px;
+                                        border-radius: 5px;
+                                        background: rg-t.has-hover ? C.hover : transparent;
+                                        rg-row := HorizontalLayout {
+                                            x: 6px; y: 0px; height: parent.height; spacing: 4px; cross-axis-alignment: center;
+                                            Image { width: 10px; height: 10px; source: @image-url("icons/reset.svg"); colorize: C.muted; }
+                                            T { text: "Ulangi"; font-size: 10px; color: C.muted; }
+                                        }
+                                        rg-t := TouchArea { mouse-cursor: pointer; clicked => { root.regenerate-last(); } }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Inline Risky Tool Confirmation Card
+            if root.has-pending-confirm : Rectangle {
+                height: 54px; border-radius: 9px;
+                background: C.danger-bg; border-width: 1px; border-color: C.coral;
+                HorizontalLayout {
+                    x: 12px; y: 0px; width: parent.width - 24px; height: parent.height;
+                    spacing: 10px; cross-axis-alignment: center;
+                    VerticalLayout {
+                        horizontal-stretch: 1; alignment: center; spacing: 1px;
+                        T { text: "Perlu Persetujuan Anda"; font-size: 11px; font-weight: 700; color: C.coral; }
+                        T { text: root.pending-confirm-text; font-size: 12px; color: C.ink; overflow: elide; }
+                    }
+                    Btn { height: 28px; quiet: true; label: "Tolak"; clicked => { root.approve-tool(false); } }
+                    Btn { height: 28px; danger: true; label: "Setujui"; clicked => { root.approve-tool(true); } }
+                }
+            }
+
+            // Live Agent Status Bar
+            if root.busy : Rectangle {
+                height: 30px; border-radius: 8px;
+                background: C.pale; border-width: 1px; border-color: C.teal;
+                HorizontalLayout {
+                    x: 10px; y: 0px; width: parent.width - 16px; height: parent.height;
+                    spacing: 8px; cross-axis-alignment: center;
+                    Rectangle { width: 7px; height: 7px; border-radius: 3.5px; background: C.teal; }
+                    T {
+                        text: root.status-text == "" ? "Agent sedang memproses…" : root.status-text;
+                        font-size: 11px; font-weight: 600; color: C.teal; horizontal-stretch: 1; overflow: elide;
+                    }
+                    if root.busy-elapsed != "" : Mono {
+                        text: root.busy-elapsed; font-size: 10.5px; color: C.muted;
+                    }
+                    Btn { height: 22px; danger: true; label: "Hentikan"; clicked => { root.stop-turn(); } }
+                }
+            }
+
+            // Slash Command Popup
+            if root.slash-open && root.slash-cmds.length > 0 : Rectangle {
+                border-radius: 9px;
+                background: C.surface;
+                border-width: 1px; border-color: C.teal;
+                height: min(268px, root.slash-cmds.length * 32px + 8px);
+                clip: true;
+                ListView {
+                    x: 4px; y: 4px; width: parent.width - 8px; height: parent.height - 8px;
+                    for sc in root.slash-cmds : Rectangle {
+                        height: 32px; border-radius: 6px;
+                        background: sl-t.has-hover ? C.pale : transparent;
+                        HorizontalLayout {
+                            x: 10px; y: 0px; width: parent.width - 20px; height: parent.height;
+                            spacing: 10px; cross-axis-alignment: center;
+                            Mono { text: sc.cmd; font-size: 11px; font-weight: 700; color: C.teal; width: 88px; }
+                            T { text: sc.label; font-size: 11px; font-weight: 600; color: C.ink; width: 150px; }
+                            T { text: sc.detail; font-size: 10.5px; color: C.muted; horizontal-stretch: 1; overflow: elide; }
+                        }
+                        sl-t := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.run-slash(sc.cmd); }
+                        }
+                    }
+                }
+            }
+
+            // ── UNIFIED CODEX / ANTIGRAVITY COMPOSER CARD ──
+            Rectangle {
+                height: 82px;
+                border-radius: 11px;
+                background: C.subtle;
+                border-width: 1px;
+                border-color: root.busy ? C.teal : (comp-in.has-focus ? C.teal : C.line);
+                VerticalLayout {
+                    x: 0px; y: 0px; width: parent.width; height: parent.height;
+                    padding-left: 12px; padding-right: 10px;
+                    padding-top: 8px; padding-bottom: 7px;
+                    spacing: 6px;
+
+                    Rectangle {
+                        height: 30px; clip: true;
+                        if root.draft-prompt == "" : T {
+                            x: 0px; y: 0px; width: parent.width; height: parent.height;
+                            text: "Tulis pesan, perintah, atau ketik / untuk shortcut…";
+                            font-size: 12.5px; color: C.muted; vertical-alignment: center;
+                        }
+                        comp-in := TextInput {
+                            x: 0px; y: 0px; width: parent.width; height: parent.height;
+                            text <=> root.draft-prompt;
+                            font-size: 12.5px; color: C.ink;
+                            vertical-alignment: center; single-line: true;
+                            edited => { root.draft-changed(self.text); }
+                            accepted => {
+                                if (!root.busy && root.draft-prompt != "") {
+                                    root.send-prompt(root.draft-prompt);
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle { height: 1px; background: C.line; opacity: 0.65; }
+
+                    HorizontalLayout {
+                        height: 28px; spacing: 8px; cross-axis-alignment: center;
+
+                        // Agent Mode Segmented Switcher
+                        Rectangle {
+                            height: 26px; width: mode-row.preferred-width + 6px;
+                            border-radius: 7px; background: C.track;
+                            mode-row := HorizontalLayout {
+                                x: 3px; y: 3px; height: 20px; spacing: 2px;
+                                for m-idx in [0, 1, 2] : Rectangle {
+                                    property <string> lbl: m-idx == 0 ? "Agent" : (m-idx == 1 ? "Rencana" : "Tanya");
+                                    height: 20px; width: m-t.preferred-width + 14px; border-radius: 5px;
+                                    background: root.agent-mode == m-idx ? C.surface : (m-ta.has-hover ? C.hover : transparent);
+                                    border-width: root.agent-mode == m-idx ? 1px : 0px;
+                                    border-color: root.agent-mode == m-idx ? C.line : transparent;
+                                    m-t := T {
+                                        x: 7px; y: 0px; height: parent.height;
+                                        text: parent.lbl; font-size: 10px;
+                                        font-weight: root.agent-mode == m-idx ? 700 : 500;
+                                        color: root.agent-mode == m-idx ? (m-idx == 0 ? C.teal : C.amber-fg) : C.muted;
+                                        vertical-alignment: center;
+                                    }
+                                    m-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.set-mode(m-idx); }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Slash hint button
+                        Rectangle {
+                            height: 24px; width: 26px; border-radius: 6px;
+                            background: sl-btn.has-hover ? C.hover : transparent;
+                            border-width: 1px; border-color: C.line;
+                            Mono { text: "/"; font-size: 11px; font-weight: 700; color: C.muted; horizontal-alignment: center; }
+                            sl-btn := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.draft-prompt = "/";
+                                    root.draft-changed("/");
+                                }
+                            }
+                        }
+
+                        Rectangle { horizontal-stretch: 1; }
+
+                        // Live Context Window Meter Pill
+                        Rectangle {
+                            height: 24px; width: ctx-row.preferred-width + 20px;
+                            border-radius: 6px;
+                            background: ctx-pill-t.has-hover ? C.hover : C.surface;
+                            border-width: 1px;
+                            border-color: root.inspector-open ? C.teal : C.line;
+                            ctx-pill-t := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.inspector-open = !root.inspector-open; }
+                            }
+                            ctx-row := HorizontalLayout {
+                                x: 10px; y: 0px; height: parent.height; spacing: 7px; cross-axis-alignment: center;
+                                Rectangle {
+                                    width: 38px; height: 4px; border-radius: 2px; background: C.track; clip: true;
+                                    Rectangle {
+                                        x: 0px; y: 0px; height: parent.height; border-radius: 2px;
+                                        width: parent.width * max(root.ctx-pct > 0 ? 0.08 : 0.0, min(1.0, root.ctx-pct / 100.0));
+                                        background: root.ctx-color;
+                                    }
+                                }
+                                Mono {
+                                    text: root.ctx-short-label;
+                                    font-size: 10px; font-weight: 600; color: C.muted;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        Btn {
+                            height: 28px;
+                            primary: !root.busy;
+                            danger: root.busy;
+                            enabled: root.busy || root.draft-prompt != "";
+                            glyph: root.busy ? @image-url("icons/close.svg") : @image-url("icons/spark.svg");
+                            label: root.busy ? "Stop" : "Kirim";
+                            clicked => {
+                                if (root.busy) {
+                                    root.stop-turn();
+                                } else {
+                                    root.send-prompt(root.draft-prompt);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ─── RIGHT INSPECTOR: Context window breakdown, memory, privacy & tool permissions ───
+    if root.inspector-open : Panel {
+        x: parent.width - root.insp-w; y: 0px; width: root.insp-w; height: parent.height; clip: true;
+        VerticalLayout {
+            padding: 12px; spacing: 8px;
+            HorizontalLayout {
+                height: 22px; cross-axis-alignment: center;
+                T {
+                    text: "KONTEKS & AGENT";
+                    font-size: 9.5px; font-weight: 700; letter-spacing: 0.9px;
+                    color: C.muted; horizontal-stretch: 1;
+                }
+                IconAction {
+                    glyph: @image-url("icons/close.svg");
+                    clicked => { root.inspector-open = false; }
+                }
+            }
+            Rectangle { height: 1px; background: C.line; opacity: 0.7; }
+
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    spacing: 10px; padding-right: 4px; padding-bottom: 6px;
+
+                    // 1. Context Window Card
+                    Rectangle {
+                        border-radius: 9px; background: C.subtle;
+                        border-width: 1px; border-color: C.line;
+                        height: ctx-col.preferred-height;
+                        preferred-height: ctx-col.preferred-height;
+                        ctx-col := VerticalLayout {
+                            x: 0px; y: 0px; width: parent.width;
+                            padding: 10px; spacing: 6px;
+                            HorizontalLayout {
+                                height: 18px; cross-axis-alignment: center; spacing: 6px;
+                                T { text: "Jendela Konteks"; font-size: 11px; font-weight: 650; color: C.ink; horizontal-stretch: 1; }
+                                Rectangle {
+                                    height: 16px; width: src-lbl.preferred-width + 10px;
+                                    border-radius: 4px; background: root.ctx-exact ? C.pale : C.soft;
+                                    src-lbl := Mono {
+                                        x: 5px; y: 0px; height: parent.height;
+                                        text: root.ctx-source-label;
+                                        font-size: 9px; font-weight: 700;
+                                        color: root.ctx-exact ? C.teal : C.muted;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                height: 22px; cross-axis-alignment: center;
+                                Mono { text: root.ctx-used-label; font-size: 13.5px; font-weight: 700; color: C.ink; horizontal-stretch: 1; }
+                                Mono { text: root.ctx-pct + "%"; font-size: 12px; font-weight: 700; color: root.ctx-color; }
+                            }
+                            // Stacked segment bar (System/Tools | Memory | Messages)
+                            Rectangle {
+                                height: 7px; border-radius: 3.5px; background: C.track; clip: true;
+                                Rectangle {
+                                    x: 0px; y: 0px; height: parent.height;
+                                    width: parent.width * min(1.0, root.ctx-frac-sys);
+                                    background: C.teal;
+                                }
+                                Rectangle {
+                                    x: parent.width * min(1.0, root.ctx-frac-sys);
+                                    y: 0px; height: parent.height;
+                                    width: parent.width * min(1.0, root.ctx-frac-mem);
+                                    background: C.amber;
+                                }
+                                Rectangle {
+                                    x: parent.width * min(1.0, root.ctx-frac-sys + root.ctx-frac-mem);
+                                    y: 0px; height: parent.height;
+                                    width: parent.width * min(1.0, root.ctx-frac-msg);
+                                    background: #4e89ae;
+                                }
+                            }
+                            HorizontalLayout {
+                                height: 14px; spacing: 8px; cross-axis-alignment: center;
+                                HorizontalLayout { spacing: 3px; cross-axis-alignment: center;
+                                    Rectangle { width: 6px; height: 6px; border-radius: 3px; background: C.teal; }
+                                    T { text: "Sistem"; font-size: 9.5px; color: C.muted; }
+                                }
+                                HorizontalLayout { spacing: 3px; cross-axis-alignment: center;
+                                    Rectangle { width: 6px; height: 6px; border-radius: 3px; background: C.amber; }
+                                    T { text: "Memori"; font-size: 9.5px; color: C.muted; }
+                                }
+                                HorizontalLayout { spacing: 3px; cross-axis-alignment: center;
+                                    Rectangle { width: 6px; height: 6px; border-radius: 3px; background: #4e89ae; }
+                                    T { text: "Pesan"; font-size: 9.5px; color: C.muted; }
+                                }
+                            }
+                            StatRow { label: "Sistem & Tool Schema"; value: root.ctx-sys-label; val-color: C.teal; }
+                            StatRow { label: "Ringkasan Memori"; value: root.ctx-mem-label; val-color: C.amber-fg; }
+                            StatRow { label: "Riwayat (" + root.ctx-msg-count + " pesan)"; value: root.ctx-msg-label; }
+                            StatRow { label: "Total Sesi (in / out)"; value: root.ctx-total-io-label; }
+                            StatRow { label: "Cache / Tool Calls"; value: root.ctx-cache-label + " · " + root.ctx-tool-label; }
+                            HorizontalLayout {
+                                height: 24px; spacing: 6px;
+                                Btn {
+                                    horizontal-stretch: 1; height: 24px;
+                                    enabled: !root.busy && root.ctx-msg-count >= 2;
+                                    label: "Ringkas (/compact)";
+                                    clicked => { root.compact-session(); }
+                                }
+                                if root.has-summary : Btn {
+                                    height: 24px; quiet: true; label: "Reset";
+                                    clicked => { root.reset-summary(); }
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. Compacted Memory Preview
+                    if root.has-summary : Rectangle {
+                        border-radius: 9px; background: C.subtle;
+                        border-width: 1px; border-color: C.line;
+                        height: sum-col.preferred-height;
+                        sum-col := VerticalLayout {
+                            padding: 10px; spacing: 4px;
+                            T { text: "MEMORI TERSIMPAN"; font-size: 9.5px; font-weight: 700; letter-spacing: 0.8px; color: C.amber-fg; }
+                            T { text: root.session-summary; font-size: 10.5px; color: C.ink; wrap: word-wrap; }
+                        }
+                    }
+
+                    // 3. Privacy & Safety Switches
+                    VerticalLayout {
+                        spacing: 5px;
+                        T { text: "KONTROL & PRIVASI"; font-size: 9.5px; font-weight: 700; letter-spacing: 0.8px; color: C.muted; }
+                        HorizontalLayout {
+                            height: 24px; cross-axis-alignment: center;
+                            T { text: "Konfirmasi aksi"; font-size: 11px; color: C.ink; horizontal-stretch: 1; }
+                            Btn {
+                                height: 22px; active: root.cfg-confirm-destructive; quiet: !root.cfg-confirm-destructive;
+                                label: root.cfg-confirm-destructive ? "Aktif" : "Mati";
+                                clicked => { root.toggle-privacy("confirm"); }
+                            }
+                        }
+                        HorizontalLayout {
+                            height: 24px; cross-axis-alignment: center;
+                            T { text: "Akses Catatan"; font-size: 11px; color: C.ink; horizontal-stretch: 1; }
+                            Btn {
+                                height: 22px; active: root.cfg-allow-notes; quiet: !root.cfg-allow-notes;
+                                label: root.cfg-allow-notes ? "Izinkan" : "Tutup";
+                                clicked => { root.toggle-privacy("notes"); }
+                            }
+                        }
+                        HorizontalLayout {
+                            height: 24px; cross-axis-alignment: center;
+                            T { text: "Akses Ketikan"; font-size: 11px; color: C.ink; horizontal-stretch: 1; }
+                            Btn {
+                                height: 22px; active: root.cfg-allow-keylogs; quiet: !root.cfg-allow-keylogs;
+                                label: root.cfg-allow-keylogs ? "Izinkan" : "Tutup";
+                                clicked => { root.toggle-privacy("keylogs"); }
+                            }
+                        }
+                    }
+
+                    Rectangle { height: 1px; background: C.line; opacity: 0.7; }
+
+                    // 4. Live Tool Capability Matrix
+                    VerticalLayout {
+                        spacing: 5px;
+                        HorizontalLayout {
+                            height: 16px; cross-axis-alignment: center;
+                            T { text: "TOOL SORELA"; font-size: 9.5px; font-weight: 700; letter-spacing: 0.8px; color: C.muted; horizontal-stretch: 1; }
+                            Mono {
+                                text: root.active-tool-count + "/14 aktif";
+                                font-size: 9.5px; font-weight: 600;
+                                color: root.agent-mode == 0 ? C.teal : C.amber-fg;
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 5px;
+                            CapPill { horizontal-stretch: 1; label: "Agenda"; writable: root.agent-mode == 0; allowed: root.cfg-allow-notes; }
+                            CapPill { horizontal-stretch: 1; label: "Fokus"; writable: root.agent-mode == 0; }
+                        }
+                        HorizontalLayout {
+                            spacing: 5px;
+                            CapPill { horizontal-stretch: 1; label: "Audio"; writable: root.agent-mode == 0; }
+                            CapPill { horizontal-stretch: 1; label: "Ruang"; writable: root.agent-mode == 0; }
+                        }
+                        HorizontalLayout {
+                            spacing: 5px;
+                            CapPill { horizontal-stretch: 1; label: "Disk/RAM"; writable: root.agent-mode == 0; }
+                            CapPill { horizontal-stretch: 1; label: "Ketikan"; writable: root.agent-mode == 0; allowed: root.cfg-allow-keylogs; }
+                        }
+                        T {
+                            text: root.agent-mode == 0 ? "Hijau = baca & ubah · Merah = dibatasi privasi." : "Kuning = mode baca saja aktif.";
+                            font-size: 9.5px; color: C.muted; wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ─── API CONFIGURATION OVERLAY MODAL ───
     if root.config-open : Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         background: #0000007a;
@@ -349,15 +1104,15 @@ export component AiPanel inherits Rectangle {
         Panel {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            width: min(630px, parent.width - 28px);
-            height: min(604px, parent.height - 16px);
+            width: min(640px, parent.width - 28px);
+            height: min(710px, parent.height - 16px);
             TouchArea { }
             VerticalLayout {
-                padding: 16px; spacing: 8px;
+                padding: 14px; spacing: 6px;
                 HorizontalLayout {
                     height: 24px; cross-axis-alignment: center;
                     T {
-                        text: "Konfigurasi API & Endpoint Asisten AI";
+                        text: "Konfigurasi API & Agent Sorela";
                         font-family: "Segoe UI Variable Display"; font-size: 15.5px; font-weight: 650;
                         horizontal-stretch: 1;
                     }
@@ -367,7 +1122,7 @@ export component AiPanel inherits Rectangle {
                 ScrollView {
                     vertical-stretch: 1;
                     VerticalLayout {
-                        spacing: 8px; padding-right: 6px; padding-bottom: 6px;
+                        spacing: 6px; padding-right: 6px; padding-bottom: 4px;
                         VerticalLayout {
                             spacing: 4px;
                             T { text: "Protokol Provider"; font-size: 11px; font-weight: 600; color: C.muted; }
@@ -398,7 +1153,7 @@ export component AiPanel inherits Rectangle {
                         VerticalLayout {
                             spacing: 3px;
                             T { text: "Nama Model"; font-size: 11px; font-weight: 600; color: C.muted; }
-                            Field { height: 32px; hint: "gpt-4o-mini / gemini-2.5-flash / claude-sonnet-4-5"; value <=> root.cfg-model; }
+                            Field { height: 32px; hint: "gpt-4o-mini / gemini-2.5-flash / claude-sonnet-4-5 / Hermes"; value <=> root.cfg-model; }
                         }
                         VerticalLayout {
                             spacing: 3px;
@@ -418,25 +1173,48 @@ export component AiPanel inherits Rectangle {
                                 }
                             }
                         }
+                        // Agent tuning row: Context window, Temperature, Max Tool Steps
+                        HorizontalLayout {
+                            spacing: 12px;
+                            VerticalLayout {
+                                horizontal-stretch: 2; spacing: 3px;
+                                HorizontalLayout {
+                                    spacing: 6px; cross-axis-alignment: center;
+                                    T { text: "Konteks (0=Auto)"; font-size: 10.5px; font-weight: 600; color: C.muted; horizontal-stretch: 1; }
+                                    Mono { text: root.cfg-context-auto-label; font-size: 10px; color: C.teal; }
+                                }
+                                Field { height: 30px; hint: "0 (auto) / 128000 / 200000"; value <=> root.cfg-context-window; }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1; spacing: 3px;
+                                T { text: "Temperature"; font-size: 10.5px; font-weight: 600; color: C.muted; }
+                                Field { height: 30px; hint: "0.4"; value <=> root.cfg-temperature; }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1; spacing: 3px;
+                                T { text: "Maks Langkah"; font-size: 10.5px; font-weight: 600; color: C.muted; }
+                                Field { height: 30px; hint: "10"; value <=> root.cfg-max-steps; }
+                            }
+                        }
                         VerticalLayout {
                             spacing: 3px;
                             T { text: "Instruksi Tambahan (opsional)"; font-size: 11px; font-weight: 600; color: C.muted; }
                             Field { height: 32px; hint: "Mis. Gunakan gaya bahasa santai atau prioritaskan tugas kerja"; value <=> root.cfg-system-prompt; }
                         }
                         SwitchRow {
-                            height: 40px; title: "Konfirmasi sebelum aksi berisiko";
+                            height: 36px; title: "Konfirmasi sebelum aksi berisiko";
                             detail: "Tanyakan persetujuan saat AI ingin menghapus data atau mereset timer.";
                             on: root.cfg-confirm-destructive;
                             clicked => { root.cfg-confirm-destructive = !root.cfg-confirm-destructive; }
                         }
                         SwitchRow {
-                            height: 40px; title: "Izinkan baca isi Catatan & Agenda";
+                            height: 36px; title: "Izinkan baca isi Catatan & Agenda";
                             detail: "AI bisa membaca detail catatan untuk merangkum atau membantu Anda.";
                             on: root.cfg-allow-notes;
                             clicked => { root.cfg-allow-notes = !root.cfg-allow-notes; }
                         }
                         SwitchRow {
-                            height: 40px; title: "Izinkan baca riwayat Ketikan (SQLite)";
+                            height: 36px; title: "Izinkan baca riwayat Ketikan (SQLite)";
                             detail: "Matikan jika tidak ingin riwayat tombol/ketikan dikirim ke API luar.";
                             on: root.cfg-allow-keylogs;
                             clicked => { root.cfg-allow-keylogs = !root.cfg-allow-keylogs; }

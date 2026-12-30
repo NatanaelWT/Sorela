@@ -3,7 +3,7 @@ import { WorkspacePanel, WsItem, WsMonitorItem, WsZone, RackApp } from "workspac
 import { AudioPanel, AudioOutput, AudioPresetItem, AppSessionItem } from "audio.slint";
 import { DiskPanel, DiskTreeRow, DiskRectItem, DiskExtRow, DiskFileRow } from "disk.slint";
 import { KeylogPanel, KeylogAppRow, KeylogSessionItem, KeylogRawItem } from "keylog.slint";
-import { AiPanel, AiChatSession, AiChatMessage } from "ai.slint";
+import { AiPanel, AiChatSession, AiChatMessage, AiSlashCmd } from "ai.slint";
 import { IslandWindow, IslandTask } from "island.slint";
 import { ComboBox, TextEdit, ListView, ScrollView, Palette } from "std-widgets.slint";
 import { C, Item, DayBar, NoteLine, Chip, T, Mono, Panel, Btn, Nav, Field, SwitchRow, Toggle, SegTrack, SegBtn, Stepper, Keycap, WeekChart, Row, Empty } from "parts.slint";
@@ -11,7 +11,7 @@ export struct AppPick { name: string, target: string, icon: image }
 export struct MonitorChoice { index: int, label: string }
 export struct ChromeProfileChoice { dir: string, label: string }
 export struct GroupLaunch { name: string, count: int }
-export { Item, DayBar, NoteLine, AudioOutput, AudioPresetItem, AppSessionItem, PinnedItem, PresetItem, IslandWindow, IslandTask, WsItem, WsMonitorItem, WsZone, RackApp, DiskTreeRow, DiskRectItem, DiskExtRow, DiskFileRow, KeylogAppRow, KeylogSessionItem, KeylogRawItem, AiChatSession, AiChatMessage }
+export { Item, DayBar, NoteLine, AudioOutput, AudioPresetItem, AppSessionItem, PinnedItem, PresetItem, IslandWindow, IslandTask, WsItem, WsMonitorItem, WsZone, RackApp, DiskTreeRow, DiskRectItem, DiskExtRow, DiskFileRow, KeylogAppRow, KeylogSessionItem, KeylogRawItem, AiChatSession, AiChatMessage, AiSlashCmd }
 
 component MiniPill inherits Rectangle {
     in property <string> label;
@@ -350,13 +350,41 @@ export component MainWindow inherits Window {
     callback keylog-filter-changed(string);
     callback keylog-pick-app(string);
     in-out property <int> ai-session-id: 0;
+    in-out property <int> ai-mode: 0;
+    in-out property <string> ai-session-query: "";
+    in-out property <int> ai-renaming-session-id: 0;
+    in-out property <string> ai-rename-draft: "";
     in-out property <string> ai-draft: "";
     in-out property <bool> ai-busy: false;
     in-out property <string> ai-status: "";
+    in-out property <string> ai-busy-elapsed: "";
     in-out property <bool> ai-has-confirm: false;
     in-out property <string> ai-confirm-text: "";
+    in-out property <bool> ai-inspector-open: false;
+    in-out property <bool> ai-slash-open: false;
+    in-out property <bool> ai-needs-key: false;
+    in-out property <string> ai-ctx-short-label: "0 / 128k · 0%";
+    in-out property <string> ai-ctx-used-label: "0 / 128k";
+    in-out property <int> ai-ctx-pct: 0;
+    in-out property <float> ai-ctx-frac-sys: 0.0;
+    in-out property <float> ai-ctx-frac-mem: 0.0;
+    in-out property <float> ai-ctx-frac-msg: 0.0;
+    in-out property <string> ai-ctx-sys-label: "0 tok";
+    in-out property <string> ai-ctx-mem-label: "0 tok";
+    in-out property <string> ai-ctx-msg-label: "0 tok";
+    in-out property <string> ai-ctx-total-io-label: "0 / 0";
+    in-out property <string> ai-ctx-cache-label: "0";
+    in-out property <string> ai-ctx-tool-label: "0x";
+    in-out property <string> ai-ctx-source-label: "est. ~";
+    in-out property <bool> ai-ctx-exact: false;
+    in-out property <int> ai-ctx-msg-count: 0;
+    in-out property <int> ai-active-tool-count: 14;
+    in-out property <bool> ai-has-summary: false;
+    in-out property <string> ai-session-summary: "";
+    in-out property <string> ai-summary-saved-label: "";
     in-out property <[AiChatSession]> ai-sessions;
     in-out property <[AiChatMessage]> ai-messages;
+    in-out property <[AiSlashCmd]> ai-slash-cmds;
     in-out property <bool> ai-config-open: false;
     in-out property <int> ai-provider: 0;
     in-out property <string> ai-provider-label: "OpenAI / Custom";
@@ -364,6 +392,10 @@ export component MainWindow inherits Window {
     in-out property <string> ai-model: "gpt-4o-mini";
     in-out property <string> ai-api-key: "";
     in-out property <string> ai-system-prompt: "";
+    in-out property <string> ai-cfg-context-window: "0";
+    in-out property <string> ai-cfg-context-auto-label: "Auto: 128k";
+    in-out property <string> ai-cfg-temperature: "0.4";
+    in-out property <string> ai-cfg-max-steps: "10";
     in-out property <bool> ai-allow-notes: true;
     in-out property <bool> ai-allow-keylogs: false;
     in-out property <bool> ai-confirm-destructive: true;
@@ -372,9 +404,20 @@ export component MainWindow inherits Window {
     in-out property <bool> ai-cfg-error: false;
     callback ai-send(string);
     callback ai-stop();
+    callback ai-set-mode(int);
+    callback ai-draft-changed(string);
+    callback ai-run-slash(string);
     callback ai-new-session();
     callback ai-select-session(int);
     callback ai-delete-session(int);
+    callback ai-pin-session(int);
+    callback ai-rename-session(int, string);
+    callback ai-session-query-changed(string);
+    callback ai-copy-message(string);
+    callback ai-regenerate-last();
+    callback ai-toggle-trace(int);
+    callback ai-compact-session();
+    callback ai-reset-summary();
     callback ai-approve-tool(bool);
     callback ai-save-config();
     callback ai-test-config();
@@ -710,14 +753,26 @@ export component MainWindow inherits Window {
                     if root.page == 13 : HorizontalLayout {
                         spacing: 8px; cross-axis-alignment: center;
                         Rectangle {
-                            height: 28px; border-radius: 7px; background: C.surface;
-                            border-width: 1px; border-color: C.line;
-                            width: ai-hdr.preferred-width + 18px;
-                            ai-hdr := Mono {
-                                x: 9px; y: 0px; height: parent.height;
-                                text: root.ai-provider-label + " · " + root.ai-model;
-                                font-size: 11px; color: C.muted; vertical-alignment: center;
+                            height: 30px; border-radius: 7px;
+                            background: ai-hdr-t.has-hover ? C.hover : C.surface;
+                            border-width: 1px; border-color: ai-hdr-t.has-hover ? C.teal : C.line;
+                            width: ai-hdr.preferred-width + 20px;
+                            ai-hdr-t := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.ai-config-open = true; }
                             }
+                            ai-hdr := Mono {
+                                x: 10px; y: 0px; height: parent.height;
+                                text: root.ai-provider-label + " · " + root.ai-model;
+                                font-size: 11px; color: C.ink; vertical-alignment: center;
+                            }
+                        }
+                        Btn {
+                            height: 30px;
+                            active: root.ai-inspector-open;
+                            quiet: !root.ai-inspector-open;
+                            label: "Konteks · " + root.ai-ctx-pct + "%";
+                            clicked => { root.ai-inspector-open = !root.ai-inspector-open; }
                         }
                         Btn { height: 30px; label: "Atur API"; clicked => { root.ai-config-open = true; } }
                         Btn { height: 30px; primary: true; glyph: @image-url("icons/plus.svg"); label: "Obrolan Baru"; clicked => { root.ai-new-session(); } }
@@ -1121,19 +1176,51 @@ export component MainWindow inherits Window {
             if root.page == 13 : AiPanel {
                 vertical-stretch: 1;
                 active-session-id <=> root.ai-session-id;
+                agent-mode <=> root.ai-mode;
+                session-query <=> root.ai-session-query;
+                renaming-session-id <=> root.ai-renaming-session-id;
+                rename-draft <=> root.ai-rename-draft;
                 draft-prompt <=> root.ai-draft;
                 busy: root.ai-busy;
                 status-text: root.ai-status;
+                busy-elapsed: root.ai-busy-elapsed;
                 has-pending-confirm: root.ai-has-confirm;
                 pending-confirm-text: root.ai-confirm-text;
+                inspector-open <=> root.ai-inspector-open;
+                slash-open <=> root.ai-slash-open;
+                needs-key: root.ai-needs-key;
+                ctx-short-label: root.ai-ctx-short-label;
+                ctx-used-label: root.ai-ctx-used-label;
+                ctx-pct: root.ai-ctx-pct;
+                ctx-frac-sys: root.ai-ctx-frac-sys;
+                ctx-frac-mem: root.ai-ctx-frac-mem;
+                ctx-frac-msg: root.ai-ctx-frac-msg;
+                ctx-sys-label: root.ai-ctx-sys-label;
+                ctx-mem-label: root.ai-ctx-mem-label;
+                ctx-msg-label: root.ai-ctx-msg-label;
+                ctx-total-io-label: root.ai-ctx-total-io-label;
+                ctx-cache-label: root.ai-ctx-cache-label;
+                ctx-tool-label: root.ai-ctx-tool-label;
+                ctx-source-label: root.ai-ctx-source-label;
+                ctx-exact: root.ai-ctx-exact;
+                ctx-msg-count: root.ai-ctx-msg-count;
+                active-tool-count: root.ai-active-tool-count;
+                has-summary: root.ai-has-summary;
+                session-summary: root.ai-session-summary;
+                summary-saved-label: root.ai-summary-saved-label;
                 sessions: root.ai-sessions;
                 messages: root.ai-messages;
+                slash-cmds: root.ai-slash-cmds;
                 config-open <=> root.ai-config-open;
                 cfg-provider <=> root.ai-provider;
                 cfg-endpoint <=> root.ai-endpoint;
                 cfg-model <=> root.ai-model;
                 cfg-api-key <=> root.ai-api-key;
                 cfg-system-prompt <=> root.ai-system-prompt;
+                cfg-context-window <=> root.ai-cfg-context-window;
+                cfg-context-auto-label: root.ai-cfg-context-auto-label;
+                cfg-temperature <=> root.ai-cfg-temperature;
+                cfg-max-steps <=> root.ai-cfg-max-steps;
                 cfg-allow-notes <=> root.ai-allow-notes;
                 cfg-allow-keylogs <=> root.ai-allow-keylogs;
                 cfg-confirm-destructive <=> root.ai-confirm-destructive;
@@ -1142,9 +1229,20 @@ export component MainWindow inherits Window {
                 cfg-test-error: root.ai-cfg-error;
                 send-prompt(s) => { root.ai-send(s); }
                 stop-turn => { root.ai-stop(); }
+                set-mode(m) => { root.ai-set-mode(m); }
+                draft-changed(s) => { root.ai-draft-changed(s); }
+                run-slash(c) => { root.ai-run-slash(c); }
                 new-session => { root.ai-new-session(); }
                 select-session(id) => { root.ai-select-session(id); }
                 delete-session(id) => { root.ai-delete-session(id); }
+                pin-session(id) => { root.ai-pin-session(id); }
+                rename-session(id, t) => { root.ai-rename-session(id, t); }
+                session-query-changed(q) => { root.ai-session-query-changed(q); }
+                copy-message(s) => { root.ai-copy-message(s); }
+                regenerate-last => { root.ai-regenerate-last(); }
+                toggle-trace(id) => { root.ai-toggle-trace(id); }
+                compact-session => { root.ai-compact-session(); }
+                reset-summary => { root.ai-reset-summary(); }
                 approve-tool(ok) => { root.ai-approve-tool(ok); }
                 save-config => { root.ai-save-config(); }
                 test-config => { root.ai-test-config(); }
@@ -1896,7 +1994,7 @@ export component MainWindow inherits Window {
     // TOAST
     if root.toast != "" : Rectangle {
         x: max(16px, parent.width - self.width - 24px);
-        y: parent.height - self.height - ((root.page == 11 && root.disk-selected-path != "") || root.page == 13 ? 72px : 20px);
+        y: parent.height - self.height - ((root.page == 11 && root.disk-selected-path != "") || root.page == 13 ? 104px : 20px);
         width: min(parent.width - 32px, max(240px, toast-row.preferred-width + 28px));
         height: 42px;
         border-radius: 9px;

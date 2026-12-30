@@ -242,7 +242,17 @@ impl Store {
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 title TEXT NOT NULL,
                 created INTEGER NOT NULL,
-                updated INTEGER NOT NULL
+                updated INTEGER NOT NULL,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                summary TEXT NOT NULL DEFAULT '',
+                compacted_before_id INTEGER NOT NULL DEFAULT 0,
+                mode INTEGER NOT NULL DEFAULT 0,
+                tokens_in INTEGER NOT NULL DEFAULT 0,
+                tokens_out INTEGER NOT NULL DEFAULT 0,
+                tokens_cached INTEGER NOT NULL DEFAULT 0,
+                last_prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                usage_exact INTEGER NOT NULL DEFAULT 0,
+                tool_calls INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS ai_messages(
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -250,6 +260,12 @@ impl Store {
                 role TEXT NOT NULL,
                 content TEXT NOT NULL,
                 actions TEXT NOT NULL DEFAULT '',
+                trace_json TEXT NOT NULL DEFAULT '',
+                tokens_in INTEGER NOT NULL DEFAULT 0,
+                tokens_out INTEGER NOT NULL DEFAULT 0,
+                duration_ms INTEGER NOT NULL DEFAULT 0,
+                model TEXT NOT NULL DEFAULT '',
+                mode INTEGER NOT NULL DEFAULT 0,
                 ts INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS ai_msg_ses ON ai_messages(session_id, id);",
@@ -306,6 +322,49 @@ impl Store {
         if !focus_cols.iter().any(|c| c == "seconds") {
             db.execute("ALTER TABLE focus ADD COLUMN seconds INTEGER NOT NULL DEFAULT 0", [])?;
             db.execute("UPDATE focus SET seconds = minutes * 60 WHERE seconds = 0 AND minutes > 0", [])?;
+        }
+        // Non-destructive migrations for v0.20.0 AI Agent telemetry, mode, and compaction.
+        for (tbl, col_defs) in [
+            (
+                "ai_sessions",
+                &[
+                    ("pinned", "ALTER TABLE ai_sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0"),
+                    ("summary", "ALTER TABLE ai_sessions ADD COLUMN summary TEXT NOT NULL DEFAULT ''"),
+                    ("compacted_before_id", "ALTER TABLE ai_sessions ADD COLUMN compacted_before_id INTEGER NOT NULL DEFAULT 0"),
+                    ("mode", "ALTER TABLE ai_sessions ADD COLUMN mode INTEGER NOT NULL DEFAULT 0"),
+                    ("tokens_in", "ALTER TABLE ai_sessions ADD COLUMN tokens_in INTEGER NOT NULL DEFAULT 0"),
+                    ("tokens_out", "ALTER TABLE ai_sessions ADD COLUMN tokens_out INTEGER NOT NULL DEFAULT 0"),
+                    ("tokens_cached", "ALTER TABLE ai_sessions ADD COLUMN tokens_cached INTEGER NOT NULL DEFAULT 0"),
+                    ("last_prompt_tokens", "ALTER TABLE ai_sessions ADD COLUMN last_prompt_tokens INTEGER NOT NULL DEFAULT 0"),
+                    ("usage_exact", "ALTER TABLE ai_sessions ADD COLUMN usage_exact INTEGER NOT NULL DEFAULT 0"),
+                    ("tool_calls", "ALTER TABLE ai_sessions ADD COLUMN tool_calls INTEGER NOT NULL DEFAULT 0"),
+                ][..],
+            ),
+            (
+                "ai_messages",
+                &[
+                    ("trace_json", "ALTER TABLE ai_messages ADD COLUMN trace_json TEXT NOT NULL DEFAULT ''"),
+                    ("tokens_in", "ALTER TABLE ai_messages ADD COLUMN tokens_in INTEGER NOT NULL DEFAULT 0"),
+                    ("tokens_out", "ALTER TABLE ai_messages ADD COLUMN tokens_out INTEGER NOT NULL DEFAULT 0"),
+                    ("duration_ms", "ALTER TABLE ai_messages ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0"),
+                    ("model", "ALTER TABLE ai_messages ADD COLUMN model TEXT NOT NULL DEFAULT ''"),
+                    ("mode", "ALTER TABLE ai_messages ADD COLUMN mode INTEGER NOT NULL DEFAULT 0"),
+                ][..],
+            ),
+        ] {
+            let mut existing = Vec::new();
+            {
+                let mut stmt = db.prepare(&format!("PRAGMA table_info({tbl})"))?;
+                let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+                for c in rows {
+                    existing.push(c?);
+                }
+            }
+            for (name, ddl) in col_defs {
+                if !existing.iter().any(|c| c == name) {
+                    db.execute(ddl, [])?;
+                }
+            }
         }
         // Remove retired Aktivitas (`usage` table) and Clipboard Snippet (`kind=2`) data permanently.
         let had_usage: bool = db.query_row(
@@ -940,8 +999,12 @@ impl Store {
     pub fn ai_sessions(&self) -> Result<Vec<AiSessionRow>> {
         let mut stmt = self.0.prepare(
             "SELECT s.id, s.title, s.updated,
-                    COALESCE((SELECT content FROM ai_messages m WHERE m.session_id=s.id ORDER BY m.id DESC LIMIT 1), '')
-             FROM ai_sessions s ORDER BY s.updated DESC, s.id DESC LIMIT 50",
+                    COALESCE((SELECT content FROM ai_messages m WHERE m.session_id=s.id ORDER BY m.id DESC LIMIT 1), ''),
+                    (SELECT COUNT(*) FROM ai_messages m WHERE m.session_id=s.id),
+                    s.pinned, s.summary, s.compacted_before_id, s.mode,
+                    s.tokens_in, s.tokens_out, s.tokens_cached, s.last_prompt_tokens,
+                    s.usage_exact, s.tool_calls
+             FROM ai_sessions s ORDER BY s.pinned DESC, s.updated DESC, s.id DESC LIMIT 100",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(AiSessionRow {
@@ -949,9 +1012,51 @@ impl Store {
                 title: r.get(1)?,
                 updated: r.get(2)?,
                 preview: r.get(3)?,
+                msg_count: r.get(4)?,
+                pinned: r.get::<_, i32>(5)? != 0,
+                summary: r.get(6)?,
+                compacted_before_id: r.get(7)?,
+                mode: r.get(8)?,
+                tokens_in: r.get(9)?,
+                tokens_out: r.get(10)?,
+                tokens_cached: r.get(11)?,
+                last_prompt_tokens: r.get(12)?,
+                usage_exact: r.get::<_, i32>(13)? != 0,
+                tool_calls: r.get(14)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+    pub fn ai_session(&self, id: i32) -> Result<Option<AiSessionRow>> {
+        let mut stmt = self.0.prepare(
+            "SELECT s.id, s.title, s.updated,
+                    COALESCE((SELECT content FROM ai_messages m WHERE m.session_id=s.id ORDER BY m.id DESC LIMIT 1), ''),
+                    (SELECT COUNT(*) FROM ai_messages m WHERE m.session_id=s.id),
+                    s.pinned, s.summary, s.compacted_before_id, s.mode,
+                    s.tokens_in, s.tokens_out, s.tokens_cached, s.last_prompt_tokens,
+                    s.usage_exact, s.tool_calls
+             FROM ai_sessions s WHERE s.id=?",
+        )?;
+        let mut rows = stmt.query_map([id], |r| {
+            Ok(AiSessionRow {
+                id: r.get(0)?,
+                title: r.get(1)?,
+                updated: r.get(2)?,
+                preview: r.get(3)?,
+                msg_count: r.get(4)?,
+                pinned: r.get::<_, i32>(5)? != 0,
+                summary: r.get(6)?,
+                compacted_before_id: r.get(7)?,
+                mode: r.get(8)?,
+                tokens_in: r.get(9)?,
+                tokens_out: r.get(10)?,
+                tokens_cached: r.get(11)?,
+                last_prompt_tokens: r.get(12)?,
+                usage_exact: r.get::<_, i32>(13)? != 0,
+                tool_calls: r.get(14)?,
+            })
+        })?;
+        Ok(rows.next().transpose()?)
     }
     pub fn create_ai_session(&self, title: &str) -> Result<i32> {
         let now = Local::now().timestamp();
@@ -970,6 +1075,64 @@ impl Store {
         }
         Ok(())
     }
+    pub fn set_ai_session_pinned(&self, id: i32, pinned: bool) -> Result<()> {
+        self.0.execute(
+            "UPDATE ai_sessions SET pinned=? WHERE id=?",
+            params![if pinned { 1 } else { 0 }, id],
+        )?;
+        Ok(())
+    }
+    pub fn set_ai_session_mode(&self, id: i32, mode: i32) -> Result<()> {
+        self.0.execute(
+            "UPDATE ai_sessions SET mode=? WHERE id=?",
+            params![mode.clamp(0, 2), id],
+        )?;
+        Ok(())
+    }
+    pub fn set_ai_session_compaction(
+        &self,
+        id: i32,
+        summary: &str,
+        compacted_before_id: i32,
+    ) -> Result<()> {
+        let now = Local::now().timestamp();
+        self.0.execute(
+            "UPDATE ai_sessions SET summary=?, compacted_before_id=?, last_prompt_tokens=0, updated=? WHERE id=?",
+            params![summary.trim(), compacted_before_id, now, id],
+        )?;
+        Ok(())
+    }
+    pub fn update_ai_session_usage(
+        &self,
+        id: i32,
+        add_in: i64,
+        add_out: i64,
+        add_cached: i64,
+        last_prompt_tokens: i64,
+        exact: bool,
+        add_tool_calls: i32,
+    ) -> Result<()> {
+        self.0.execute(
+            "UPDATE ai_sessions
+             SET tokens_in = tokens_in + ?,
+                 tokens_out = tokens_out + ?,
+                 tokens_cached = tokens_cached + ?,
+                 last_prompt_tokens = ?,
+                 usage_exact = CASE WHEN ? = 1 THEN 1 ELSE usage_exact END,
+                 tool_calls = tool_calls + ?
+             WHERE id = ?",
+            params![
+                add_in.max(0),
+                add_out.max(0),
+                add_cached.max(0),
+                last_prompt_tokens.max(0),
+                if exact { 1 } else { 0 },
+                add_tool_calls.max(0),
+                id
+            ],
+        )?;
+        Ok(())
+    }
     pub fn delete_ai_session(&self, id: i32) -> Result<()> {
         self.0.execute("DELETE FROM ai_messages WHERE session_id=?", [id])?;
         self.0.execute("DELETE FROM ai_sessions WHERE id=?", [id])?;
@@ -977,7 +1140,8 @@ impl Store {
     }
     pub fn ai_messages(&self, session_id: i32) -> Result<Vec<AiMessageRow>> {
         let mut stmt = self.0.prepare(
-            "SELECT id, role, content, actions, ts FROM ai_messages WHERE session_id=? ORDER BY id ASC LIMIT 200",
+            "SELECT id, role, content, actions, trace_json, tokens_in, tokens_out, duration_ms, model, mode, ts
+             FROM ai_messages WHERE session_id=? ORDER BY id ASC LIMIT 500",
         )?;
         let rows = stmt.query_map([session_id], |r| {
             Ok(AiMessageRow {
@@ -985,11 +1149,18 @@ impl Store {
                 role: r.get(1)?,
                 content: r.get(2)?,
                 actions: r.get(3)?,
-                ts: r.get(4)?,
+                trace_json: r.get(4)?,
+                tokens_in: r.get(5)?,
+                tokens_out: r.get(6)?,
+                duration_ms: r.get(7)?,
+                model: r.get(8)?,
+                mode: r.get(9)?,
+                ts: r.get(10)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
+    #[cfg(test)]
     pub fn append_ai_message(
         &self,
         session_id: i32,
@@ -997,15 +1168,49 @@ impl Store {
         content: &str,
         actions: &str,
     ) -> Result<()> {
+        let _ = self.append_ai_message_ex(session_id, role, content, actions, "", 0, 0, 0, "", 0)?;
+        Ok(())
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn append_ai_message_ex(
+        &self,
+        session_id: i32,
+        role: &str,
+        content: &str,
+        actions: &str,
+        trace_json: &str,
+        tokens_in: i64,
+        tokens_out: i64,
+        duration_ms: i64,
+        model: &str,
+        mode: i32,
+    ) -> Result<i32> {
         let now = Local::now().timestamp();
         self.0.execute(
-            "INSERT INTO ai_messages(session_id, role, content, actions, ts) VALUES(?,?,?,?,?)",
-            params![session_id, role, content, actions, now],
+            "INSERT INTO ai_messages(session_id, role, content, actions, trace_json, tokens_in, tokens_out, duration_ms, model, mode, ts)
+             VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            params![
+                session_id,
+                role,
+                content,
+                actions,
+                trace_json,
+                tokens_in.max(0),
+                tokens_out.max(0),
+                duration_ms.max(0),
+                model,
+                mode.clamp(0, 2),
+                now
+            ],
         )?;
         self.0.execute(
             "UPDATE ai_sessions SET updated=? WHERE id=?",
             params![now, session_id],
         )?;
+        Ok(self.0.last_insert_rowid() as i32)
+    }
+    pub fn delete_ai_message(&self, msg_id: i32) -> Result<()> {
+        self.0.execute("DELETE FROM ai_messages WHERE id=?", [msg_id])?;
         Ok(())
     }
     pub fn due(&self, now: i64) -> Result<Vec<(i32, String, i32, i64)>> {
@@ -1527,6 +1732,17 @@ pub struct AiSessionRow {
     pub title: String,
     pub updated: i64,
     pub preview: String,
+    pub msg_count: i32,
+    pub pinned: bool,
+    pub summary: String,
+    pub compacted_before_id: i32,
+    pub mode: i32,
+    pub tokens_in: i64,
+    pub tokens_out: i64,
+    pub tokens_cached: i64,
+    pub last_prompt_tokens: i64,
+    pub usage_exact: bool,
+    pub tool_calls: i32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1535,6 +1751,12 @@ pub struct AiMessageRow {
     pub role: String,
     pub content: String,
     pub actions: String,
+    pub trace_json: String,
+    pub tokens_in: i64,
+    pub tokens_out: i64,
+    pub duration_ms: i64,
+    pub model: String,
+    pub mode: i32,
     pub ts: i64,
 }
 #[cfg(test)]
@@ -1935,11 +2157,41 @@ mod tests {
 
         let sid = db.create_ai_session("Obrolan Uji")?;
         db.append_ai_message(sid, "user", "Halo Sorela", "")?;
-        db.append_ai_message(sid, "assistant", "Halo! Siap membantu.", "get_overview")?;
+        let mid = db.append_ai_message_ex(
+            sid,
+            "assistant",
+            "Halo! Siap membantu.",
+            "✓ Cek ringkasan",
+            r#"[{"name":"get_overview","args":"{}","result":"ok","ok":true,"ms":12}]"#,
+            320,
+            45,
+            410,
+            "gpt-4o-mini",
+            0,
+        )?;
+        db.set_ai_session_pinned(sid, true)?;
+        db.set_ai_session_mode(sid, 1)?;
+        db.update_ai_session_usage(sid, 320, 45, 64, 320, true, 1)?;
+        db.set_ai_session_compaction(sid, "Ringkasan uji", mid)?;
+        let ses = db.ai_session(sid)?.unwrap();
+        assert!(ses.pinned);
+        assert_eq!(ses.mode, 1);
+        assert_eq!(ses.msg_count, 2);
+        assert_eq!(ses.tokens_in, 320);
+        assert_eq!(ses.tokens_out, 45);
+        assert_eq!(ses.tokens_cached, 64);
+        assert_eq!(ses.tool_calls, 1);
+        assert!(ses.usage_exact);
+        assert_eq!(ses.summary, "Ringkasan uji");
+        assert_eq!(ses.compacted_before_id, mid);
         let msgs = db.ai_messages(sid)?;
         assert_eq!(msgs.len(), 2);
-        assert_eq!(msgs[1].actions, "get_overview");
+        assert_eq!(msgs[1].actions, "✓ Cek ringkasan");
+        assert_eq!(msgs[1].tokens_in, 320);
+        assert_eq!(msgs[1].duration_ms, 410);
         assert_eq!(db.ai_sessions()?[0].preview, "Halo! Siap membantu.");
+        db.delete_ai_message(mid)?;
+        assert_eq!(db.ai_messages(sid)?.len(), 1);
         db.delete_ai_session(sid)?;
         assert!(db.ai_sessions()?.is_empty());
         Ok(())
