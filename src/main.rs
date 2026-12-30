@@ -2590,18 +2590,23 @@ impl App {
             })
             .map(|s| {
                 let ts = store::local_time(s.updated, "%d/%m %H:%M");
-                let tok = s.tokens_in + s.tokens_out;
+                let clean_prev: String = s.preview.split_whitespace().collect::<Vec<_>>().join(" ");
+                let short_prev: String = if clean_prev.chars().count() > 68 {
+                    let mut p: String = clean_prev.chars().take(67).collect();
+                    p.push('…');
+                    p
+                } else {
+                    clean_prev
+                };
                 let meta = if s.msg_count == 0 {
                     ts
-                } else if tok > 0 {
-                    format!("{} psn · {} tok · {}", s.msg_count, ai::format_tokens(tok), ts)
                 } else {
-                    format!("{} psn · {}", s.msg_count, ts)
+                    format!("{} pesan · {}", s.msg_count, ts)
                 };
                 AiChatSession {
                     id: s.id,
                     title: s.title.into(),
-                    preview: s.preview.into(),
+                    preview: short_prev.into(),
                     meta: meta.into(),
                     pinned: s.pinned,
                 }

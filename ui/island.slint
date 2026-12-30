@@ -1,3 +1,4 @@
+import { ScrollView } from "std-widgets.slint";
 // Sorela Island: Animated Top-Edge Notch on Monitor 1 with native Win11 DWM rounded corners & shadow.
 // Live CPU/RAM/Disk/WiFi-LAN/GPU telemetry with inline micro-bars + single clean Sekarang panel.
 export struct IslandTask { id: int, title: string, done: bool }
@@ -863,19 +864,30 @@ export component IslandWindow inherits Window {
                     }
                 }
                 Rectangle {
-                    vertical-stretch: 1; border-radius: 8px; background: #101415;
+                    vertical-stretch: 1;
+                    min-height: 76px;
+                    max-height: 112px;
+                    border-radius: 8px; background: #101415;
                     border-width: 1px; border-color: #1c2223; clip: true;
                     VerticalLayout {
-                        padding: 9px; spacing: 4px;
-                        Text {
-                            text: root.ai-busy ? "Asisten AI sedang memproses perintah…" :
-                                (root.ai-quick-reply == "" ? "Siap menjalankan perintah di Sorela." : root.ai-quick-reply);
-                            font-size: 10.5px;
-                            color: root.ai-busy ? #61c9b2 : #d4dad8;
-                            wrap: word-wrap; vertical-stretch: 1; overflow: elide;
+                        x: 0px; y: 0px; width: parent.width; height: parent.height;
+                        padding-left: 9px; padding-right: 6px; padding-top: 7px; padding-bottom: 6px;
+                        spacing: 4px;
+                        ScrollView {
+                            vertical-stretch: 1;
+                            VerticalLayout {
+                                padding-right: 4px; padding-bottom: 4px; alignment: start;
+                                Text {
+                                    text: root.ai-busy ? "Asisten AI sedang memproses perintah…" :
+                                        (root.ai-quick-reply == "" ? "Siap menjalankan perintah di Sorela." : root.ai-quick-reply);
+                                    font-size: 10.5px;
+                                    color: root.ai-busy ? #61c9b2 : #d4dad8;
+                                    wrap: word-wrap;
+                                }
+                            }
                         }
                         HorizontalLayout {
-                            height: 18px;
+                            height: 20px;
                             Rectangle { horizontal-stretch: 1; }
                             SoftBtn {
                                 label: "Buka Obrolan Penuh →"; subtle: true; height: 20px; text-size: 9.5px;

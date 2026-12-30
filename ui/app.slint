@@ -683,16 +683,9 @@ export component MainWindow inherits Window {
                         }
                         ai-hdr := Mono {
                             x: 8px; y: 0px; height: parent.height;
-                            text: root.ai-provider-label + " · " + root.ai-model;
+                            text: root.ai-model;
                             font-size: 10.5px; color: C.ink; vertical-alignment: center;
                         }
-                    }
-                    Btn {
-                        height: 26px;
-                        active: root.ai-inspector-open;
-                        quiet: !root.ai-inspector-open;
-                        label: "Konteks · " + root.ai-ctx-pct + "%";
-                        clicked => { root.ai-inspector-open = !root.ai-inspector-open; }
                     }
                     Btn { height: 26px; label: "Atur API"; clicked => { root.ai-config-open = true; } }
                     Btn { height: 26px; primary: true; glyph: @image-url("icons/plus.svg"); label: "Obrolan Baru"; clicked => { root.ai-new-session(); } }

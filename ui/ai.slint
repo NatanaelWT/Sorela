@@ -184,6 +184,8 @@ export component AiPanel inherits Rectangle {
     in-out property <string> cfg-test-status: "";
     in-out property <bool> cfg-test-error: false;
     property <bool> show-secret: false;
+    property <bool> show-advanced-cfg: false;
+    property <bool> show-tech-details: false;
 
     // Deterministic 3-pane widths (eliminates Slint empty-state shrink bug across any monitor width)
     property <length> pane-gap: 12px;
@@ -313,7 +315,7 @@ export component AiPanel inherits Rectangle {
             if root.sessions.length > 0 : ListView {
                 vertical-stretch: 1;
                 for ses in root.sessions : Rectangle {
-                    height: 58px; border-radius: 8px;
+                    height: 58px; border-radius: 8px; clip: true;
                     background: root.active-session-id == ses.id ? C.pale : (st-t.has-hover ? C.hover : transparent);
                     border-width: root.active-session-id == ses.id ? 1px : 0px;
                     border-color: root.active-session-id == ses.id ? C.teal : transparent;
@@ -364,48 +366,15 @@ export component AiPanel inherits Rectangle {
                             }
                         }
                         T {
+                            height: 14px;
                             text: ses.preview == "" ? "Siap menerima perintah" : ses.preview;
-                            font-size: 10px; color: C.muted; overflow: elide;
+                            font-size: 10px; color: C.muted; overflow: elide; wrap: no-wrap;
                         }
                         Mono {
+                            height: 13px;
                             text: ses.meta;
                             font-size: 9px; color: C.muted; opacity: 0.85; overflow: elide;
                         }
-                    }
-                }
-            }
-
-            Rectangle { height: 1px; background: C.line; opacity: 0.7; }
-
-            // Compact live Context Window card anchored at rail bottom
-            Rectangle {
-                height: 60px; border-radius: 8px;
-                background: ctx-card-t.has-hover ? C.hover : C.subtle;
-                border-width: 1px; border-color: root.inspector-open ? C.teal : C.line;
-                ctx-card-t := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.inspector-open = !root.inspector-open; }
-                }
-                VerticalLayout {
-                    x: 10px; y: 8px; width: parent.width - 20px; height: parent.height - 16px;
-                    spacing: 5px; alignment: center;
-                    HorizontalLayout {
-                        height: 14px; cross-axis-alignment: center;
-                        T { text: "KONTEKS SESI"; font-size: 9px; font-weight: 700; letter-spacing: 0.8px; color: C.muted; horizontal-stretch: 1; }
-                        Mono { text: root.ctx-pct + "%"; font-size: 10px; font-weight: 700; color: root.ctx-color; }
-                    }
-                    Rectangle {
-                        height: 4px; border-radius: 2px; background: C.track; clip: true;
-                        Rectangle {
-                            x: 0px; y: 0px; height: parent.height; border-radius: 2px;
-                            width: parent.width * max(root.ctx-frac-sys + root.ctx-frac-mem + root.ctx-frac-msg > 0 ? 0.02 : 0.0, min(1.0, root.ctx-frac-sys + root.ctx-frac-mem + root.ctx-frac-msg));
-                            background: root.ctx-color;
-                        }
-                    }
-                    HorizontalLayout {
-                        height: 14px; cross-axis-alignment: center;
-                        Mono { text: root.ctx-used-label; font-size: 9.5px; color: C.ink; horizontal-stretch: 1; overflow: elide; }
-                        T { text: root.inspector-open ? "Tutup" : "Detail ›"; font-size: 9.5px; font-weight: 600; color: C.teal; }
                     }
                 }
             }
@@ -902,7 +871,7 @@ export component AiPanel inherits Rectangle {
         }
     }
 
-    // ─── RIGHT INSPECTOR: Context window breakdown, memory, privacy & tool permissions ───
+    // ─── RIGHT DRAWER: Simplified Detail & Privacy (technical stats collapsed by default) ───
     if root.inspector-open : Panel {
         x: parent.width - root.insp-w; y: 0px; width: root.insp-w; height: parent.height; clip: true;
         VerticalLayout {
@@ -910,7 +879,7 @@ export component AiPanel inherits Rectangle {
             HorizontalLayout {
                 height: 22px; cross-axis-alignment: center;
                 T {
-                    text: "KONTEKS & AGENT";
+                    text: "DETAIL & PRIVASI";
                     font-size: 9.5px; font-weight: 700; letter-spacing: 0.9px;
                     color: C.muted; horizontal-stretch: 1;
                 }
@@ -924,9 +893,10 @@ export component AiPanel inherits Rectangle {
             ScrollView {
                 vertical-stretch: 1;
                 VerticalLayout {
+                    alignment: start;
                     spacing: 10px; padding-right: 4px; padding-bottom: 6px;
 
-                    // 1. Context Window Card
+                    // 1. Clean Context Summary Card
                     Rectangle {
                         border-radius: 9px; background: C.subtle;
                         border-width: 1px; border-color: C.line;
@@ -934,30 +904,15 @@ export component AiPanel inherits Rectangle {
                         preferred-height: ctx-col.preferred-height;
                         ctx-col := VerticalLayout {
                             x: 0px; y: 0px; width: parent.width;
-                            padding: 10px; spacing: 6px;
+                            padding: 10px; spacing: 7px;
                             HorizontalLayout {
                                 height: 18px; cross-axis-alignment: center; spacing: 6px;
-                                T { text: "Jendela Konteks"; font-size: 11px; font-weight: 650; color: C.ink; horizontal-stretch: 1; }
-                                Rectangle {
-                                    height: 16px; width: src-lbl.preferred-width + 10px;
-                                    border-radius: 4px; background: root.ctx-exact ? C.pale : C.soft;
-                                    src-lbl := Mono {
-                                        x: 5px; y: 0px; height: parent.height;
-                                        text: root.ctx-source-label;
-                                        font-size: 9px; font-weight: 700;
-                                        color: root.ctx-exact ? C.teal : C.muted;
-                                        vertical-alignment: center;
-                                    }
-                                }
+                                T { text: "Pemakaian Konteks"; font-size: 11px; font-weight: 650; color: C.ink; horizontal-stretch: 1; }
+                                Mono { text: root.ctx-pct + "%"; font-size: 11.5px; font-weight: 700; color: root.ctx-color; }
                             }
-                            HorizontalLayout {
-                                height: 22px; cross-axis-alignment: center;
-                                Mono { text: root.ctx-used-label; font-size: 13.5px; font-weight: 700; color: C.ink; horizontal-stretch: 1; }
-                                Mono { text: root.ctx-pct + "%"; font-size: 12px; font-weight: 700; color: root.ctx-color; }
-                            }
-                            // Stacked segment bar (System/Tools | Memory | Messages)
+                            Mono { text: root.ctx-used-label + "  (" + root.ctx-source-label + ")"; font-size: 11px; color: C.muted; }
                             Rectangle {
-                                height: 7px; border-radius: 3.5px; background: C.track; clip: true;
+                                height: 6px; border-radius: 3px; background: C.track; clip: true;
                                 Rectangle {
                                     x: 0px; y: 0px; height: parent.height;
                                     width: parent.width * min(1.0, root.ctx-frac-sys);
@@ -977,31 +932,11 @@ export component AiPanel inherits Rectangle {
                                 }
                             }
                             HorizontalLayout {
-                                height: 14px; spacing: 8px; cross-axis-alignment: center;
-                                HorizontalLayout { spacing: 3px; cross-axis-alignment: center;
-                                    Rectangle { width: 6px; height: 6px; border-radius: 3px; background: C.teal; }
-                                    T { text: "Sistem"; font-size: 9.5px; color: C.muted; }
-                                }
-                                HorizontalLayout { spacing: 3px; cross-axis-alignment: center;
-                                    Rectangle { width: 6px; height: 6px; border-radius: 3px; background: C.amber; }
-                                    T { text: "Memori"; font-size: 9.5px; color: C.muted; }
-                                }
-                                HorizontalLayout { spacing: 3px; cross-axis-alignment: center;
-                                    Rectangle { width: 6px; height: 6px; border-radius: 3px; background: #4e89ae; }
-                                    T { text: "Pesan"; font-size: 9.5px; color: C.muted; }
-                                }
-                            }
-                            StatRow { label: "Sistem & Tool Schema"; value: root.ctx-sys-label; val-color: C.teal; }
-                            StatRow { label: "Ringkasan Memori"; value: root.ctx-mem-label; val-color: C.amber-fg; }
-                            StatRow { label: "Riwayat (" + root.ctx-msg-count + " pesan)"; value: root.ctx-msg-label; }
-                            StatRow { label: "Total Sesi (in / out)"; value: root.ctx-total-io-label; }
-                            StatRow { label: "Cache / Tool Calls"; value: root.ctx-cache-label + " · " + root.ctx-tool-label; }
-                            HorizontalLayout {
                                 height: 24px; spacing: 6px;
                                 Btn {
                                     horizontal-stretch: 1; height: 24px;
                                     enabled: !root.busy && root.ctx-msg-count >= 2;
-                                    label: "Ringkas (/compact)";
+                                    label: "Ringkas obrolan";
                                     clicked => { root.compact-session(); }
                                 }
                                 if root.has-summary : Btn {
@@ -1017,8 +952,10 @@ export component AiPanel inherits Rectangle {
                         border-radius: 9px; background: C.subtle;
                         border-width: 1px; border-color: C.line;
                         height: sum-col.preferred-height;
+                        preferred-height: sum-col.preferred-height;
                         sum-col := VerticalLayout {
-                            padding: 10px; spacing: 4px;
+                            x: 0px; y: 0px; width: parent.width;
+                            padding: 10px; spacing: 4px; alignment: start;
                             T { text: "MEMORI TERSIMPAN"; font-size: 9.5px; font-weight: 700; letter-spacing: 0.8px; color: C.amber-fg; }
                             T { text: root.session-summary; font-size: 10.5px; color: C.ink; wrap: word-wrap; }
                         }
@@ -1026,11 +963,12 @@ export component AiPanel inherits Rectangle {
 
                     // 3. Privacy & Safety Switches
                     VerticalLayout {
+                        alignment: start;
                         spacing: 5px;
-                        T { text: "KONTROL & PRIVASI"; font-size: 9.5px; font-weight: 700; letter-spacing: 0.8px; color: C.muted; }
+                        T { height: 14px; text: "PRIVASI"; font-size: 9.5px; font-weight: 700; letter-spacing: 0.8px; color: C.muted; }
                         HorizontalLayout {
                             height: 24px; cross-axis-alignment: center;
-                            T { text: "Konfirmasi aksi"; font-size: 11px; color: C.ink; horizontal-stretch: 1; }
+                            T { text: "Konfirmasi hapus"; font-size: 11px; color: C.ink; horizontal-stretch: 1; }
                             Btn {
                                 height: 22px; active: root.cfg-confirm-destructive; quiet: !root.cfg-confirm-destructive;
                                 label: root.cfg-confirm-destructive ? "Aktif" : "Mati";
@@ -1059,18 +997,35 @@ export component AiPanel inherits Rectangle {
 
                     Rectangle { height: 1px; background: C.line; opacity: 0.7; }
 
-                    // 4. Live Tool Capability Matrix
-                    VerticalLayout {
-                        spacing: 5px;
+                    // 4. Collapsible Technical Details (hidden by default for clean UX)
+                    Rectangle {
+                        height: 28px; border-radius: 6px;
+                        background: td-t.has-hover ? C.hover : transparent;
                         HorizontalLayout {
-                            height: 16px; cross-axis-alignment: center;
-                            T { text: "TOOL SORELA"; font-size: 9.5px; font-weight: 700; letter-spacing: 0.8px; color: C.muted; horizontal-stretch: 1; }
-                            Mono {
-                                text: root.active-tool-count + "/14 aktif";
-                                font-size: 9.5px; font-weight: 600;
-                                color: root.agent-mode == 0 ? C.teal : C.amber-fg;
+                            x: 4px; y: 0px; width: parent.width - 8px; height: parent.height;
+                            spacing: 6px; cross-axis-alignment: center;
+                            Image {
+                                width: 11px; height: 11px;
+                                source: root.show-tech-details ? @image-url("icons/chevron-down.svg") : @image-url("icons/chevron-right.svg");
+                                colorize: C.muted;
                             }
+                            T { text: "Rincian teknis"; font-size: 11px; font-weight: 600; color: C.muted; horizontal-stretch: 1; }
+                            Mono { text: root.active-tool-count + "/14 tool"; font-size: 9.5px; color: C.teal; }
                         }
+                        td-t := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.show-tech-details = !root.show-tech-details; }
+                        }
+                    }
+
+                    if root.show-tech-details : VerticalLayout {
+                        alignment: start;
+                        spacing: 6px;
+                        StatRow { label: "Sistem & Tool Schema"; value: root.ctx-sys-label; val-color: C.teal; }
+                        StatRow { label: "Ringkasan Memori"; value: root.ctx-mem-label; val-color: C.amber-fg; }
+                        StatRow { label: "Riwayat (" + root.ctx-msg-count + " pesan)"; value: root.ctx-msg-label; }
+                        StatRow { label: "Total Sesi (in / out)"; value: root.ctx-total-io-label; }
+                        StatRow { label: "Cache / Tool Calls"; value: root.ctx-cache-label + " · " + root.ctx-tool-label; }
                         HorizontalLayout {
                             spacing: 5px;
                             CapPill { horizontal-stretch: 1; label: "Agenda"; writable: root.agent-mode == 0; allowed: root.cfg-allow-notes; }
@@ -1086,17 +1041,13 @@ export component AiPanel inherits Rectangle {
                             CapPill { horizontal-stretch: 1; label: "Disk/RAM"; writable: root.agent-mode == 0; }
                             CapPill { horizontal-stretch: 1; label: "Ketikan"; writable: root.agent-mode == 0; allowed: root.cfg-allow-keylogs; }
                         }
-                        T {
-                            text: root.agent-mode == 0 ? "Hijau = baca & ubah · Merah = dibatasi privasi." : "Kuning = mode baca saja aktif.";
-                            font-size: 9.5px; color: C.muted; wrap: word-wrap;
-                        }
                     }
                 }
             }
         }
     }
 
-    // ─── API CONFIGURATION OVERLAY MODAL ───
+    // ─── SIMPLIFIED API CONFIGURATION MODAL (Advanced options hidden behind toggle) ───
     if root.config-open : Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         background: #0000007a;
@@ -1104,15 +1055,15 @@ export component AiPanel inherits Rectangle {
         Panel {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            width: min(640px, parent.width - 28px);
-            height: min(710px, parent.height - 16px);
+            width: min(560px, parent.width - 28px);
+            height: root.show-advanced-cfg ? min(680px, parent.height - 20px) : min(426px, parent.height - 20px);
             TouchArea { }
             VerticalLayout {
-                padding: 14px; spacing: 6px;
+                padding: 16px; spacing: 8px;
                 HorizontalLayout {
                     height: 24px; cross-axis-alignment: center;
                     T {
-                        text: "Konfigurasi API & Agent Sorela";
+                        text: "Pengaturan AI";
                         font-family: "Segoe UI Variable Display"; font-size: 15.5px; font-weight: 650;
                         horizontal-stretch: 1;
                     }
@@ -1122,19 +1073,11 @@ export component AiPanel inherits Rectangle {
                 ScrollView {
                     vertical-stretch: 1;
                     VerticalLayout {
-                        spacing: 6px; padding-right: 6px; padding-bottom: 4px;
+                        alignment: start;
+                        spacing: 9px; padding-right: 6px; padding-bottom: 4px;
                         VerticalLayout {
                             spacing: 4px;
-                            T { text: "Protokol Provider"; font-size: 11px; font-weight: 600; color: C.muted; }
-                            SegTrack {
-                                SegBtn { label: "OpenAI / Custom"; active: root.cfg-provider == 0; clicked => { root.cfg-provider = 0; } }
-                                SegBtn { label: "Gemini"; active: root.cfg-provider == 1; clicked => { root.cfg-provider = 1; } }
-                                SegBtn { label: "Claude"; active: root.cfg-provider == 2; clicked => { root.cfg-provider = 2; } }
-                            }
-                        }
-                        VerticalLayout {
-                            spacing: 4px;
-                            T { text: "Preset Cepat"; font-size: 11px; font-weight: 600; color: C.muted; }
+                            T { text: "Pilih Cepat"; font-size: 11px; font-weight: 600; color: C.muted; }
                             HorizontalLayout {
                                 spacing: 6px;
                                 QuickChip { label: "OpenAI"; clicked => { root.apply-preset("openai"); } }
@@ -1147,23 +1090,23 @@ export component AiPanel inherits Rectangle {
                         }
                         VerticalLayout {
                             spacing: 3px;
-                            T { text: "Endpoint URL (mendukung URL sendiri / proxy / localhost)"; font-size: 11px; font-weight: 600; color: C.muted; }
+                            T { text: "Endpoint URL"; font-size: 11px; font-weight: 600; color: C.muted; }
                             Field { height: 32px; hint: "https://api.openai.com/v1/chat/completions"; value <=> root.cfg-endpoint; }
                         }
                         VerticalLayout {
                             spacing: 3px;
                             T { text: "Nama Model"; font-size: 11px; font-weight: 600; color: C.muted; }
-                            Field { height: 32px; hint: "gpt-4o-mini / gemini-2.5-flash / claude-sonnet-4-5 / Hermes"; value <=> root.cfg-model; }
+                            Field { height: 32px; hint: "gpt-4o-mini / gemini-2.5-flash / claude-sonnet-4-5"; value <=> root.cfg-model; }
                         }
                         VerticalLayout {
                             spacing: 3px;
-                            T { text: "API Key (kosongkan jika endpoint lokal tanpa key)"; font-size: 11px; font-weight: 600; color: C.muted; }
+                            T { text: "API Key"; font-size: 11px; font-weight: 600; color: C.muted; }
                             HorizontalLayout {
                                 spacing: 6px;
                                 Field {
                                     horizontal-stretch: 1; height: 32px;
                                     secret: !root.show-secret;
-                                    hint: "sk-... / AIza... / sk-ant-...";
+                                    hint: "Kosongkan untuk endpoint lokal tanpa key";
                                     value <=> root.cfg-api-key;
                                 }
                                 Btn {
@@ -1173,51 +1116,94 @@ export component AiPanel inherits Rectangle {
                                 }
                             }
                         }
-                        // Agent tuning row: Context window, Temperature, Max Tool Steps
-                        HorizontalLayout {
-                            spacing: 12px;
-                            VerticalLayout {
-                                horizontal-stretch: 2; spacing: 3px;
-                                HorizontalLayout {
-                                    spacing: 6px; cross-axis-alignment: center;
-                                    T { text: "Konteks (0=Auto)"; font-size: 10.5px; font-weight: 600; color: C.muted; horizontal-stretch: 1; }
-                                    Mono { text: root.cfg-context-auto-label; font-size: 10px; color: C.teal; }
+
+                        // Collapsible Advanced Section (keeps default modal calm & uncluttered)
+                        Rectangle {
+                            height: 30px; border-radius: 7px;
+                            background: adv-t.has-hover ? C.hover : C.subtle;
+                            border-width: 1px; border-color: root.show-advanced-cfg ? C.teal : C.line;
+                            HorizontalLayout {
+                                x: 10px; y: 0px; width: parent.width - 20px; height: parent.height;
+                                spacing: 6px; cross-axis-alignment: center;
+                                Image {
+                                    width: 11px; height: 11px;
+                                    source: root.show-advanced-cfg ? @image-url("icons/chevron-down.svg") : @image-url("icons/chevron-right.svg");
+                                    colorize: root.show-advanced-cfg ? C.teal : C.muted;
                                 }
-                                Field { height: 30px; hint: "0 (auto) / 128000 / 200000"; value <=> root.cfg-context-window; }
+                                T {
+                                    text: "Pengaturan Lanjutan";
+                                    font-size: 11px; font-weight: 600;
+                                    color: root.show-advanced-cfg ? C.teal : C.ink;
+                                    horizontal-stretch: 1;
+                                }
+                                T {
+                                    text: root.show-advanced-cfg ? "Sembunyikan" : "Protokol, Token & Privasi";
+                                    font-size: 10px; color: C.muted;
+                                }
+                            }
+                            adv-t := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.show-advanced-cfg = !root.show-advanced-cfg; }
+                            }
+                        }
+
+                        if root.show-advanced-cfg : VerticalLayout {
+                            alignment: start;
+                            spacing: 8px;
+                            VerticalLayout {
+                                spacing: 4px;
+                                T { text: "Protokol Provider"; font-size: 11px; font-weight: 600; color: C.muted; }
+                                SegTrack {
+                                    SegBtn { label: "OpenAI / Custom"; active: root.cfg-provider == 0; clicked => { root.cfg-provider = 0; } }
+                                    SegBtn { label: "Gemini"; active: root.cfg-provider == 1; clicked => { root.cfg-provider = 1; } }
+                                    SegBtn { label: "Claude"; active: root.cfg-provider == 2; clicked => { root.cfg-provider = 2; } }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                VerticalLayout {
+                                    horizontal-stretch: 2; spacing: 3px;
+                                    HorizontalLayout {
+                                        spacing: 6px; cross-axis-alignment: center;
+                                        T { text: "Batas Token (0=Auto)"; font-size: 10.5px; font-weight: 600; color: C.muted; horizontal-stretch: 1; }
+                                        Mono { text: root.cfg-context-auto-label; font-size: 10px; color: C.teal; }
+                                    }
+                                    Field { height: 30px; hint: "0 (auto) / 128000"; value <=> root.cfg-context-window; }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1; spacing: 3px;
+                                    T { text: "Temperature"; font-size: 10.5px; font-weight: 600; color: C.muted; }
+                                    Field { height: 30px; hint: "0.4"; value <=> root.cfg-temperature; }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1; spacing: 3px;
+                                    T { text: "Maks Langkah"; font-size: 10.5px; font-weight: 600; color: C.muted; }
+                                    Field { height: 30px; hint: "10"; value <=> root.cfg-max-steps; }
+                                }
                             }
                             VerticalLayout {
-                                horizontal-stretch: 1; spacing: 3px;
-                                T { text: "Temperature"; font-size: 10.5px; font-weight: 600; color: C.muted; }
-                                Field { height: 30px; hint: "0.4"; value <=> root.cfg-temperature; }
+                                spacing: 3px;
+                                T { text: "Instruksi Tambahan (opsional)"; font-size: 11px; font-weight: 600; color: C.muted; }
+                                Field { height: 30px; hint: "Mis. Gunakan gaya bahasa santai"; value <=> root.cfg-system-prompt; }
                             }
-                            VerticalLayout {
-                                horizontal-stretch: 1; spacing: 3px;
-                                T { text: "Maks Langkah"; font-size: 10.5px; font-weight: 600; color: C.muted; }
-                                Field { height: 30px; hint: "10"; value <=> root.cfg-max-steps; }
+                            SwitchRow {
+                                height: 36px; title: "Konfirmasi sebelum aksi berisiko";
+                                detail: "Tanyakan persetujuan saat menghapus data atau mereset timer.";
+                                on: root.cfg-confirm-destructive;
+                                clicked => { root.cfg-confirm-destructive = !root.cfg-confirm-destructive; }
                             }
-                        }
-                        VerticalLayout {
-                            spacing: 3px;
-                            T { text: "Instruksi Tambahan (opsional)"; font-size: 11px; font-weight: 600; color: C.muted; }
-                            Field { height: 32px; hint: "Mis. Gunakan gaya bahasa santai atau prioritaskan tugas kerja"; value <=> root.cfg-system-prompt; }
-                        }
-                        SwitchRow {
-                            height: 36px; title: "Konfirmasi sebelum aksi berisiko";
-                            detail: "Tanyakan persetujuan saat AI ingin menghapus data atau mereset timer.";
-                            on: root.cfg-confirm-destructive;
-                            clicked => { root.cfg-confirm-destructive = !root.cfg-confirm-destructive; }
-                        }
-                        SwitchRow {
-                            height: 36px; title: "Izinkan baca isi Catatan & Agenda";
-                            detail: "AI bisa membaca detail catatan untuk merangkum atau membantu Anda.";
-                            on: root.cfg-allow-notes;
-                            clicked => { root.cfg-allow-notes = !root.cfg-allow-notes; }
-                        }
-                        SwitchRow {
-                            height: 36px; title: "Izinkan baca riwayat Ketikan (SQLite)";
-                            detail: "Matikan jika tidak ingin riwayat tombol/ketikan dikirim ke API luar.";
-                            on: root.cfg-allow-keylogs;
-                            clicked => { root.cfg-allow-keylogs = !root.cfg-allow-keylogs; }
+                            SwitchRow {
+                                height: 36px; title: "Izinkan baca isi Catatan & Agenda";
+                                detail: "AI bisa membaca detail catatan untuk membantu Anda.";
+                                on: root.cfg-allow-notes;
+                                clicked => { root.cfg-allow-notes = !root.cfg-allow-notes; }
+                            }
+                            SwitchRow {
+                                height: 36px; title: "Izinkan baca riwayat Ketikan (SQLite)";
+                                detail: "Matikan jika tidak ingin riwayat tombol dikirim ke API luar.";
+                                on: root.cfg-allow-keylogs;
+                                clicked => { root.cfg-allow-keylogs = !root.cfg-allow-keylogs; }
+                            }
                         }
                     }
                 }

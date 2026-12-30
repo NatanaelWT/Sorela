@@ -546,17 +546,41 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
             }
             52 => {
                 snapshot(&ui, "v21-settings-dark");
+                {
+                    let a = state.borrow();
+                    let sid2 = a.db.create_ai_session("halo").unwrap();
+                    let _ = a.db.append_ai_message_ex(
+                        sid2,
+                        "assistant",
+                        "Fokus: 1j 18m dari target 8j, masih berjalan.\nTugas aktif: Tes Buta Warna, Tes DISC, Tes IST.\nPC: CPU 34%, RAM 72%, GPU 11%, disk 0%; WiFi 0 Mbps.\nCatatan: Baris panjang keempat tidak boleh menimpa sesi berikutnya.",
+                        "",
+                        "",
+                        0,
+                        0,
+                        0,
+                        "Hermes",
+                        0,
+                    );
+                }
                 ui.invoke_navigate(13);
                 ui.set_ai_inspector_open(true);
+                island_ui.set_alert_active(false);
+                island_ui.set_mode(2);
+                island_ui.set_ai_quick_open(true);
+                island_ui.set_ai_quick_reply(
+                    "Fokus: 1j 18m dari target 8j, masih berjalan.\nTugas aktif: Tes Buta Warna, Tes DISC, Tes IST.\nPC: CPU 34%, RAM 72%, GPU 11%, disk 0%; WiFi 0 Mbps.\nAudio latar mati, tema gelap.\nBaris tambahan 5 untuk uji scroll.\nBaris tambahan 6 untuk uji batas bawah.".into(),
+                );
+                state.borrow_mut().sync_island(&ui, true);
+            }
+            53 => {
+                snapshot(&ui, "v21-ai-dark");
+                snapshot_win(island_ui.window(), "v211-island-ai-scroll");
+                island_ui.set_ai_quick_open(false);
                 island_ui.set_mode(1);
                 island_ui.set_alert_active(true);
                 island_ui.set_alert_kind(3);
                 island_ui.set_alert_text("Sematan jendela dilepas".into());
                 island_ui.set_alert_progress(0.68);
-                state.borrow_mut().sync_island(&ui, true);
-            }
-            53 => {
-                snapshot(&ui, "v21-ai-dark");
                 state.borrow_mut().sync_island(&ui, true);
             }
             54 => {
