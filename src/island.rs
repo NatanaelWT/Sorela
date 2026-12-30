@@ -272,6 +272,11 @@ pub fn foreground_hwnd() -> usize {
     0
 }
 
+#[cfg(feature = "ui-test")]
+pub fn is_island_foreground() -> bool {
+    false
+}
+
 #[cfg(not(feature = "ui-test"))]
 mod win {
     use super::{compute_island_rect, compute_notch_geometry, is_true_fullscreen};
@@ -704,6 +709,11 @@ mod win {
         unsafe { GetForegroundWindow() as usize }
     }
 
+    pub fn is_island_foreground() -> bool {
+        let h = island_hwnd();
+        !h.is_null() && foreground_hwnd() == h as usize
+    }
+
     const STRIP_STYLE: u32 = WS_CAPTION
         | WS_THICKFRAME
         | WS_MINIMIZEBOX
@@ -984,8 +994,8 @@ mod win {
 #[cfg(not(feature = "ui-test"))]
 pub use win::{
     focus_island_window, foreground_hwnd, initial_island_pos, is_cursor_inside_island,
-    is_monitor_fullscreen, is_mouse_button_down, monitor_logical_width, remove_appbar,
-    reset_appbar_cache, sync_appbar, sync_island_window, verify_island_window,
+    is_island_foreground, is_monitor_fullscreen, is_mouse_button_down, monitor_logical_width,
+    remove_appbar, reset_appbar_cache, sync_appbar, sync_island_window, verify_island_window,
 };
 
 #[cfg(test)]
@@ -1071,6 +1081,11 @@ mod tests {
         assert!(should_collapse_island(2, false, false, false, false, false, 550));
         assert!(!should_collapse_island(1, false, false, false, false, false, 300));
         assert!(should_collapse_island(1, false, false, false, false, false, 420));
+        // Quick AI chat pinned open (inside_or_pinned = true) never collapses on hover-leave alone.
+        assert!(!should_collapse_island(2, false, true, false, false, false, 99999));
+        // Clicking outside or switching focus away still closes Quick AI chat cleanly.
+        assert!(should_collapse_island(2, false, true, true, false, false, 0));
+        assert!(should_collapse_island(2, false, true, false, true, false, 0));
     }
 
     #[test]

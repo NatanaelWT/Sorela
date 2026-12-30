@@ -377,6 +377,8 @@ struct App {
     island_anim_target: (f32, f32),
     island_anim_start: Option<Instant>,
     island_allow_focus: bool,
+    island_ai_had_focus: bool,
+    island_ai_opened_at: Option<Instant>,
     island_morph_kick: Option<Rc<dyn Fn()>>,
     island_last_geom: (i32, i32, i32, bool, bool),
     last_sys_gen: u64,
@@ -709,19 +711,40 @@ impl App {
         }
         let visible = !(self.prefs.island_hide_fullscreen && island::is_monitor_fullscreen(island_mon));
         let mode_now = isl.get_mode();
-        let allow_focus = mode_now == 2 && isl.get_ai_quick_open();
+        let mut allow_focus = mode_now == 2 && isl.get_ai_quick_open();
+        if !allow_focus {
+            self.island_ai_had_focus = false;
+            self.island_ai_opened_at = None;
+        } else if !self.island_allow_focus {
+            self.island_ai_had_focus = false;
+            self.island_ai_opened_at = Some(now);
+        }
         self.island_allow_focus = allow_focus;
         #[cfg(not(feature = "ui-test"))]
         if visible && !alert_active {
             let cur_mode = isl.get_mode();
             let inside = island::is_cursor_inside_island(island_mon, cur_mode, alert_active, bar_h);
             let fg_now = island::foreground_hwnd();
-            let fg_changed = cur_mode == 2 && !allow_focus && self.island_open_fg != 0 && fg_now != self.island_open_fg;
-            let clicked_outside = cur_mode == 2 && !inside && island::is_mouse_button_down();
-            if inside {
+            if allow_focus && island::is_island_foreground() {
+                self.island_ai_had_focus = true;
+            }
+            let fg_changed = if allow_focus {
+                self.island_ai_had_focus && !island::is_island_foreground()
+            } else {
+                cur_mode == 2 && self.island_open_fg != 0 && fg_now != self.island_open_fg
+            };
+            let just_opened = allow_focus
+                && self
+                    .island_ai_opened_at
+                    .is_some_and(|t| now.duration_since(t) < Duration::from_millis(250));
+            let clicked_outside =
+                cur_mode == 2 && !inside && !just_opened && island::is_mouse_button_down();
+            // Keep Quick AI chat open even when the mouse cursor isn't hovering over the Island.
+            let keep_open = inside || allow_focus;
+            if keep_open {
                 self.island_leave_at = None;
             }
-            let leave_ms = if !inside && cur_mode > 0 && self.island_anim_start.is_none() {
+            let leave_ms = if !keep_open && cur_mode > 0 && self.island_anim_start.is_none() {
                 let leave = self.island_leave_at.get_or_insert(now);
                 now.duration_since(*leave).as_millis()
             } else {
@@ -730,7 +753,7 @@ impl App {
             if island::should_collapse_island(
                 cur_mode,
                 alert_active,
-                inside,
+                keep_open,
                 clicked_outside,
                 fg_changed,
                 self.island_anim_start.is_some(),
@@ -738,8 +761,12 @@ impl App {
             ) {
                 self.island_leave_at = None;
                 self.island_open_fg = 0;
+                self.island_ai_had_focus = false;
+                self.island_ai_opened_at = None;
                 isl.set_ai_quick_open(false);
                 isl.set_mode(0);
+                allow_focus = false;
+                self.island_allow_focus = false;
             }
         }
 
@@ -4335,12 +4362,16 @@ impl App {
                     isl.set_ai_quick_open(false);
                     isl.set_mode(0);
                     self.island_open_fg = 0;
+                    self.island_ai_had_focus = false;
+                    self.island_ai_opened_at = None;
                     self.sync_island(ui, true);
                 } else if self.prefs.island_enabled {
                     self.clear_island_alert();
                     isl.set_ai_quick_open(true);
                     isl.set_mode(2);
                     self.island_leave_at = None;
+                    self.island_ai_had_focus = false;
+                    self.island_ai_opened_at = Some(Instant::now());
                     self.island_open_fg = island::foreground_hwnd();
                     self.sync_island(ui, true);
                     island::focus_island_window();
@@ -4699,6 +4730,8 @@ fn start() -> Result<()> {
         island_anim_target: (468.0, 28.0),
         island_anim_start: None,
         island_allow_focus: false,
+        island_ai_had_focus: false,
+        island_ai_opened_at: None,
         island_morph_kick: None,
         island_last_geom: (0, 0, -1, false, false),
         last_sys_gen: 0,
