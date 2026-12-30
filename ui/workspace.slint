@@ -138,16 +138,17 @@ component LayoutTile inherits Rectangle {
     in property <int> layout-id;
     in property <string> label;
     in property <bool> active;
+    in property <length> tile-w: 52px;
     callback clicked();
     height: 44px;
-    width: 58px;
+    width: root.tile-w;
     horizontal-stretch: 0;
     border-radius: 8px;
     border-width: active ? 1.5px : 1px;
-    border-color: active ? C.teal : (t.has-hover ? (C.dark ? #3d4d48 : #bfb6a7) : transparent);
+    border-color: active ? C.teal : (t.has-hover ? (C.dark ? #3d4d48 : #94a3b8) : transparent);
     background: active ? C.pale : (t.has-hover ? C.hover : transparent);
 
-    property <color> block-fill: active ? C.teal : (C.dark ? #5b6965 : #b5aca0);
+    property <color> block-fill: active ? C.teal : (C.dark ? #5b6965 : #94a3b8);
 
     // Mini 28x16 wireframe diagram matching the exact layout preset
     Rectangle {
@@ -155,7 +156,7 @@ component LayoutTile inherits Rectangle {
         y: 7px;
         width: 28px; height: 16px;
         border-radius: 3px;
-        background: C.dark ? #111716 : #ebe4d9;
+        background: C.dark ? #111716 : #e6e9ef;
         border-width: 1px;
         border-color: active ? #61bba755 : C.line;
 
@@ -201,9 +202,9 @@ component LayoutTile inherits Rectangle {
     }
 
     T {
-        x: 2px; y: 26px; width: parent.width - 4px; height: 14px;
+        x: 1px; y: 26px; width: parent.width - 2px; height: 14px;
         text: root.label;
-        font-size: 10px;
+        font-size: root.tile-w < 48px ? 8.8px : 10px;
         font-weight: active ? 650 : 500;
         color: active ? C.teal : C.muted;
         horizontal-alignment: center;
@@ -255,6 +256,7 @@ export component WorkspacePanel inherits Rectangle {
     property <length> drag-y;
     property <int> hover-zone: -1;
     property <bool> splitting: false;
+    property <bool> compact: root.width < 820px;
 
     callback select-ws(int);
     callback create-ws(string);
@@ -429,24 +431,26 @@ export component WorkspacePanel inherits Rectangle {
 
         // Main split: left Studio Monitor + Layout deck & canvas, right Draggable App Rack
         HorizontalLayout {
-            vertical-stretch: 1; spacing: 14px;
+            vertical-stretch: 1; spacing: root.compact ? 10px : 14px;
 
             // LEFT: Unified Monitor & Layout cards + Studio Canvas
             VerticalLayout {
-                horizontal-stretch: 1; spacing: 9px;
+                horizontal-stretch: 1; min-width: 0px; spacing: 9px;
 
                 // Unified Monitor & Layout Control Panel
                 Panel {
                     height: 118px;
+                    min-width: 0px;
+                    clip: true;
                     VerticalLayout {
-                        padding-left: 12px; padding-right: 12px; padding-top: 8px; padding-bottom: 8px; spacing: 7px;
+                        padding-left: root.compact ? 10px : 12px; padding-right: root.compact ? 10px : 12px; padding-top: 8px; padding-bottom: 8px; spacing: 7px;
 
                         // Row 1: Visual Monitor Cards + Gap Stepper
                         HorizontalLayout {
-                            height: 46px; spacing: 6px; cross-axis-alignment: center;
+                            height: 46px; spacing: root.compact ? 5px : 6px; cross-axis-alignment: center;
                             T {
-                                width: 50px; text: "MONITOR"; font-size: 9px; font-weight: 700;
-                                letter-spacing: 0.8px; color: C.muted; vertical-alignment: center;
+                                width: 50px; text: "MONITOR"; font-size: root.compact ? 8.5px : 9px; font-weight: 700;
+                                letter-spacing: root.compact ? 0.35px : 0.8px; color: C.muted; vertical-alignment: center;
                             }
                             HorizontalLayout {
                                 spacing: 5px; cross-axis-alignment: center; alignment: start;
@@ -475,13 +479,13 @@ export component WorkspacePanel inherits Rectangle {
 
                         // Row 2: Visual Wireframe Layout Tiles + Split Ratio Badge
                         HorizontalLayout {
-                            height: 46px; spacing: 6px; cross-axis-alignment: center;
+                            height: 46px; spacing: root.compact ? 4px : 6px; cross-axis-alignment: center;
                             T {
-                                width: 50px; text: "LETAK"; font-size: 9px; font-weight: 700;
-                                letter-spacing: 0.8px; color: C.muted; vertical-alignment: center;
+                                width: 50px; text: "LETAK"; font-size: root.compact ? 8.5px : 9px; font-weight: 700;
+                                letter-spacing: root.compact ? 0.35px : 0.8px; color: C.muted; vertical-alignment: center;
                             }
                             HorizontalLayout {
-                                spacing: 4px; cross-axis-alignment: center; alignment: start;
+                                spacing: root.compact ? 2px : 4px; cross-axis-alignment: center; alignment: start;
                                 for pat in [
                                     {id: 6, l: "Penuh"},
                                     {id: 0, l: "2 Kolom"},
@@ -492,6 +496,7 @@ export component WorkspacePanel inherits Rectangle {
                                     {id: 5, l: "Tengah"},
                                 ] : LayoutTile {
                                     layout-id: pat.id; label: pat.l; active: root.ws-layout == pat.id;
+                                    tile-w: root.compact ? 44px : 52px;
                                     clicked => { root.set-layout(pat.id); }
                                 }
                             }
@@ -499,11 +504,11 @@ export component WorkspacePanel inherits Rectangle {
                             if root.ws-layout == 3 || root.ws-layout == 5 : Rectangle {
                                 height: 24px; border-radius: 12px;
                                 background: C.pale; border-width: 1px; border-color: #61bba755;
-                                width: sp-lbl.preferred-width + 16px;
+                                width: sp-lbl.preferred-width + (root.compact ? 10px : 16px);
                                 sp-lbl := Mono {
                                     x: 0px; y: 0px; width: parent.width; height: parent.height;
                                     text: root.ws-split + "% / " + (100 - root.ws-split) + "%";
-                                    font-size: 10px; font-weight: 700; color: C.teal;
+                                    font-size: root.compact ? 9px : 10px; font-weight: 700; color: C.teal;
                                     horizontal-alignment: center; vertical-alignment: center;
                                 }
                             }
@@ -798,17 +803,18 @@ export component WorkspacePanel inherits Rectangle {
 
             // RIGHT: Draggable App Rack
             Panel {
-                width: root.width < 1010px ? 218px : 248px;
+                width: root.compact ? 196px : (root.width < 1010px ? 218px : 248px);
+                clip: true;
                 VerticalLayout {
-                    padding: 12px; spacing: 8px;
+                    padding: root.compact ? 10px : 12px; spacing: 8px;
                     HorizontalLayout {
-                        height: 24px; cross-axis-alignment: center;
+                        height: 24px; spacing: 4px; cross-axis-alignment: center;
                         T {
-                            text: "RAK APLIKASI"; font-size: 10px; font-weight: 700;
-                            letter-spacing: 1.0px; color: C.muted; horizontal-stretch: 1;
+                            text: "RAK APLIKASI"; font-size: root.compact ? 9.5px : 10px; font-weight: 700;
+                            letter-spacing: root.compact ? 0.6px : 1.0px; color: C.muted; horizontal-stretch: 1; overflow: elide;
                         }
                         WsPill {
-                            height: 24px; label: "+ URL/.exe";
+                            height: 24px; label: root.compact ? "+ URL" : "+ URL/.exe";
                             clicked => { root.open-slot-editor(root.first-empty-zone()); }
                         }
                     }
@@ -853,7 +859,7 @@ export component WorkspacePanel inherits Rectangle {
                                         Rectangle {
                                             height: 15px; border-radius: 7.5px;
                                             background: C.pale; border-width: 1px; border-color: #61bba744;
-                                            width: min(142px, pr-lbl.preferred-width + 10px);
+                                            width: min(root.compact ? 114px : 142px, pr-lbl.preferred-width + 10px);
                                             pr-lbl := Mono {
                                                 x: 5px; y: 0px; width: parent.width - 10px; height: parent.height;
                                                 text: app.chrome-profile; font-size: 8.5px; color: C.teal;
@@ -929,12 +935,12 @@ export component WorkspacePanel inherits Rectangle {
 
     // Slot Editor Popup (click any zone or + URL/.exe)
     if root.slot-modal : Rectangle {
-        x: -28px; y: -18px; width: parent.width + 56px; height: parent.height + 36px;
+        x: -12px; y: -12px; width: parent.width + 24px; height: parent.height + 24px;
         background: #0d121177;
         TouchArea { clicked => { root.slot-modal = false; } }
         Panel {
-            width: 520px;
-            height: root.slot-is-chrome ? 350px : 268px;
+            width: min(520px, parent.width - 24px);
+            height: min(root.slot-is-chrome ? 350px : 268px, parent.height - 24px);
             VerticalLayout {
                 padding: 18px; spacing: 10px;
                 HorizontalLayout {
@@ -1008,11 +1014,11 @@ export component WorkspacePanel inherits Rectangle {
 
     // Create / Rename Workspace Modal
     if root.ws-modal != 0 : Rectangle {
-        x: -28px; y: -18px; width: parent.width + 56px; height: parent.height + 36px;
+        x: -12px; y: -12px; width: parent.width + 24px; height: parent.height + 24px;
         background: #0d121177;
         TouchArea { clicked => { root.ws-modal = 0; } }
         Panel {
-            width: 380px; height: 176px;
+            width: min(380px, parent.width - 24px); height: 176px;
             VerticalLayout {
                 padding: 18px; spacing: 12px;
                 T { text: root.ws-modal == 1 ? "Ruang kerja baru" : "Ubah nama ruang kerja"; font-size: 16px; font-weight: 650; }

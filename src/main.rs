@@ -360,10 +360,8 @@ struct App {
     disk_selected_idx: Option<usize>,
     disk_active_ext: String,
     island_ui: slint::Weak<IslandWindow>,
-    island_enter_at: Option<Instant>,
     island_leave_at: Option<Instant>,
     island_alert_until: Option<Instant>,
-    island_alert_started: Option<Instant>,
     island_alert_total_secs: f32,
     island_alert_alarm_id: Option<i32>,
     island_alert_kind: i32,
@@ -378,7 +376,16 @@ struct App {
     island_anim_cur: (f32, f32),
     island_anim_target: (f32, f32),
     island_anim_start: Option<Instant>,
+    island_allow_focus: bool,
+    island_morph_kick: Option<Rc<dyn Fn()>>,
     island_last_geom: (i32, i32, i32, bool, bool),
+    last_sys_gen: u64,
+    last_media_gen: u64,
+    last_keylog_gen: u64,
+    last_clock_min: u32,
+    last_hour_refresh: (u32, u32),
+    last_keylog_ui_sync: Instant,
+    autostart_cached: bool,
     audio_sources: Vec<String>,
     audio_devices: Vec<audio::DeviceInfo>,
     installed_apps: Vec<native::InstalledApp>,
@@ -406,8 +413,11 @@ struct App {
     ai_actions: Vec<String>,
     ai_trace: Vec<ai::TraceStep>,
     ai_turn_started: Option<Instant>,
+    ai_turn_session: i32,
+    ai_turn_mode: i32,
     ai_compact_rx: Option<std::sync::mpsc::Receiver<ai::AiEvent>>,
     ai_compact_cutoff_id: i32,
+    ai_compact_session: i32,
     ai_expanded_msgs: std::collections::HashSet<i32>,
     ai_mode: i32,
     ai_session_query: String,
@@ -473,7 +483,7 @@ impl App {
         ui.set_ambient_mode(self.prefs.ambient_mode);
         ui.set_ambient_volume(self.prefs.ambient_volume);
         ui.set_ambient_follow(self.prefs.ambient_follow_focus);
-        ui.set_autostart(native::is_autostart());
+        ui.set_autostart(self.autostart_cached);
         ui.set_auto_check_updates(self.prefs.auto_check_updates);
         ui.set_update_repo(self.prefs.update_repo.as_str().into());
         ui.set_island_enabled(self.prefs.island_enabled);
@@ -499,7 +509,6 @@ impl App {
         let now = Instant::now();
         self.island_alert_kind = kind;
         self.island_alert_alarm_id = alarm_id;
-        self.island_alert_started = Some(now);
         self.island_alert_total_secs = secs.max(1) as f32;
         self.island_alert_until = Some(now + Duration::from_secs(secs));
         if let Some(isl) = self.island_ui.upgrade() {
@@ -515,7 +524,6 @@ impl App {
     fn clear_island_alert(&mut self) {
         self.island_alert_kind = 0;
         self.island_alert_alarm_id = None;
-        self.island_alert_started = None;
         self.island_alert_total_secs = 1.0;
         self.island_alert_until = None;
         if let Some(isl) = self.island_ui.upgrade() {
@@ -536,6 +544,19 @@ impl App {
         }
     }
     fn sync_island(&mut self, ui: &MainWindow, force_geom: bool) {
+        let island_on = self.prefs.island_enabled;
+        self.media.set_enabled(island_on && self.prefs.island_show_media);
+        self.sysmon.set_active(island_on || ui.window().is_visible());
+        if !island_on {
+            island::remove_appbar();
+            if self.island_last_geom.3 || force_geom {
+                self.island_last_geom = (0, 0, -1, false, false);
+                self.island_anim_start = None;
+                self.island_allow_focus = false;
+                let _ = island::sync_island_window(0, 468.0, 28.0, 28.0, 0, false, false, false);
+            }
+            return;
+        }
         let Some(isl) = self.island_ui.upgrade() else {
             return;
         };
@@ -549,24 +570,58 @@ impl App {
         }
         let alert_active = isl.get_alert_active();
         let focus_running = self.focus.running();
-        let media_snap = self.media.snapshot();
-        let active_list: Vec<_> = self
-            .prefs
-            .audio
-            .outputs
-            .iter()
-            .filter(|o| o.enabled && o.id != self.prefs.audio.source_id)
-            .collect();
-        let active_outputs = active_list.len() as i32;
-        let all_muted = active_outputs > 0 && active_list.iter().all(|o| o.muted);
-        let audio_main_vol = active_list
-            .iter()
-            .find(|o| !o.muted)
-            .or_else(|| active_list.first())
-            .map(|o| o.volume)
-            .unwrap_or(100);
 
-        let sys = self.sysmon.snapshot();
+        let media_gen = self.media.generation();
+        if force_geom || media_gen != self.last_media_gen {
+            self.last_media_gen = media_gen;
+            let media_snap = self.media.snapshot();
+            isl.set_media_has_session(media_snap.has_session);
+            isl.set_media_playing(media_snap.playing);
+            isl.set_media_title(media_snap.title.as_str().into());
+            isl.set_media_artist(media_snap.artist.as_str().into());
+            isl.set_media_source(media_snap.source.as_str().into());
+            isl.set_media_has_timeline(media_snap.has_timeline);
+            isl.set_media_progress(media_snap.progress);
+            isl.set_media_elapsed(media_snap.elapsed.as_str().into());
+            isl.set_media_duration(media_snap.duration.as_str().into());
+        }
+        let media_playing = isl.get_media_playing();
+
+        let mut active_outputs = 0i32;
+        let mut all_muted = true;
+        let mut audio_main_vol: Option<i32> = None;
+        let mut first_vol: Option<i32> = None;
+        for o in &self.prefs.audio.outputs {
+            if o.enabled && o.id != self.prefs.audio.source_id {
+                active_outputs += 1;
+                if first_vol.is_none() {
+                    first_vol = Some(o.volume);
+                }
+                if !o.muted {
+                    all_muted = false;
+                    if audio_main_vol.is_none() {
+                        audio_main_vol = Some(o.volume);
+                    }
+                }
+            }
+        }
+        let all_muted = active_outputs > 0 && all_muted;
+        let audio_main_vol = audio_main_vol.or(first_vol).unwrap_or(100);
+
+        let sys_gen = self.sysmon.generation();
+        if force_geom || sys_gen != self.last_sys_gen {
+            self.last_sys_gen = sys_gen;
+            let sys = self.sysmon.snapshot();
+            isl.set_cpu_pct(sys.cpu_pct);
+            isl.set_ram_pct(sys.ram_pct);
+            isl.set_disk_pct(sys.disk_pct);
+            isl.set_gpu_pct(sys.gpu_pct);
+            isl.set_net_label(sys.net_label.as_str().into());
+            isl.set_net_speed(sys.net_speed.as_str().into());
+            isl.set_net_kbps(sys.net_kbps);
+            isl.set_net_ratio(sysmon::net_bar_ratio(sys.net_kbps));
+        }
+
         let target_m = self.prefs.focus_target_minutes;
         let target_label = if target_m > 0 {
             focus::format_duration_short(target_m)
@@ -582,33 +637,12 @@ impl App {
         isl.set_ambient_mode(self.prefs.ambient_mode);
         isl.set_audio_on(self.prefs.audio.enabled);
         isl.set_audio_all_muted(all_muted);
-        isl.set_cpu_pct(sys.cpu_pct);
-        isl.set_ram_pct(sys.ram_pct);
-        isl.set_disk_pct(sys.disk_pct);
-        isl.set_gpu_pct(sys.gpu_pct);
-        isl.set_net_label(sys.net_label.as_str().into());
-        isl.set_net_speed(sys.net_speed.as_str().into());
-        isl.set_net_kbps(sys.net_kbps);
-        isl.set_net_ratio(sysmon::net_bar_ratio(sys.net_kbps));
-        ui.set_pc_cpu(sys.cpu_pct);
-        ui.set_pc_ram(sys.ram_pct);
-        ui.set_pc_gpu(sys.gpu_pct);
-        ui.set_pc_net(sys.net_speed.as_str().into());
         isl.set_show_media(self.prefs.island_show_media);
-        isl.set_media_has_session(media_snap.has_session);
-        isl.set_media_playing(media_snap.playing);
-        isl.set_media_title(media_snap.title.as_str().into());
-        isl.set_media_artist(media_snap.artist.as_str().into());
-        isl.set_media_source(media_snap.source.as_str().into());
-        isl.set_media_has_timeline(media_snap.has_timeline);
-        isl.set_media_progress(media_snap.progress);
-        isl.set_media_elapsed(media_snap.elapsed.as_str().into());
-        isl.set_media_duration(media_snap.duration.as_str().into());
 
         self.island_pulse_step = self.island_pulse_step.wrapping_add(1);
         isl.set_pulse_on((self.island_pulse_step / 4).is_multiple_of(2));
 
-        let animate_eq = (self.prefs.island_show_media && media_snap.playing)
+        let animate_eq = (self.prefs.island_show_media && media_playing)
             || (focus_running && self.prefs.ambient_mode > 0);
         if animate_eq {
             self.island_eq_step = self.island_eq_step.wrapping_add(1);
@@ -628,9 +662,11 @@ impl App {
         let lt = chrono::Local::now();
         let date_label = {
             use chrono::{Datelike, TimeZone, Timelike};
-            isl.set_day_progress((lt.num_seconds_from_midnight() as f32 / 86_400.0).clamp(0.0, 1.0));
-            isl.set_clock_text(lt.format("%H:%M").to_string().into());
-            if self.island_pulse_step == 1 || self.island_pulse_step.is_multiple_of(12) {
+            if force_geom || lt.minute() != self.last_clock_min {
+                self.last_clock_min = lt.minute();
+                isl.set_clock_text(lt.format("%H:%M").to_string().into());
+            }
+            if force_geom || self.island_pulse_step == 1 || self.island_pulse_step.is_multiple_of(16) {
                 let end_ts = lt
                     .date_naive()
                     .and_hms_opt(23, 59, 59)
@@ -643,7 +679,7 @@ impl App {
                     .ok()
                     .flatten()
                     .map(|(title, due)| format!("{} {}", store::local_time(due, "%H:%M"), title.trim()));
-                self.island_pinned_count = windows::pinned_list().len();
+                self.island_pinned_count = windows::status().pinned.max(0) as usize;
             }
             island::format_id_short_date(lt.weekday().num_days_from_monday(), lt.day(), lt.month())
         };
@@ -663,14 +699,18 @@ impl App {
         let bar_mode = 1; // Always full 28px bar (thin mode removed).
         let bar_h = island::bar_height_for_mode(bar_mode);
         isl.set_bar_mode(bar_mode);
-        island::sync_appbar(island_mon, self.prefs.island_enabled, bar_h);
+        island::sync_appbar(island_mon, true, bar_h);
         let edge_w = island::monitor_logical_width(island_mon);
         isl.set_edge_w(edge_w);
-        self.poll_keylogger(&isl);
-        let visible = self.prefs.island_enabled
-            && !(self.prefs.island_hide_fullscreen && island::is_monitor_fullscreen(island_mon));
+        let kl_gen = self.keylogger.generation();
+        if force_geom || kl_gen != self.last_keylog_gen {
+            self.last_keylog_gen = kl_gen;
+            self.poll_keylogger(&isl);
+        }
+        let visible = !(self.prefs.island_hide_fullscreen && island::is_monitor_fullscreen(island_mon));
         let mode_now = isl.get_mode();
         let allow_focus = mode_now == 2 && isl.get_ai_quick_open();
+        self.island_allow_focus = allow_focus;
         #[cfg(not(feature = "ui-test"))]
         if visible && !alert_active {
             let cur_mode = isl.get_mode();
@@ -680,9 +720,6 @@ impl App {
             let clicked_outside = cur_mode == 2 && !inside && island::is_mouse_button_down();
             if inside {
                 self.island_leave_at = None;
-                self.island_enter_at = None;
-            } else {
-                self.island_enter_at = None;
             }
             let leave_ms = if !inside && cur_mode > 0 && self.island_anim_start.is_none() {
                 let leave = self.island_leave_at.get_or_insert(now);
@@ -728,12 +765,20 @@ impl App {
             let prev_visible = self.island_last_geom.3;
             let same_vis = visible && prev_visible;
             let target = (lw, lh);
-            if same_vis && !cfg!(feature = "ui-test") && (self.island_anim_cur.0 - lw).abs() + (self.island_anim_cur.1 - lh).abs() > 1.5 {
+            // Skip morph when allow_focus is true (e.g. Alt+Q Quick AI) so WS_EX_NOACTIVATE drops immediately.
+            if !allow_focus
+                && same_vis
+                && !cfg!(feature = "ui-test")
+                && (self.island_anim_cur.0 - lw).abs() + (self.island_anim_cur.1 - lh).abs() > 1.5
+            {
                 self.island_anim_from = self.island_anim_cur;
                 self.island_anim_target = target;
                 self.island_anim_start = Some(now);
                 self.island_last_geom = key;
                 self.island_topmost_step = 0;
+                if let Some(kick) = &self.island_morph_kick {
+                    kick();
+                }
             } else if island::sync_island_window(island_mon, lw, lh, bar_h, 0, visible, allow_focus, alert_active) {
                 self.island_anim_from = target;
                 self.island_anim_cur = target;
@@ -745,54 +790,34 @@ impl App {
             }
         } else if visible && self.island_anim_start.is_none() {
             self.island_topmost_step = self.island_topmost_step.wrapping_add(1);
-            if (self.island_topmost_step <= 8 || self.island_topmost_step.is_multiple_of(4))
+            if (self.island_topmost_step <= 4 || self.island_topmost_step.is_multiple_of(8))
                 && island::verify_island_window(island_mon, lw, lh, bar_h, 0, allow_focus, alert_active)
             {
                 isl.window().request_redraw();
             }
         }
     }
-    fn check_island_hover(&mut self, weak: &slint::Weak<MainWindow>) {
-        let Some(entered) = self.island_enter_at else {
-            return;
-        };
-        if self.prefs.island_bar_mode == 1 {
-            self.island_enter_at = None;
-            return;
-        }
-        let (Some(ui), Some(isl)) = (weak.upgrade(), self.island_ui.upgrade()) else {
-            self.island_enter_at = None;
-            return;
-        };
-        let bar_h = island::bar_height_for_mode(self.prefs.island_bar_mode);
-        if isl.get_mode() != 0 || !island::is_cursor_inside_island(0, 0, isl.get_alert_active(), bar_h) {
-            self.island_enter_at = None;
-            return;
-        }
-        if island::should_enter_hover(true, 0, entered.elapsed().as_millis()) {
-            self.island_enter_at = None;
-            isl.set_mode(1);
-            self.sync_island(&ui, true);
-        }
-    }
-    fn step_island_anim(&mut self) {
+    fn step_island_anim(&mut self) -> bool {
         let Some(started) = self.island_anim_start else {
-            return;
+            return false;
         };
         let Some(isl) = self.island_ui.upgrade() else {
             self.island_anim_start = None;
-            return;
+            return false;
         };
         let t = (started.elapsed().as_secs_f32() / 0.22).clamp(0.0, 1.0);
         let (cw, ch) = island::lerp_size(self.island_anim_from, self.island_anim_target, t);
         self.island_anim_cur = (cw, ch);
         let alert_active = isl.get_alert_active();
-        let bar_h = island::bar_height_for_mode(self.prefs.island_bar_mode);
-        let _ = island::sync_island_window(0, cw, ch, bar_h, 0, true, false, alert_active);
+        let bar_h = island::bar_height_for_mode(1);
+        let _ = island::sync_island_window(0, cw, ch, bar_h, 0, true, self.island_allow_focus, alert_active);
         isl.window().request_redraw();
         if t >= 1.0 {
             self.island_anim_start = None;
             self.island_anim_cur = self.island_anim_target;
+            false
+        } else {
+            true
         }
     }
     fn sync_island_lists(&self) {
@@ -1491,6 +1516,7 @@ impl App {
     fn sync_workspace(&mut self, ui: &MainWindow) -> Result<()> {
         let ws_id = self.ensure_active_ws(ui)?;
         let ws_raw = self.db.workspaces()?;
+        let slot_counts = self.db.workspace_slot_counts().unwrap_or_default();
         let mut active_name = String::new();
         let ws_items: Vec<WsItem> = ws_raw
             .into_iter()
@@ -1500,8 +1526,8 @@ impl App {
                     active_name = w.name.clone();
                 }
                 WsItem {
+                    slot_count: slot_counts.get(&w.id).copied().unwrap_or(0),
                     id: w.id,
-                    slot_count: self.db.workspace_slot_count(w.id).unwrap_or(0),
                     name: w.name.into(),
                     active,
                 }
@@ -1907,6 +1933,7 @@ impl App {
             "autostart" => {
                 let target = !native::is_autostart();
                 native::set_autostart(target)?;
+                self.autostart_cached = target;
                 next.autostart_asked = true;
                 next.write(&self.dir)?;
                 self.prefs = next;
@@ -2301,19 +2328,22 @@ impl App {
             let mut st = self.disk_models.borrow_mut();
             st.scan = None;
             st.tree_entries.clear();
+            st.tree_entries.shrink_to_fit();
             st.file_indices.clear();
+            st.file_indices.shrink_to_fit();
             st.ext_rows.clear();
+            st.ext_rows.shrink_to_fit();
             st.expanded.clear();
+            st.expanded.shrink_to_fit();
             st.dup_map.clear();
+            st.dup_map.shrink_to_fit();
         }
         self.disk_tm_buf = None;
         self.disk_zoom_idx = 0;
         self.disk_zoom_history.clear();
+        self.disk_zoom_history.shrink_to_fit();
         self.disk_selected_idx = None;
         self.disk_active_ext.clear();
-        self.icon_cache.clear();
-        self.pending_icon_keys.clear();
-        self.rack_dirty = true;
         ui.set_disk_selected_path("".into());
         ui.set_disk_selected_alloc("".into());
         ui.set_disk_selected_ext("".into());
@@ -2454,7 +2484,11 @@ impl App {
         let batch = self.keylogger.drain_pending();
         if !batch.is_empty() {
             self.db.insert_keylogs(&batch)?;
-            if ui.get_page() == 12 && ui.window().is_visible() {
+            if ui.get_page() == 12
+                && ui.window().is_visible()
+                && self.last_keylog_ui_sync.elapsed() >= Duration::from_secs(2)
+            {
+                self.last_keylog_ui_sync = Instant::now();
                 self.sync_keylog_view(ui)?;
             }
         }
@@ -2568,7 +2602,7 @@ impl App {
                 )
             })
         };
-        let Some(buf) = buf_opt else {
+        let Some(mut buf) = buf_opt else {
             self.disk_tm_buf = None;
             ui.set_disk_treemap_labels(model(Vec::new()));
             ui.set_disk_treemap_image(slint::Image::default());
@@ -2595,6 +2629,9 @@ impl App {
             })
             .collect();
         ui.set_disk_treemap_labels(model(labels));
+        // Free duplicate pixel/label buffers immediately; only hit-test rects are needed afterwards.
+        buf.rgba = Vec::new();
+        buf.labels = Vec::new();
         self.disk_tm_buf = Some(buf);
     }
     fn sync_disk_files(&mut self, ui: &MainWindow, filter: &str) {
@@ -2974,47 +3011,63 @@ impl App {
             2 => "Otomatis",
             _ => "Terang",
         };
-        let agenda_snap = match self.db.agenda_entries() {
-            Ok(list) => {
-                let pending_tasks: Vec<_> = list
-                    .iter()
-                    .filter(|e| e.kind != NOTE && !e.done)
-                    .collect();
-                let done_count = list.iter().filter(|e| e.kind != NOTE && e.done).count();
-                let note_titles: Vec<String> = list
-                    .iter()
-                    .filter(|e| e.kind == NOTE)
-                    .take(5)
-                    .map(|e| e.title.clone())
-                    .collect();
-                let mut s = format!(
-                    "{} belum selesai, {} selesai, {} catatan",
-                    pending_tasks.len(),
-                    done_count,
-                    list.iter().filter(|e| e.kind == NOTE).count()
-                );
-                if !pending_tasks.is_empty() {
-                    let preview: Vec<String> = pending_tasks
+        let allow_notes = self.prefs.ai.allow_notes;
+        let agenda_snap = if !allow_notes {
+            "(disembunyikan oleh izin privasi Catatan & Agenda)".into()
+        } else {
+            match self.db.agenda_entries() {
+                Ok(list) => {
+                    let pending_tasks: Vec<_> = list
                         .iter()
-                        .take(10)
-                        .map(|e| {
-                            let star = if e.star { "★" } else { "" };
-                            let due = if e.due > 0 {
-                                format!(" [{}]", store::local_time(e.due, "%d/%m %H:%M"))
-                            } else {
-                                String::new()
-                            };
-                            format!("#{} {}{}{}", e.id, star, e.title, due)
-                        })
+                        .filter(|e| e.kind != NOTE && !e.done)
                         .collect();
-                    s.push_str(&format!(" | Aktif: {}", preview.join("; ")));
+                    let done_count = list.iter().filter(|e| e.kind != NOTE && e.done).count();
+                    let note_titles: Vec<String> = list
+                        .iter()
+                        .filter(|e| e.kind == NOTE)
+                        .take(5)
+                        .map(|e| e.title.clone())
+                        .collect();
+                    let mut s = format!(
+                        "{} belum selesai, {} selesai, {} catatan",
+                        pending_tasks.len(),
+                        done_count,
+                        list.iter().filter(|e| e.kind == NOTE).count()
+                    );
+                    if !pending_tasks.is_empty() {
+                        // Show both newest modified tasks (incl. no-due items) and upcoming dated items.
+                        let mut newest = pending_tasks.clone();
+                        newest.sort_by(|a, b| b.changed.cmp(&a.changed));
+                        let mut chosen: Vec<_> = newest.into_iter().take(6).collect();
+                        for e in &pending_tasks {
+                            if chosen.len() >= 14 {
+                                break;
+                            }
+                            if !chosen.iter().any(|x| x.id == e.id) {
+                                chosen.push(*e);
+                            }
+                        }
+                        let preview: Vec<String> = chosen
+                            .into_iter()
+                            .map(|e| {
+                                let star = if e.star { "★" } else { "" };
+                                let due = if e.due > 0 {
+                                    format!(" [{}]", store::local_time(e.due, "%d/%m %H:%M"))
+                                } else {
+                                    String::new()
+                                };
+                                format!("#{} {}{}{}", e.id, star, e.title, due)
+                            })
+                            .collect();
+                        s.push_str(&format!(" | Aktif: {}", preview.join("; ")));
+                    }
+                    if !note_titles.is_empty() {
+                        s.push_str(&format!(" | Judul catatan: {}", note_titles.join(", ")));
+                    }
+                    s
                 }
-                if !note_titles.is_empty() {
-                    s.push_str(&format!(" | Judul catatan: {}", note_titles.join(", ")));
-                }
-                s
+                Err(_) => "gagal dibaca".into(),
             }
-            Err(_) => "gagal dibaca".into(),
         };
         let ws_names: String = self
             .db
@@ -3027,7 +3080,7 @@ impl App {
                 }
             })
             .unwrap_or_else(|_| "tidak tersedia".into());
-        let pins = windows::pinned_list().len();
+        let pins = windows::status().pinned;
         format!(
             "- Waktu lokal: {}\n\
              - Waktu kerja hari ini: {:02}j {:02}m (status: {}, target {} mnt)\n\
@@ -3090,6 +3143,7 @@ impl App {
             .collect::<Vec<_>>()
             .join("\n");
         self.ai_compact_cutoff_id = cutoff_id;
+        self.ai_compact_session = self.ai_active_session;
         ui.set_ai_busy(true);
         ui.set_ai_status("Meringkas konteks percakapan…".into());
         self.ai_turn_started = Some(Instant::now());
@@ -3123,7 +3177,10 @@ impl App {
             self.ai_active_session = sid;
             return self.sync_ai_view(ui);
         }
-        self.sync_ai_view(ui)?;
+        if self.ai_active_session <= 0 {
+            let sid = self.db.create_ai_session("Obrolan Baru")?;
+            self.ai_active_session = sid;
+        }
         let sid = self.ai_active_session;
         let ses = self.db.ai_session(sid)?.unwrap_or_default();
         let existing = self.db.ai_messages(sid)?;
@@ -3189,6 +3246,8 @@ impl App {
         self.ai_actions.clear();
         self.ai_trace.clear();
         self.ai_turn_started = Some(Instant::now());
+        self.ai_turn_session = sid;
+        self.ai_turn_mode = self.ai_mode;
         self.ai_pending_confirm = None;
         self.ai_from_island = from_island;
         ui.set_ai_has_confirm(false);
@@ -3221,9 +3280,14 @@ impl App {
                     tokens_in,
                     tokens_out,
                 }) => {
-                    let sid = self.ai_active_session;
+                    let sid = if self.ai_compact_session > 0 {
+                        self.ai_compact_session
+                    } else {
+                        self.ai_active_session
+                    };
                     let cutoff = self.ai_compact_cutoff_id;
                     self.ai_compact_rx = None;
+                    self.ai_compact_session = 0;
                     self.ai_turn_started = None;
                     ui.set_ai_busy(false);
                     ui.set_ai_busy_elapsed("".into());
@@ -3315,7 +3379,13 @@ impl App {
                     let t0 = Instant::now();
                     let (output_json, summary_pill) = self.execute_ai_tool(ui, &name, &args);
                     let ms = t0.elapsed().as_millis() as i64;
-                    let ok = !output_json.contains("\"error\"") && !output_json.contains("\"blocked\"");
+                    let ok = serde_json::from_str::<serde_json::Value>(&output_json)
+                        .map(|v| {
+                            v.get("error").is_none()
+                                && v.get("blocked").is_none()
+                                && v.get("ok") != Some(&serde_json::json!(false))
+                        })
+                        .unwrap_or(true);
                     let args_s: String = args.to_string().chars().take(120).collect();
                     let res_s: String = summary_pill
                         .clone()
@@ -3388,7 +3458,13 @@ impl App {
             .take()
             .map(|t| t.elapsed().as_millis() as i64)
             .unwrap_or(0);
-        let sid = self.ai_active_session;
+        let sid = if self.ai_turn_session > 0 {
+            self.ai_turn_session
+        } else {
+            self.ai_active_session
+        };
+        let turn_mode = self.ai_turn_mode;
+        self.ai_turn_session = 0;
         if sid > 0 {
             let tok_in = usage.prompt_tokens;
             let tok_out = usage.completion_tokens;
@@ -3402,7 +3478,7 @@ impl App {
                 tok_out,
                 duration_ms,
                 &self.prefs.ai.model,
-                self.ai_mode,
+                turn_mode,
             )?;
             let last_p = if last_prompt_tokens > 0 {
                 last_prompt_tokens
@@ -3510,7 +3586,7 @@ impl App {
         match name {
             "get_overview" => {
                 let sys = self.sysmon.snapshot();
-                let pins = windows::pinned_list().len();
+                let pins = windows::status().pinned;
                 let secs = self.focus.elapsed_secs(Instant::now());
                 let res = json!({
                     "day": self.day,
@@ -3541,9 +3617,15 @@ impl App {
                     .trim()
                     .to_lowercase();
                 let allow_notes = self.prefs.ai.allow_notes;
+                if !allow_notes {
+                    return (
+                        json!({ "blocked": true, "error": "Izin akses Catatan & Agenda sedang dimatikan di Pengaturan AI." }).to_string(),
+                        Some("✗ Diblokir izin privasi Agenda".into()),
+                    );
+                }
                 match self.db.agenda_entries() {
                     Ok(list) => {
-                        let items: Vec<_> = list
+                        let matched: Vec<_> = list
                             .into_iter()
                             .filter(|e| match filter {
                                 "task" => e.kind == TASK,
@@ -3557,15 +3639,20 @@ impl App {
                                 q.is_empty()
                                     || e.title.to_lowercase().contains(&q)
                                     || e.tag.to_lowercase().contains(&q)
-                                    || (allow_notes && e.body.to_lowercase().contains(&q))
+                                    || e.body.to_lowercase().contains(&q)
                             })
+                            .collect();
+                        let total = matched.len();
+                        let truncated = total > 40;
+                        let items: Vec<_> = matched
+                            .into_iter()
                             .take(40)
                             .map(|e| {
                                 json!({
                                     "id": e.id,
                                     "kind": match e.kind { NOTE => "note", ALARM => "reminder", _ => "task" },
                                     "title": e.title,
-                                    "body": if e.kind == NOTE && !allow_notes { "(disembunyikan izin privasi)".into() } else { e.body },
+                                    "body": e.body,
                                     "done": e.done,
                                     "star": e.star,
                                     "due": if e.due > 0 { store::local_time(e.due, "%Y-%m-%d %H:%M") } else { String::new() },
@@ -3575,12 +3662,21 @@ impl App {
                                 })
                             })
                             .collect();
-                        (json!({ "count": items.len(), "items": items }).to_string(), Some("✓ Baca daftar Agenda".into()))
+                        (
+                            json!({ "count": items.len(), "total": total, "truncated": truncated, "items": items }).to_string(),
+                            Some("✓ Baca daftar Agenda".into()),
+                        )
                     }
                     Err(e) => (json!({ "error": e.to_string() }).to_string(), None),
                 }
             }
             "save_agenda" => {
+                if !self.prefs.ai.allow_notes {
+                    return (
+                        json!({ "blocked": true, "error": "Izin akses Catatan & Agenda sedang dimatikan di Pengaturan AI." }).to_string(),
+                        Some("✗ Diblokir izin privasi Agenda".into()),
+                    );
+                }
                 let id = args.get("id").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
                 let kind_s = args.get("kind").and_then(|v| v.as_str()).unwrap_or("task");
                 let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("");
@@ -3607,18 +3703,27 @@ impl App {
                 };
                 let is_task = kind_s != "note";
                 match self.db.save_agenda(id, is_task, title, body, star, due, remind, tag, repeat) {
-                    Ok(()) => {
+                    Ok(saved_id) => {
                         let _ = self.refresh(ui);
                         let lbl = if id > 0 { "Ubah" } else { "Buat" };
                         (
-                            json!({ "ok": true, "title": title }).to_string(),
-                            Some(format!("✓ {lbl} {kind_s}: {title}")),
+                            json!({ "ok": true, "id": saved_id, "title": title }).to_string(),
+                            Some(format!("✓ {lbl} {kind_s} #{saved_id}: {title}")),
                         )
                     }
-                    Err(e) => (json!({ "error": e.to_string() }).to_string(), None),
+                    Err(e) => (
+                        json!({ "ok": false, "error": e.to_string() }).to_string(),
+                        Some(format!("✗ Gagal simpan {kind_s}: {e}")),
+                    ),
                 }
             }
             "toggle_task" => {
+                if !self.prefs.ai.allow_notes {
+                    return (
+                        json!({ "blocked": true, "error": "Izin akses Catatan & Agenda sedang dimatikan di Pengaturan AI." }).to_string(),
+                        Some("✗ Diblokir izin privasi Agenda".into()),
+                    );
+                }
                 let id = args.get("id").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
                 let day = self.day.clone();
                 match self.db.toggle(id, &day) {
@@ -3630,6 +3735,12 @@ impl App {
                 }
             }
             "delete_agenda" => {
+                if !self.prefs.ai.allow_notes {
+                    return (
+                        json!({ "blocked": true, "error": "Izin akses Catatan & Agenda sedang dimatikan di Pengaturan AI." }).to_string(),
+                        Some("✗ Diblokir izin privasi Agenda".into()),
+                    );
+                }
                 let id = args.get("id").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
                 match self.db.remove(id) {
                     Ok(Some(old)) => {
@@ -3712,7 +3823,9 @@ impl App {
                     notes.push("Tema diubah");
                 }
                 if save_prefs {
-                    let _ = prefs.write(&self.dir);
+                    if let Err(e) = prefs.write(&self.dir) {
+                        return (json!({ "ok": false, "error": e.to_string() }).to_string(), None);
+                    }
                     self.prefs = prefs;
                 }
                 self.sync_awake();
@@ -3720,14 +3833,16 @@ impl App {
                 self.sync_suasana(ui);
                 self.render_clock(ui);
                 self.sync_island(ui, false);
-                let pill = if notes.is_empty() {
-                    None
-                } else {
+                let ok = !notes.is_empty();
+                let pill = if ok {
                     Some(format!("✓ {}", notes.join(", ")))
+                } else {
+                    Some("✗ Tidak ada perintah fokus valid".into())
                 };
                 (
                     json!({
-                        "ok": true,
+                        "ok": ok,
+                        "error": if ok { serde_json::Value::Null } else { json!("Tidak ada parameter fokus valid yang diberikan.") },
                         "focus_running": self.focus.running(),
                         "elapsed_secs": self.focus.elapsed_secs(now),
                         "ambient_mode": self.prefs.ambient_mode,
@@ -3784,6 +3899,7 @@ impl App {
                 }
                 let mut next = self.prefs.audio.clone();
                 let mut summary = Vec::new();
+                let mut not_found = Vec::new();
                 if let Some(en) = args.get("enabled").and_then(|v| v.as_bool()) {
                     next.enabled = en;
                     summary.push(if en { "Router Audio nyala".into() } else { "Router Audio mati".into() });
@@ -3803,6 +3919,8 @@ impl App {
                         }
                         next.enabled = true;
                         summary.push(format!("Preset '{}'", preset.name));
+                    } else {
+                        not_found.push(format!("Preset '{pn}' tidak ditemukan"));
                     }
                 }
                 if let Some(oq) = args.get("output_query").and_then(|v| v.as_str()) {
@@ -3829,6 +3947,8 @@ impl App {
                             self.audio.set_delay(&oid, row.delay_ms);
                         }
                         summary.push(format!("Speaker '{oname}' diatur"));
+                    } else {
+                        not_found.push(format!("Speaker '{oq}' tidak ditemukan"));
                     }
                 }
                 if let Some(ma) = args.get("mute_all").and_then(|v| v.as_bool()) {
@@ -3839,7 +3959,11 @@ impl App {
                     }
                     summary.push(if ma { "Semua output bisu".into() } else { "Suara output dibuka".into() });
                 }
-                let _ = self.save_audio(ui, next);
+                if !summary.is_empty()
+                    && let Err(e) = self.save_audio(ui, next)
+                {
+                    return (json!({ "ok": false, "error": e.to_string() }).to_string(), None);
+                }
 
                 if let Some(aq) = args.get("app_query").and_then(|v| v.as_str()) {
                     let ql = aq.to_lowercase();
@@ -3858,15 +3982,23 @@ impl App {
                     }
                     if !matched.is_empty() {
                         summary.push(format!("Volume app '{}'", matched[0].name));
+                    } else {
+                        not_found.push(format!("Aplikasi '{aq}' tidak sedang memutar suara"));
                     }
                     self.sync_audio_sessions(ui);
                 }
-                let pill = if summary.is_empty() {
-                    Some("✓ Audio diperbarui".into())
-                } else {
+                let ok = not_found.is_empty() && !summary.is_empty();
+                let pill = if !summary.is_empty() && not_found.is_empty() {
                     Some(format!("✓ {}", summary.join(" · ")))
+                } else if !not_found.is_empty() {
+                    Some(format!("✗ {}", not_found.join(" · ")))
+                } else {
+                    None
                 };
-                (json!({ "ok": true, "summary": summary }).to_string(), pill)
+                (
+                    json!({ "ok": ok, "summary": summary, "not_found": not_found }).to_string(),
+                    pill,
+                )
             }
             "list_workspaces_and_windows" => {
                 let ws = self.db.workspaces().unwrap_or_default();
@@ -3894,6 +4026,7 @@ impl App {
             }
             "control_workspace_and_windows" => {
                 let mut notes = Vec::new();
+                let mut not_found = Vec::new();
                 if let Some(wname) = args.get("launch_workspace").and_then(|v| v.as_str()) {
                     let ql = wname.to_lowercase();
                     if let Ok(list) = self.db.workspaces()
@@ -3901,6 +4034,8 @@ impl App {
                     {
                         let _ = self.launch_workspace_id(ui, ws.id, &ws.name);
                         notes.push(format!("Buka Ruang Kerja '{}'", ws.name));
+                    } else {
+                        not_found.push(format!("Ruang Kerja '{wname}' tidak ditemukan"));
                     }
                 }
                 let mut prefs = self.prefs.clone();
@@ -3924,7 +4059,9 @@ impl App {
                 if opt_changed {
                     prefs.windows.normalize();
                     windows::configure(prefs.windows);
-                    let _ = prefs.write(&self.dir);
+                    if let Err(e) = prefs.write(&self.dir) {
+                        return (json!({ "ok": false, "error": e.to_string() }).to_string(), None);
+                    }
                     self.prefs = prefs;
                     notes.push("Opsi jendela diterapkan".into());
                 }
@@ -3934,21 +4071,32 @@ impl App {
                     notes.push("Semua sematan dilepas".into());
                 } else if let Some(ut) = args.get("unpin_title").and_then(|v| v.as_str()) {
                     let ql = ut.to_lowercase();
+                    let mut hit = false;
                     for p in windows::pinned_list() {
                         if p.title.to_lowercase().contains(&ql) {
                             windows::unpin_one(&p.hwnd);
                             notes.push(format!("Lepas pin '{}'", p.title));
+                            hit = true;
                         }
                     }
-                    self.island_pinned_count = windows::pinned_list().len();
+                    if !hit {
+                        not_found.push(format!("Jendela tersemat '{ut}' tidak ditemukan"));
+                    }
+                    self.island_pinned_count = windows::status().pinned.max(0) as usize;
                 }
                 self.sync_windows(ui);
-                let pill = if notes.is_empty() {
-                    None
-                } else {
+                let ok = not_found.is_empty() && !notes.is_empty();
+                let pill = if !not_found.is_empty() {
+                    Some(format!("✗ {}", not_found.join(" · ")))
+                } else if !notes.is_empty() {
                     Some(format!("✓ {}", notes.join(" · ")))
+                } else {
+                    None
                 };
-                (json!({ "ok": true, "notes": notes }).to_string(), pill)
+                (
+                    json!({ "ok": ok, "notes": notes, "not_found": not_found }).to_string(),
+                    pill,
+                )
             }
             "control_disk" => {
                 let act = args.get("action").and_then(|v| v.as_str()).unwrap_or("summary");
@@ -4053,12 +4201,20 @@ impl App {
             }
             "control_keylogger" => {
                 let act = args.get("action").and_then(|v| v.as_str()).unwrap_or("enable");
+                if act != "pause" && !self.prefs.ai.allow_keylogs {
+                    return (
+                        json!({ "blocked": true, "error": "Izin akses Ketikan sedang dimatikan di Pengaturan AI." }).to_string(),
+                        Some("✗ Diblokir izin privasi Ketikan".into()),
+                    );
+                }
                 match act {
                     "pause" => {
                         self.keylogger.set_enabled(false);
                         let mut p = self.prefs.clone();
                         p.keylogger_enabled = false;
-                        let _ = p.write(&self.dir);
+                        if let Err(e) = p.write(&self.dir) {
+                            return (json!({ "ok": false, "error": e.to_string() }).to_string(), None);
+                        }
                         self.prefs = p;
                         ui.set_keylog_enabled(false);
                         let _ = self.sync_keylog_view(ui);
@@ -4079,7 +4235,9 @@ impl App {
                         self.keylogger.set_enabled(true);
                         let mut p = self.prefs.clone();
                         p.keylogger_enabled = true;
-                        let _ = p.write(&self.dir);
+                        if let Err(e) = p.write(&self.dir) {
+                            return (json!({ "ok": false, "error": e.to_string() }).to_string(), None);
+                        }
                         self.prefs = p;
                         ui.set_keylog_enabled(true);
                         let _ = self.sync_keylog_view(ui);
@@ -4148,7 +4306,7 @@ impl App {
             if self.prefs.island_enabled && !matches!(self.island_alert_kind, 1 | 2) {
                 self.set_island_alert(3, &text, None, 3);
             }
-            self.island_pinned_count = windows::pinned_list().len();
+            self.island_pinned_count = windows::status().pinned.max(0) as usize;
             self.info(ui, &text, false);
             self.sync_windows(ui);
         }
@@ -4158,11 +4316,13 @@ impl App {
             return Ok(());
         }
         if flags & native::RESTORE != 0 {
+            island::reset_appbar_cache();
             self.native.add_icon();
             ui.set_tray_available(self.native.tray_ok);
             if !self.native.tray_ok {
                 ui.show()?;
             }
+            self.sync_island(ui, true);
         }
         if flags & native::SHOW != 0 {
             ui.show()?;
@@ -4180,7 +4340,6 @@ impl App {
                     self.clear_island_alert();
                     isl.set_ai_quick_open(true);
                     isl.set_mode(2);
-                    self.island_enter_at = None;
                     self.island_leave_at = None;
                     self.island_open_fg = island::foreground_hwnd();
                     self.sync_island(ui, true);
@@ -4220,8 +4379,7 @@ impl App {
             self.render_clock(ui);
         }
         if ui.get_page() == 10 && ui.window().is_visible() && self.prefs.audio.enabled {
-            let snap = self.audio.snapshot(&self.prefs.audio, &self.audio_devices);
-            ui.set_audio_level(snap.level);
+            ui.set_audio_level(self.audio.level(true));
         }
         self.poll_ai(ui)?;
         self.poll_bg_apps(ui);
@@ -4389,7 +4547,9 @@ impl App {
             ui.set_audio_error(snap.error);
         }
         let local = Local::now();
-        self.sync_suasana(ui);
+        if ui.window().is_visible() || local.minute() != self.last_clock_min {
+            self.sync_suasana(ui);
+        }
         if self.day != local.date_naive().to_string() {
             let secs = self.focus.elapsed_secs(now);
             if secs > 0 {
@@ -4402,9 +4562,13 @@ impl App {
             self.date(ui);
             self.render_clock(ui);
             self.refresh(ui)?;
-        } else if local.minute() == 0 && local.second() <= 1 {
-            self.date(ui);
-            self.refresh(ui)?;
+        } else if local.minute() == 0 {
+            let hk = (chrono::Datelike::day(&local), chrono::Timelike::hour(&local));
+            if self.last_hour_refresh != hk {
+                self.last_hour_refresh = hk;
+                self.date(ui);
+                self.refresh(ui)?;
+            }
         }
         if self.next_alarm.is_some_and(|t| t <= local.timestamp()) {
             let now_ts = local.timestamp();
@@ -4519,10 +4683,8 @@ fn start() -> Result<()> {
         disk_selected_idx: None,
         disk_active_ext: String::new(),
         island_ui: island_ui.as_weak(),
-        island_enter_at: None,
         island_leave_at: None,
         island_alert_until: None,
-        island_alert_started: None,
         island_alert_total_secs: 1.0,
         island_alert_alarm_id: None,
         island_alert_kind: 0,
@@ -4532,11 +4694,20 @@ fn start() -> Result<()> {
         island_open_fg: 0,
         island_next_reminder: None,
         island_pinned_count: 0,
-        island_anim_from: (468.0, 6.0),
-        island_anim_cur: (468.0, 6.0),
-        island_anim_target: (468.0, 6.0),
+        island_anim_from: (468.0, 28.0),
+        island_anim_cur: (468.0, 28.0),
+        island_anim_target: (468.0, 28.0),
         island_anim_start: None,
+        island_allow_focus: false,
+        island_morph_kick: None,
         island_last_geom: (0, 0, -1, false, false),
+        last_sys_gen: 0,
+        last_media_gen: 0,
+        last_keylog_gen: 0,
+        last_clock_min: u32::MAX,
+        last_hour_refresh: (u32::MAX, u32::MAX),
+        last_keylog_ui_sync: Instant::now(),
+        autostart_cached: native::is_autostart(),
         audio_sources: Vec::new(),
         audio_devices: Vec::new(),
         installed_apps: Vec::new(),
@@ -4569,8 +4740,11 @@ fn start() -> Result<()> {
         ai_actions: Vec::new(),
         ai_trace: Vec::new(),
         ai_turn_started: None,
+        ai_turn_session: 0,
+        ai_turn_mode: ai::MODE_AGENT,
         ai_compact_rx: None,
         ai_compact_cutoff_id: 0,
+        ai_compact_session: 0,
         ai_expanded_msgs: std::collections::HashSet::new(),
         ai_mode: ai::MODE_AGENT,
         ai_session_query: String::new(),
@@ -4581,7 +4755,10 @@ fn start() -> Result<()> {
     };
     ui.set_app_version(updater::APP_VERSION.into());
     ui.set_update_status(format!("Versi terpasang: v{}", updater::APP_VERSION).into());
-    app.prefs.write(&app.dir)?;
+    if !app.dir.join("pengaturan.toml").exists() {
+        let _ = app.prefs.write(&app.dir);
+    }
+    let _ = app.db.prune_old_keylogs(90);
     app.date(&ui);
     app.sync_suasana(&ui);
     app.sync_ambient();
@@ -5125,14 +5302,23 @@ fn start() -> Result<()> {
     });
     bind!(on_disk_pick_folder, || |app, ui| {
         if let Some(folder) = native::pick_folder() {
+            app.disk_scanner.cancel();
+            app.disk_watcher.stop();
+            ui.set_disk_watch_badge("".into());
             app.disk_custom_root = Some(folder.clone());
             app.refresh_disk_drives(ui);
             let idx = app.disk_drives.len() as i32;
             ui.set_disk_drive_index(idx);
             app.sync_disk_drive_header(ui, idx);
-            app.disk_models.borrow_mut().scan = None;
+            {
+                let mut st = app.disk_models.borrow_mut();
+                st.scan = None;
+                st.dup_map.clear();
+                st.expanded.clear();
+            }
+            app.disk_tm_buf = None;
+            app.disk_selected_idx = None;
             app.sync_disk_views(ui);
-            let _ = disk::trim_working_set();
             app.disk_scanner.start(folder);
             ui.set_disk_scanning(true);
             ui.set_disk_tab(0);
@@ -5145,9 +5331,18 @@ fn start() -> Result<()> {
             app.refresh_disk_drives(ui);
         }
         if let Some(target) = app.selected_disk_target(ui) {
-            app.disk_models.borrow_mut().scan = None;
+            app.disk_scanner.cancel();
+            app.disk_watcher.stop();
+            ui.set_disk_watch_badge("".into());
+            {
+                let mut st = app.disk_models.borrow_mut();
+                st.scan = None;
+                st.dup_map.clear();
+                st.expanded.clear();
+            }
+            app.disk_tm_buf = None;
+            app.disk_selected_idx = None;
             app.sync_disk_views(ui);
-            let _ = disk::trim_working_set();
             app.disk_scanner.start(target);
             ui.set_disk_scanning(true);
             ui.set_disk_scan_status("Menyiapkan pemindaian…".into());
@@ -5157,7 +5352,6 @@ fn start() -> Result<()> {
     });
     bind!(on_disk_cancel_scan, || |app, ui| {
         app.disk_scanner.cancel();
-        let _ = disk::trim_working_set();
         app.sync_disk_ram(ui);
         ui.set_disk_scan_status("Membatalkan pemindaian…".into());
         Ok(())
@@ -5196,9 +5390,18 @@ fn start() -> Result<()> {
             return Ok(());
         }
         let roots = app.disk_multi_roots.clone();
-        app.disk_models.borrow_mut().scan = None;
+        app.disk_scanner.cancel();
+        app.disk_watcher.stop();
+        ui.set_disk_watch_badge("".into());
+        {
+            let mut st = app.disk_models.borrow_mut();
+            st.scan = None;
+            st.dup_map.clear();
+            st.expanded.clear();
+        }
+        app.disk_tm_buf = None;
+        app.disk_selected_idx = None;
         app.sync_disk_views(ui);
-        let _ = disk::trim_working_set();
         app.disk_scanner.start_multi(roots);
         ui.set_disk_scanning(true);
         ui.set_disk_tab(0);
@@ -5208,6 +5411,9 @@ fn start() -> Result<()> {
     });
     bind!(on_disk_import_csv, || |app, ui| {
         if let Some(src) = native::pick_csv_open_path()? {
+            app.disk_scanner.cancel();
+            app.disk_watcher.stop();
+            ui.set_disk_watch_badge("".into());
             match disk_extra::import_csv(std::path::Path::new(&src)) {
                 Ok(scan) => {
                     app.disk_zoom_idx = 0;
@@ -5230,6 +5436,9 @@ fn start() -> Result<()> {
     });
     bind!(on_disk_open_mft, || |app, ui| {
         if let Some(src) = native::pick_mft_open_path()? {
+            app.disk_scanner.cancel();
+            app.disk_watcher.stop();
+            ui.set_disk_watch_badge("".into());
             match disk_sys::load_mft_dump(std::path::Path::new(&src)) {
                 Ok(scan) => {
                     app.disk_watcher.stop();
@@ -5760,15 +5969,46 @@ fn start() -> Result<()> {
         app.start_ai_turn(ui, &prompt, false)
     });
     bind!(on_ai_stop, || |app, ui| {
+        let was_active = app.ai_worker.is_some();
         if let Some(ref handle) = app.ai_worker {
             handle.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         }
+        let stop_sid = if app.ai_turn_session > 0 {
+            app.ai_turn_session
+        } else {
+            app.ai_active_session
+        };
+        let stop_actions = std::mem::take(&mut app.ai_actions);
+        let stop_trace = std::mem::take(&mut app.ai_trace);
+        let turn_mode = app.ai_turn_mode;
         app.ai_worker = None;
         app.ai_compact_rx = None;
         app.ai_turn_started = None;
+        app.ai_turn_session = 0;
+        app.ai_compact_session = 0;
         app.ai_pending_confirm = None;
-        app.ai_actions.clear();
-        app.ai_trace.clear();
+        if was_active && stop_sid > 0 {
+            let act_text = stop_actions.join("\n");
+            let trace_json = serde_json::to_string(&stop_trace).unwrap_or_default();
+            let note = if stop_actions.is_empty() {
+                "Dihentikan oleh pengguna."
+            } else {
+                "Dihentikan setelah menjalankan sebagian langkah di atas."
+            };
+            let _ = app.db.append_ai_message_ex(
+                stop_sid,
+                "assistant",
+                note,
+                &act_text,
+                &trace_json,
+                0,
+                0,
+                0,
+                &app.prefs.ai.model,
+                turn_mode,
+            );
+            let _ = app.sync_ai_view(ui);
+        }
         ui.set_ai_busy(false);
         ui.set_ai_busy_elapsed("".into());
         ui.set_ai_status("".into());
@@ -5779,6 +6019,10 @@ fn start() -> Result<()> {
         Ok(())
     });
     bind!(on_ai_set_mode, |mode| |app, ui| {
+        if app.ai_worker.is_some() {
+            app.info(ui, "Tunggu atau hentikan respons AI sebelum mengganti mode.", false);
+            return Ok(());
+        }
         app.ai_mode = mode.clamp(0, 2);
         if app.ai_active_session > 0 {
             app.db.set_ai_session_mode(app.ai_active_session, app.ai_mode)?;
@@ -6463,7 +6707,6 @@ fn start() -> Result<()> {
         if let Some(isl) = app.island_ui.upgrade() {
             isl.set_mode(0);
         }
-        app.island_enter_at = None;
         app.island_leave_at = None;
         app.sync_suasana(ui);
         app.sync_island(ui, true);
@@ -6481,14 +6724,8 @@ fn start() -> Result<()> {
             {
                 if inside {
                     app.island_leave_at = None;
-                    if isl.get_mode() == 0 {
-                        app.island_enter_at.get_or_insert_with(Instant::now);
-                    }
-                } else {
-                    app.island_enter_at = None;
-                    if isl.get_mode() == 1 && !isl.get_alert_active() {
-                        app.island_leave_at = Some(Instant::now());
-                    }
+                } else if isl.get_mode() == 1 && !isl.get_alert_active() {
+                    app.island_leave_at = Some(Instant::now());
                 }
             }
         });
@@ -6503,7 +6740,6 @@ fn start() -> Result<()> {
             {
                 let m = mode.clamp(0, 2);
                 isl.set_mode(m);
-                app.island_enter_at = None;
                 app.island_leave_at = None;
                 app.island_open_fg = if m == 2 {
                     island::foreground_hwnd()
@@ -6724,23 +6960,19 @@ fn start() -> Result<()> {
     timer.start(TimerMode::Repeated, Duration::from_millis(250), move || {
         with_app(&tick_state, &weak, App::tick)
     });
-    let morph_timer = Timer::default();
-    let morph_state = state.clone();
-    let morph_weak = ui.as_weak();
-    morph_timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
-        if let Ok(mut app) = morph_state.try_borrow_mut() {
-            #[cfg(not(feature = "ui-test"))]
-            if app.island_last_geom.3 && app.island_anim_start.is_none() {
-                app.island_enter_at = None;
+    let morph_timer = Rc::new(Timer::default());
+    let kick_mt = Rc::clone(&morph_timer);
+    let kick_state = state.clone();
+    state.borrow_mut().island_morph_kick = Some(Rc::new(move || {
+        let mt_stop = Rc::clone(&kick_mt);
+        let st = kick_state.clone();
+        kick_mt.start(TimerMode::Repeated, Duration::from_millis(16), move || {
+            let keep = st.try_borrow_mut().is_ok_and(|mut app| app.step_island_anim());
+            if !keep {
+                mt_stop.stop();
             }
-            if app.island_enter_at.is_some() {
-                app.check_island_hover(&morph_weak);
-            }
-            if app.island_anim_start.is_some() {
-                app.step_island_anim();
-            }
-        }
-    });
+        });
+    }));
     if std::env::args_os().any(|arg| arg == "--jendela") {
         ui.set_ws_tab(2);
         ui.invoke_navigate(5);

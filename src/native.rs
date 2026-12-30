@@ -574,6 +574,10 @@ pub fn chrome_profiles() -> Vec<ChromeProfile> {
 
 #[cfg(not(feature = "ui-test"))]
 pub fn chrome_profiles() -> Vec<ChromeProfile> {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::SystemTime;
+    static CACHE: OnceLock<Mutex<(Option<SystemTime>, Vec<ChromeProfile>)>> = OnceLock::new();
+
     let Some(local) = std::env::var_os("LOCALAPPDATA") else {
         return Vec::new();
     };
@@ -582,10 +586,21 @@ pub fn chrome_profiles() -> Vec<ChromeProfile> {
         .join("Chrome")
         .join("User Data")
         .join("Local State");
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    parse_chrome_profiles_json(&raw)
+    let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+    let cache = CACHE.get_or_init(|| Mutex::new((None, Vec::new())));
+    if let Ok(g) = cache.lock()
+        && g.0.is_some()
+        && g.0 == mtime
+    {
+        return g.1.clone();
+    }
+    let parsed = std::fs::read_to_string(&path)
+        .map(|raw| parse_chrome_profiles_json(&raw))
+        .unwrap_or_default();
+    if let Ok(mut g) = cache.lock() {
+        *g = (mtime, parsed.clone());
+    }
+    parsed
 }
 pub fn browse() -> Option<String> {
     let mut path = [0u16; 4096];
@@ -1156,6 +1171,9 @@ pub fn tint_titlebar(dark: bool) {
     };
     static LAST: AtomicI32 = AtomicI32::new(-1);
     let mode = if dark { 1 } else { 0 };
+    if LAST.load(Ordering::Relaxed) == mode {
+        return;
+    }
     unsafe {
         let hwnd = FindWindowW(null(), w!("Sorela"));
         let mut pid = 0;
@@ -1165,9 +1183,7 @@ pub fn tint_titlebar(dark: bool) {
         {
             return;
         }
-        if LAST.swap(mode, Ordering::Relaxed) == mode {
-            return;
-        }
+        LAST.store(mode, Ordering::Relaxed);
         let dark_val: i32 = mode;
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -1227,7 +1243,7 @@ pub fn extract_icons_batch(paths: &[String]) -> Vec<(String, Option<(u32, u32, V
     });
     paths
         .iter()
-        .map(|p| (p.trim().to_lowercase(), extract_icon_rgba(p)))
+        .map(|p| (p.trim().to_lowercase(), extract_icon_rgba_inner(p)))
         .collect()
 }
 
@@ -1243,6 +1259,26 @@ pub fn extract_icons_batch(paths: &[String]) -> Vec<(String, Option<(u32, u32, V
 /// Returns `None` for URLs or missing/unreadable targets; all GDI/icon handles are freed safely.
 #[cfg(not(feature = "ui-test"))]
 pub fn extract_icon_rgba(path: &str) -> Option<(u32, u32, Vec<u8>)> {
+    struct StaGuard(bool);
+    impl Drop for StaGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { windows::Win32::System::Com::CoUninitialize() };
+            }
+        }
+    }
+    let _sta = StaGuard(unsafe {
+        windows::Win32::System::Com::CoInitializeEx(
+            None,
+            windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+        )
+        .is_ok()
+    });
+    extract_icon_rgba_inner(path)
+}
+
+#[cfg(not(feature = "ui-test"))]
+fn extract_icon_rgba_inner(path: &str) -> Option<(u32, u32, Vec<u8>)> {
     let trimmed = path.trim();
     if trimmed.is_empty()
         || trimmed.starts_with("http://")
@@ -1267,21 +1303,6 @@ pub fn extract_icon_rgba(path: &str) -> Option<(u32, u32, Vec<u8>)> {
             }
         }
     }
-    struct StaGuard(bool);
-    impl Drop for StaGuard {
-        fn drop(&mut self) {
-            if self.0 {
-                unsafe { windows::Win32::System::Com::CoUninitialize() };
-            }
-        }
-    }
-    let _sta = StaGuard(unsafe {
-        windows::Win32::System::Com::CoInitializeEx(
-            None,
-            windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
-        )
-        .is_ok()
-    });
     unsafe {
         let mut shfi: SHFILEINFOW = std::mem::zeroed();
         let rc = SHGetFileInfoW(

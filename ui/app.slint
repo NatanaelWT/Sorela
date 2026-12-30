@@ -64,8 +64,12 @@ component FocusCard inherits Rectangle {
     callback open-settings();
     background: @linear-gradient(90deg, C.soft 0%, C.surface 100%);
     Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: C.line; }
-    HorizontalLayout {
-        x: 0px; y: 0px; width: parent.width; height: parent.height;
+    property <bool> narrow: root.width < 520px;
+    preferred-height: root.narrow ? fc-narrow.preferred-height : fc-wide.preferred-height;
+    height: self.preferred-height;
+    fc-wide := HorizontalLayout {
+        visible: !root.narrow;
+        x: 0px; y: 0px; width: parent.width;
         padding-left: 18px; padding-right: 18px; padding-top: 14px; padding-bottom: 14px;
         spacing: 14px; cross-axis-alignment: center;
         VerticalLayout {
@@ -157,6 +161,54 @@ component FocusCard inherits Rectangle {
             }
         }
     }
+    fc-narrow := VerticalLayout {
+        visible: root.narrow;
+        x: 0px; y: 0px; width: parent.width;
+        padding-left: 16px; padding-right: 16px; padding-top: 12px; padding-bottom: 12px;
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 8px; cross-axis-alignment: center;
+            Rectangle {
+                width: 6px; height: 6px; border-radius: 3px;
+                background: root.target-reached ? C.teal : (root.running ? C.amber : C.muted);
+            }
+            T {
+                text: root.target-reached ? "TARGET TERCAPAI" : (root.running ? "WAKTU KERJA · BERJALAN" : "WAKTU KERJA HARI INI");
+                color: root.target-reached ? C.teal : (root.running ? C.amber-fg : C.muted);
+                font-size: 9.5px; letter-spacing: 0.8px; font-weight: 700; horizontal-stretch: 1;
+            }
+            if root.badge != "" : Mono {
+                text: root.badge + (root.has-target ? (" · " + Math.round(root.progress * 100) + "%") : "");
+                color: root.target-reached ? C.teal : C.muted; font-size: 10.5px;
+            }
+        }
+        Mono { text: root.timer; color: C.ink; font-size: 28px; font-weight: 650; letter-spacing: -0.8px; }
+        Rectangle {
+            height: 3px; border-radius: 1.5px; background: C.track; clip: true;
+            Rectangle {
+                x: 0px; y: 0px; height: 3px; border-radius: 1.5px;
+                width: parent.width * max(root.running || root.elapsed-secs > 0 ? 0.02 : 0.0, min(1.0, root.has-target ? root.progress : (root.running ? 1.0 : 0.0)));
+                background: root.target-reached ? C.teal : C.amber;
+            }
+        }
+        HorizontalLayout {
+            height: 28px; spacing: 5px;
+            Btn { height: 28px; quiet: true; label: "-15m"; clicked => { root.command("focus-sub15"); } }
+            Btn {
+                height: 28px; accent: true;
+                glyph: root.running ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
+                label: root.running ? "Jeda" : (root.elapsed-secs > 0 ? "Lanjut" : "Mulai");
+                clicked => { root.command("play"); }
+            }
+            Btn { height: 28px; quiet: true; label: "+15m"; clicked => { root.command("focus-add15"); } }
+            Rectangle { horizontal-stretch: 1; }
+            Btn {
+                height: 28px; width: 28px; quiet: true;
+                glyph: @image-url("icons/settings.svg");
+                clicked => { root.open-settings(); }
+            }
+        }
+    }
 }
 
 component Section inherits HorizontalLayout {
@@ -215,7 +267,7 @@ export component MainWindow inherits Window {
     in-out property <int> ambient-volume: 45;
     in-out property <bool> ambient-follow: true;
     in-out property <bool> autostart: false;
-    in-out property <string> app-version: "0.7.0";
+    in-out property <string> app-version: "0.26.0";
     in-out property <bool> auto-check-updates: true;
     in-out property <string> update-repo: "NatanaelWT/Sorela";
     in-out property <string> update-status: "";
@@ -766,15 +818,16 @@ export component MainWindow inherits Window {
                         height: 26px; border-radius: 5px;
                         background: ai-hdr-t.has-hover ? C.hover : C.soft;
                         border-width: 1px; border-color: ai-hdr-t.has-hover ? C.teal : C.line;
-                        width: ai-hdr.preferred-width + 16px;
+                        width: min(190px, ai-hdr.preferred-width + 16px);
+                        clip: true;
                         ai-hdr-t := TouchArea {
                             mouse-cursor: pointer;
                             clicked => { root.ai-config-open = true; }
                         }
                         ai-hdr := Mono {
-                            x: 8px; y: 0px; height: parent.height;
+                            x: 8px; y: 0px; width: parent.width - 16px; height: parent.height;
                             text: root.ai-model;
-                            font-size: 10.5px; color: C.ink; vertical-alignment: center;
+                            font-size: 10.5px; color: C.ink; vertical-alignment: center; overflow: elide;
                         }
                     }
                     Btn { height: 26px; label: "Atur API"; clicked => { root.ai-config-open = true; } }
@@ -888,7 +941,7 @@ export component MainWindow inherits Window {
                     FocusCard {
                         height: 112px;
                         timer: root.timer;
-                        badge: root.focus-target-reached ? "Tercapai" : (root.focus-target-label == "" ? "Tanpa target" : "/ " + root.focus-target-label);
+                        badge: root.focus-target-reached ? "Tercapai" : (root.focus-target-label == "" ? "Tanpa target" : "Target " + root.focus-target-label);
                         ambient-label: root.ambient-mode == 1 ? "Hujan" : root.ambient-mode == 2 ? "Brown" : root.ambient-mode == 3 ? "Angin" : "";
                         ambient-mode: root.ambient-mode;
                         elapsed-secs: root.focus-elapsed-secs;
@@ -1498,17 +1551,18 @@ export component MainWindow inherits Window {
                                 spacing: 6px;
                                 SectionLabel { text: "PRIVASI & SISTEM"; }
                                 Panel {
-                                    height: 114px;
-                                    VerticalLayout {
-                                        padding-left: 16px; padding-right: 16px; padding-top: 2px; padding-bottom: 2px; spacing: 0px;
+                                    height: set-sys.preferred-height;
+                                    set-sys := VerticalLayout {
+                                        x: 0px; y: 0px; width: parent.width;
+                                        padding-left: 16px; padding-right: 16px; padding-top: 4px; padding-bottom: 4px; spacing: 0px;
                                         SwitchRow {
-                                            height: 54px; title: "Tetap aktif di system tray";
+                                            title: "Tetap aktif di system tray";
                                             detail: root.tray-available ? (!root.tray && root.island-enabled ? "Tray mati, Sorela Island menjaga aplikasi tetap aktif." : !root.tray ? "Tray mati. Tombol tutup akan keluar dari aplikasi." : "Tombol tutup sembunyikan jendela; timer tetap aktif.") : (root.island-enabled ? "Tray tidak tersedia; Sorela Island menjaga tetap aktif." : "Ikon tray tidak tersedia. Tombol tutup akan keluar.");
                                             on: root.tray && root.tray-available; clicked => { root.command("tray"); }
                                         }
                                         Rectangle { height: 1px; background: C.line; opacity: 0.7; }
                                         SwitchRow {
-                                            height: 54px; title: "Mulai bersama Windows";
+                                            title: "Mulai bersama Windows";
                                             detail: "Jalankan Sorela otomatis di system tray saat login.";
                                             on: root.autostart; clicked => { root.command("autostart"); }
                                         }
@@ -1523,31 +1577,31 @@ export component MainWindow inherits Window {
                                     if root.quiet-active : Chip { label: "Jam tenang aktif"; fg: C.amber-fg; bg: C.amber-bg; }
                                 }
                                 Panel {
-                                    height: root.quiet-hours ? 156px : 114px;
-                                    VerticalLayout {
+                                    height: set-mood.preferred-height;
+                                    set-mood := VerticalLayout {
+                                        x: 0px; y: 0px; width: parent.width;
                                         padding-left: 16px; padding-right: 16px; padding-top: 10px; padding-bottom: 10px; spacing: 8px;
-                                        HorizontalLayout {
-                                            height: 36px; cross-axis-alignment: center; spacing: 12px;
+                                        VerticalLayout {
+                                            spacing: 6px;
                                             VerticalLayout {
-                                                horizontal-stretch: 1; alignment: center; spacing: 1px;
+                                                spacing: 1px;
                                                 T { text: "Tema tampilan"; font-weight: 600; font-size: 13px; }
-                                                T { text: "Otomatis sore aktif pukul 17:30–05:30"; font-size: 11.5px; color: C.muted; }
+                                                T { text: "Otomatis sore aktif pukul 17:30–05:30"; font-size: 11.5px; color: C.muted; wrap: word-wrap; }
                                             }
-                                            SegTrack {
-                                                SegBtn { label: "Terang"; active: root.theme-mode == 0; clicked => { root.set-theme-mode(0); } }
-                                                SegBtn { label: "Gelap"; active: root.theme-mode == 1; clicked => { root.set-theme-mode(1); } }
-                                                SegBtn { label: "Otomatis"; active: root.theme-mode == 2; clicked => { root.set-theme-mode(2); } }
+                                            HorizontalLayout {
+                                                alignment: start;
+                                                SegTrack {
+                                                    SegBtn { label: "Terang"; active: root.theme-mode == 0; clicked => { root.set-theme-mode(0); } }
+                                                    SegBtn { label: "Gelap"; active: root.theme-mode == 1; clicked => { root.set-theme-mode(1); } }
+                                                    SegBtn { label: "Otomatis"; active: root.theme-mode == 2; clicked => { root.set-theme-mode(2); } }
+                                                }
                                             }
                                         }
                                         Rectangle { height: 1px; background: C.line; opacity: 0.7; }
-                                        HorizontalLayout {
-                                            height: 40px; cross-axis-alignment: center; spacing: 12px;
-                                            VerticalLayout {
-                                                horizontal-stretch: 1; alignment: center; spacing: 1px;
-                                                T { text: "Jam tenang"; font-weight: 600; font-size: 13px; }
-                                                T { text: "Redam chime timer dan notifikasi selama rentang aktif."; font-size: 11.5px; color: C.muted; }
-                                            }
-                                            Toggle { on: root.quiet-hours; toggle => { root.command("quiet-hours"); } }
+                                        SwitchRow {
+                                            title: "Jam tenang";
+                                            detail: "Redam chime timer dan notifikasi selama rentang aktif.";
+                                            on: root.quiet-hours; clicked => { root.command("quiet-hours"); }
                                         }
                                         if root.quiet-hours : HorizontalLayout {
                                             height: 30px; spacing: 8px; cross-axis-alignment: center; alignment: end;
@@ -1572,8 +1626,9 @@ export component MainWindow inherits Window {
                                 spacing: 6px;
                                 SectionLabel { text: "DATA LOKAL"; }
                                 Panel {
-                                    height: 54px;
-                                    VerticalLayout {
+                                    height: set-data.preferred-height;
+                                    set-data := VerticalLayout {
+                                        x: 0px; y: 0px; width: parent.width;
                                         padding-left: 16px; padding-right: 16px; padding-top: 12px; padding-bottom: 12px;
                                         HorizontalLayout {
                                             height: 30px; cross-axis-alignment: center; spacing: 10px;
@@ -1591,33 +1646,34 @@ export component MainWindow inherits Window {
                                 spacing: 6px;
                                 SectionLabel { text: "SORELA ISLAND"; }
                                 Panel {
-                                    height: root.island-enabled ? 206px : 62px;
-                                    VerticalLayout {
-                                        padding-left: 16px; padding-right: 16px; padding-top: 4px; padding-bottom: 6px; spacing: 0px;
+                                    height: set-isl.preferred-height;
+                                    set-isl := VerticalLayout {
+                                        x: 0px; y: 0px; width: parent.width;
+                                        padding-left: 16px; padding-right: 16px; padding-top: 4px; padding-bottom: 8px; spacing: 0px;
                                         SwitchRow {
-                                            height: 52px; title: "Tampilkan Sorela Island";
+                                            title: "Tampilkan Sorela Island";
                                             detail: "Bilah atas lengkap 28 px di Monitor 1 (aplikasi otomatis di bawahnya).";
                                             on: root.island-enabled; clicked => { root.command("island-enabled"); }
                                         }
                                         if root.island-enabled : Rectangle { height: 1px; background: C.line; opacity: 0.7; }
                                         if root.island-enabled : SwitchRow {
-                                            height: 48px; title: "Sembunyikan saat fullscreen asli";
+                                            title: "Sembunyikan saat fullscreen asli";
                                             detail: "Tetap tampil di atas Chrome; sembunyi saat F11/game layar penuh.";
                                             on: root.island-hide-fullscreen; clicked => { root.command("island-hide-fullscreen"); }
                                         }
                                         if root.island-enabled : Rectangle { height: 1px; background: C.line; opacity: 0.7; }
                                         if root.island-enabled : SwitchRow {
-                                            height: 48px; title: "Kontrol media Windows (SMTC)";
+                                            title: "Kontrol media Windows (SMTC)";
                                             detail: "Progres & kontrol media Spotify, Chrome, Edge, atau VLC.";
                                             on: root.island-show-media; clicked => { root.command("island-show-media"); }
                                         }
                                         if root.island-enabled : Rectangle { height: 1px; background: C.line; opacity: 0.7; }
                                         if root.island-enabled : HorizontalLayout {
-                                            height: 42px; cross-axis-alignment: center; spacing: 8px;
+                                            min-height: 44px; padding-top: 6px; padding-bottom: 4px; cross-axis-alignment: center; spacing: 8px;
                                             VerticalLayout {
                                                 horizontal-stretch: 1; alignment: center; spacing: 1px;
-                                                T { text: "Shortcut Chat AI Cepat"; font-size: 12px; font-weight: 600; }
-                                                T { text: "Buka / tutup kotak chat AI Sorela Island dari aplikasi mana pun."; font-size: 10.5px; color: C.muted; }
+                                                T { text: "Shortcut Chat AI Cepat"; font-size: 12.5px; font-weight: 600; }
+                                                T { text: "Buka / tutup kotak chat AI Island dari aplikasi mana pun."; font-size: 11px; color: C.muted; wrap: word-wrap; }
                                             }
                                             Keycap { label: "Alt + Q"; }
                                         }
@@ -1628,19 +1684,20 @@ export component MainWindow inherits Window {
                                 spacing: 6px;
                                 SectionLabel { text: "PEMBARUAN (GITHUB RELEASES)"; }
                                 Panel {
-                                    height: root.update-installing ? 128px : 112px;
-                                    VerticalLayout {
-                                        padding-left: 16px; padding-right: 16px; padding-top: 8px; padding-bottom: 10px; spacing: 8px;
+                                    height: set-upd.preferred-height;
+                                    set-upd := VerticalLayout {
+                                        x: 0px; y: 0px; width: parent.width;
+                                        padding-left: 16px; padding-right: 16px; padding-top: 6px; padding-bottom: 12px; spacing: 8px;
                                         SwitchRow {
-                                            height: 48px; title: "Cek update otomatis";
+                                            title: "Cek update otomatis";
                                             detail: "Cek rilis baru dari GitHub (" + root.update-repo + ") saat dibuka.";
                                             on: root.auto-check-updates; clicked => { root.command("auto-update"); }
                                         }
                                         Rectangle { height: 1px; background: C.line; opacity: 0.7; }
                                         HorizontalLayout {
-                                            height: 30px; cross-axis-alignment: center; spacing: 8px;
+                                            min-height: 30px; cross-axis-alignment: center; spacing: 8px;
                                             T {
-                                                text: root.update-status; font-size: 11.5px; horizontal-stretch: 1;
+                                                text: root.update-status; font-size: 11.5px; horizontal-stretch: 1; wrap: word-wrap;
                                                 color: root.update-available || root.update-installing ? C.teal : C.muted;
                                             }
                                             Btn {
@@ -1733,8 +1790,8 @@ export component MainWindow inherits Window {
         background: #07090d8c;
         TouchArea { }
         Panel {
-            width: root.agenda-edit && root.popup == 1 ? 630px : root.edit-kind == 5 && root.popup == 1 ? 610px : 500px;
-            height: root.popup == 2 ? 212px : root.agenda-edit ? (root.draft-remind ? 626px : 578px) : root.edit-kind == 5 ? (root.draft-is-chrome ? 566px : 480px) : 384px;
+            width: min(root.agenda-edit && root.popup == 1 ? 630px : root.edit-kind == 5 && root.popup == 1 ? 610px : 500px, parent.width - 28px);
+            height: min(root.popup == 2 ? 212px : root.agenda-edit ? (root.draft-remind ? 620px : 574px) : root.edit-kind == 5 ? (root.draft-is-chrome ? 560px : 480px) : 384px, parent.height - 28px);
             VerticalLayout {
                 padding: 20px; spacing: 10px;
                 HorizontalLayout {

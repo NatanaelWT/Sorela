@@ -93,30 +93,34 @@ component MenuItemRow inherits Rectangle {
     in property <color> ink: C.ink;
     in property <color> muted: C.muted;
     in property <color> hover-bg: C.hover;
+    in property <color> accent-col: C.teal;
+    in property <color> danger-col: C.coral;
+    in property <color> danger-bg-col: C.danger-bg;
+    in property <color> check-ink: #ffffff;
     callback clicked();
     height: 25px; border-radius: 5px;
-    background: root.enabled && ta.has-hover ? (root.danger ? C.danger-bg : root.hover-bg) : transparent;
+    background: root.enabled && ta.has-hover ? (root.danger ? root.danger-bg-col : root.hover-bg) : transparent;
     HorizontalLayout {
         x: 8px; y: 0px; width: parent.width - 16px; height: parent.height;
         spacing: 7px; cross-axis-alignment: center;
         if !root.is-check : Text {
             width: 12px; text: root.checked ? "✓" : "";
-            font-size: 10.5px; font-weight: 700; color: C.teal; vertical-alignment: center;
+            font-size: 10.5px; font-weight: 700; color: root.accent-col; vertical-alignment: center;
         }
         if root.is-check : Rectangle {
             width: 13px; height: 13px; border-radius: 3px;
-            background: root.checked ? C.teal : transparent;
-            border-width: 1px; border-color: root.checked ? C.teal : root.muted;
+            background: root.checked ? root.accent-col : transparent;
+            border-width: 1px; border-color: root.checked ? root.accent-col : root.muted;
             Text {
                 x: 0px; y: -0.5px; width: parent.width; height: parent.height;
                 text: root.checked ? "✓" : ""; font-size: 9px; font-weight: 800;
-                color: #0b1110; horizontal-alignment: center; vertical-alignment: center;
+                color: root.check-ink; horizontal-alignment: center; vertical-alignment: center;
             }
         }
         Text {
             horizontal-stretch: 1; text: root.label;
             font-size: 11px;
-            color: !root.enabled ? root.muted : (root.danger ? C.coral : root.ink);
+            color: !root.enabled ? root.muted : (root.danger ? root.danger-col : root.ink);
             opacity: root.enabled ? 1.0 : 0.55;
             vertical-alignment: center; overflow: elide;
         }
@@ -143,14 +147,17 @@ component MiniChip inherits Rectangle {
     in property <color> active-border: C.teal;
     callback clicked();
     height: 22px;
-    width: row.preferred-width + 14px;
+    width: lbl.preferred-width + (root.has-arrow ? 15px : 0px) + 18px;
+    horizontal-stretch: 0;
     border-radius: 5px;
     background: root.active ? root.active-bg : (ta.has-hover ? root.hover-bg : root.bg);
     border-width: 1px;
     border-color: root.active ? root.active-border : root.border;
     row := HorizontalLayout {
-        x: 7px; y: 0px; height: parent.height; spacing: 4px; cross-axis-alignment: center;
-        Text {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        padding-left: 8px; padding-right: 8px;
+        spacing: 4px; cross-axis-alignment: center; alignment: center;
+        lbl := Text {
             text: root.label; font-size: 10px; font-weight: root.active ? 700 : 550;
             color: root.active ? root.active-fg : root.fg;
             vertical-alignment: center;
@@ -327,6 +334,12 @@ export component DiskPanel inherits Rectangle {
     property <color> hov-bg: root.classic-theme ? #e6f2fc : C.hover;
     property <color> alt-bg: root.classic-theme ? #f6f8fa : (C.dark ? #1c212844 : #e6eaf066);
     property <color> acc-col: root.classic-theme ? #0f62b8 : C.teal;
+    property <color> track-col: root.classic-theme ? #dde2e8 : C.track;
+    property <color> danger-col: root.classic-theme ? #b3261e : C.coral;
+    property <color> danger-bg-col: root.classic-theme ? #fee2e2 : C.danger-bg;
+    property <color> warn-bg-col: root.classic-theme ? #fef3c7 : C.amber-bg;
+    property <color> warn-fg-col: root.classic-theme ? #92400e : C.amber-fg;
+    property <color> warn-bd-col: root.classic-theme ? #d97706 : C.amber;
     property <color> chip-act-bg: root.classic-theme ? #0f62b8 : C.pale;
     property <color> chip-act-fg: root.classic-theme ? #ffffff : C.teal;
     property <color> chip-act-bd: root.classic-theme ? #0a4b8f : C.teal;
@@ -442,11 +455,12 @@ export component DiskPanel inherits Rectangle {
             }
         }
 
-        // ── Row 2: 2-Tier Unclipped Telemetry + Tab Switcher + Panel Toggles ──
+        // ── Row 2: Responsive Telemetry + Tab Switcher + Panel Toggles ──
         Rectangle {
-            height: 44px; border-radius: 7px;
+            property <bool> narrow-bar: root.width < 900px;
+            height: self.narrow-bar ? 70px : 44px; border-radius: 7px;
             background: root.bg-surf; border-width: 1px; border-color: root.bd-line;
-            HorizontalLayout {
+            if !self.narrow-bar : HorizontalLayout {
                 x: 10px; y: 0px; width: parent.width - 18px; height: parent.height;
                 spacing: 10px; cross-axis-alignment: center;
                 VerticalLayout {
@@ -459,7 +473,7 @@ export component DiskPanel inherits Rectangle {
                         }
                         if root.watch-badge != "" : MiniChip {
                             height: 17px; label: root.watch-badge; active: true;
-                            active-bg: C.amber-bg; active-fg: C.amber-fg; active-border: C.amber;
+                            active-bg: root.warn-bg-col; active-fg: root.warn-fg-col; active-border: root.warn-bd-col;
                             clicked => { root.start-scan(); }
                         }
                         if root.ram-label != "" : Mono { text: root.ram-label; font-size: 9.5px; color: root.acc-col; }
@@ -506,6 +520,70 @@ export component DiskPanel inherits Rectangle {
                     }
                     MiniChip {
                         label: "Klasik"; active: root.classic-theme;
+                        bg: root.bg-sub; hover-bg: root.hov-bg; border: root.bd-line; fg: root.fg-mut;
+                        active-bg: root.chip-act-bg; active-fg: root.chip-act-fg; active-border: root.chip-act-bd;
+                        clicked => { root.set-option("classic", root.classic-theme ? 0 : 1); }
+                    }
+                }
+            }
+            if self.narrow-bar : VerticalLayout {
+                x: 10px; y: 5px; width: parent.width - 20px; height: parent.height - 10px;
+                spacing: 4px; alignment: center;
+                HorizontalLayout {
+                    spacing: 8px; cross-axis-alignment: center;
+                    Text {
+                        text: root.scan-status; font-size: 10px; font-weight: 600;
+                        color: root.fg-ink; horizontal-stretch: 1; overflow: elide;
+                    }
+                    if root.watch-badge != "" : MiniChip {
+                        height: 17px; label: root.watch-badge; active: true;
+                        active-bg: root.warn-bg-col; active-fg: root.warn-fg-col; active-border: root.warn-bd-col;
+                        clicked => { root.start-scan(); }
+                    }
+                    if root.ram-label != "" : Mono { text: root.ram-label; font-size: 9.5px; color: root.acc-col; }
+                }
+                HorizontalLayout {
+                    spacing: 8px; cross-axis-alignment: center;
+                    Rectangle {
+                        horizontal-stretch: 1; min-width: 48px; height: 4px; border-radius: 2px;
+                        background: root.classic-theme ? #dde2e8 : C.track; clip: true;
+                        Rectangle {
+                            x: 0px; y: 0px; height: parent.height; border-radius: 2px;
+                            width: parent.width * max(root.scanning ? 0.16 : 0.0, min(1.0, root.drive-used-ratio));
+                            background: root.scanning ? C.amber : (root.drive-used-ratio >= 0.88 ? C.coral : (root.drive-used-ratio >= 0.72 ? C.amber : root.acc-col));
+                        }
+                    }
+                    if root.drive-summary != "" : Mono { text: root.drive-summary; font-size: 9px; color: root.fg-mut; }
+                }
+                HorizontalLayout {
+                    spacing: 4px; cross-axis-alignment: center;
+                    MiniChip {
+                        height: 21px; label: "Pohon"; active: root.tab == 0;
+                        bg: root.bg-sub; hover-bg: root.hov-bg; border: root.bd-line; fg: root.fg-ink;
+                        active-bg: root.chip-act-bg; active-fg: root.chip-act-fg; active-border: root.chip-act-bd;
+                        clicked => { root.tab = 0; }
+                    }
+                    MiniChip {
+                        height: 21px; label: "Berkas"; active: root.tab == 1;
+                        bg: root.bg-sub; hover-bg: root.hov-bg; border: root.bd-line; fg: root.fg-ink;
+                        active-bg: root.chip-act-bg; active-fg: root.chip-act-fg; active-border: root.chip-act-bd;
+                        clicked => { root.tab = 1; }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    MiniChip {
+                        height: 21px; label: "Treemap"; active: root.show-treemap;
+                        bg: root.bg-sub; hover-bg: root.hov-bg; border: root.bd-line; fg: root.fg-mut;
+                        active-bg: root.chip-act-bg; active-fg: root.chip-act-fg; active-border: root.chip-act-bd;
+                        clicked => { root.set-option("treemap", root.show-treemap ? 0 : 1); }
+                    }
+                    MiniChip {
+                        height: 21px; label: "Tipe File"; active: root.show-file-types;
+                        bg: root.bg-sub; hover-bg: root.hov-bg; border: root.bd-line; fg: root.fg-mut;
+                        active-bg: root.chip-act-bg; active-fg: root.chip-act-fg; active-border: root.chip-act-bd;
+                        clicked => { root.set-option("filetypes", root.show-file-types ? 0 : 1); }
+                    }
+                    MiniChip {
+                        height: 21px; label: "Klasik"; active: root.classic-theme;
                         bg: root.bg-sub; hover-bg: root.hov-bg; border: root.bd-line; fg: root.fg-mut;
                         active-bg: root.chip-act-bg; active-fg: root.chip-act-fg; active-border: root.chip-act-bd;
                         clicked => { root.set-option("classic", root.classic-theme ? 0 : 1); }
@@ -573,12 +651,13 @@ export component DiskPanel inherits Rectangle {
             property <length> div-h: root.show-treemap ? 6px : 0px;
             property <length> top-h: max(120px, self.height - tm-h - div-h);
 
-            // Top Half: Tree Table + Optional File Types Side Panel
+            // Top Half: Tree Table + Optional File Types Side Panel (auto-collapses below 780px so Folder column stays wide)
             top-row := Rectangle {
                 x: 0px; y: 0px; width: parent.width; height: split-area.top-h;
-                property <length> side-w: root.show-file-types ? max(210px, min(480px, root.ext-w)) : 0px;
-                property <length> vdiv-w: root.show-file-types ? 6px : 0px;
-                property <length> tree-w: max(360px, self.width - side-w - vdiv-w);
+                property <bool> show-ft: root.show-file-types && self.width >= 760px;
+                property <length> side-w: self.show-ft ? min(self.width * 0.40, max(210px, min(420px, root.ext-w))) : 0px;
+                property <length> vdiv-w: self.show-ft ? 6px : 0px;
+                property <length> tree-w: max(300px, self.width - side-w - vdiv-w);
 
                 // Tree View Panel (9 sortable columns, uncapped virtual model)
                 Rectangle {
@@ -620,16 +699,16 @@ export component DiskPanel inherits Rectangle {
                         Rectangle {
                             height: 21px; background: root.bg-sub;
                             HorizontalLayout {
-                                x: 6px; y: 0px; width: parent.width - 12px; height: parent.height; spacing: 2px;
+                                x: 6px; y: 0px; width: parent.width - 12px; height: parent.height; spacing: 6px;
                                 SortHdr { horizontal-stretch: 1; label: "Folder"; sort-id: 0; active-col: root.tree-sort-col; desc: root.tree-sort-desc; fg: root.fg-mut; active-fg: root.acc-col; hover-bg: root.hov-bg; halign: left; clicked(c) => { root.sort-tree(c); } }
                                 SortHdr { width: 64px; label: "% Induk"; sort-id: 1; active-col: root.tree-sort-col; desc: root.tree-sort-desc; fg: root.fg-mut; active-fg: root.acc-col; hover-bg: root.hov-bg; halign: center; clicked(c) => { root.sort-tree(c); } }
                                 SortHdr { width: 58px; label: "Ukuran"; sort-id: 2; active-col: root.tree-sort-col; desc: root.tree-sort-desc; fg: root.fg-mut; active-fg: root.acc-col; hover-bg: root.hov-bg; clicked(c) => { root.sort-tree(c); } }
                                 SortHdr { width: 58px; label: "Alokasi"; sort-id: 3; active-col: root.tree-sort-col; desc: root.tree-sort-desc; fg: root.fg-mut; active-fg: root.acc-col; hover-bg: root.hov-bg; clicked(c) => { root.sort-tree(c); } }
-                                SortHdr { width: 42px; label: "Item"; sort-id: 4; active-col: root.tree-sort-col; desc: root.tree-sort-desc; fg: root.fg-mut; active-fg: root.acc-col; hover-bg: root.hov-bg; clicked(c) => { root.sort-tree(c); } }
-                                SortHdr { width: 42px; label: "File"; sort-id: 5; active-col: root.tree-sort-col; desc: root.tree-sort-desc; fg: root.fg-mut; active-fg: root.acc-col; hover-bg: root.hov-bg; clicked(c) => { root.sort-tree(c); } }
-                                SortHdr { width: 42px; label: "Folder"; sort-id: 6; active-col: root.tree-sort-col; desc: root.tree-sort-desc; fg: root.fg-mut; active-fg: root.acc-col; hover-bg: root.hov-bg; clicked(c) => { root.sort-tree(c); } }
-                                SortHdr { width: 80px; label: "Diubah"; sort-id: 7; active-col: root.tree-sort-col; desc: root.tree-sort-desc; fg: root.fg-mut; active-fg: root.acc-col; hover-bg: root.hov-bg; clicked(c) => { root.sort-tree(c); } }
-                                SortHdr { width: 32px; label: "Atr"; sort-id: 8; active-col: root.tree-sort-col; desc: root.tree-sort-desc; fg: root.fg-mut; active-fg: root.acc-col; hover-bg: root.hov-bg; halign: center; clicked(c) => { root.sort-tree(c); } }
+                                if top-row.tree-w >= 570px : SortHdr { width: 42px; label: "Item"; sort-id: 4; active-col: root.tree-sort-col; desc: root.tree-sort-desc; fg: root.fg-mut; active-fg: root.acc-col; hover-bg: root.hov-bg; clicked(c) => { root.sort-tree(c); } }
+                                if top-row.tree-w >= 625px : SortHdr { width: 42px; label: "File"; sort-id: 5; active-col: root.tree-sort-col; desc: root.tree-sort-desc; fg: root.fg-mut; active-fg: root.acc-col; hover-bg: root.hov-bg; clicked(c) => { root.sort-tree(c); } }
+                                if top-row.tree-w >= 675px : SortHdr { width: 42px; label: "Folder"; sort-id: 6; active-col: root.tree-sort-col; desc: root.tree-sort-desc; fg: root.fg-mut; active-fg: root.acc-col; hover-bg: root.hov-bg; clicked(c) => { root.sort-tree(c); } }
+                                if top-row.tree-w >= 520px : SortHdr { width: 92px; label: "Diubah"; sort-id: 7; active-col: root.tree-sort-col; desc: root.tree-sort-desc; fg: root.fg-mut; active-fg: root.acc-col; hover-bg: root.hov-bg; clicked(c) => { root.sort-tree(c); } }
+                                if top-row.tree-w >= 720px : SortHdr { width: 32px; label: "Atr"; sort-id: 8; active-col: root.tree-sort-col; desc: root.tree-sort-desc; fg: root.fg-mut; active-fg: root.acc-col; hover-bg: root.hov-bg; halign: center; clicked(c) => { root.sort-tree(c); } }
                             }
                             Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: root.bd-line; }
                         }
@@ -662,7 +741,7 @@ export component DiskPanel inherits Rectangle {
                                 }
                                 HorizontalLayout {
                                     x: 6px; y: 0px; width: parent.width - 12px; height: parent.height;
-                                    spacing: 2px; cross-axis-alignment: center;
+                                    spacing: 6px; cross-axis-alignment: center;
                                     HorizontalLayout {
                                         horizontal-stretch: 1; spacing: 3px; cross-axis-alignment: center;
                                         Rectangle { width: min(row.depth, 12) * 10px; }
@@ -705,11 +784,11 @@ export component DiskPanel inherits Rectangle {
                                     }
                                     Text { text: row.size-label; width: 58px; font-family: "Cascadia Mono"; font-size: 9px; color: root.fg-ink; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
                                     Text { text: row.alloc-label; width: 58px; font-family: "Cascadia Mono"; font-size: 9px; font-weight: 600; color: root.use-allocated ? root.acc-col : root.fg-mut; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
-                                    Text { text: row.items-label; width: 42px; font-family: "Cascadia Mono"; font-size: 8.8px; color: root.fg-mut; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
-                                    Text { text: row.files-label; width: 42px; font-family: "Cascadia Mono"; font-size: 8.8px; color: root.fg-mut; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
-                                    Text { text: row.folders-label; width: 42px; font-family: "Cascadia Mono"; font-size: 8.8px; color: root.fg-mut; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
-                                    Text { text: row.modified; width: 80px; font-family: "Cascadia Mono"; font-size: 8.5px; color: root.fg-mut; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
-                                    Text { text: row.attrs; width: 32px; font-family: "Cascadia Mono"; font-size: 8.5px; color: root.fg-mut; horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
+                                    if top-row.tree-w >= 570px : Text { text: row.items-label; width: 42px; font-family: "Cascadia Mono"; font-size: 8.8px; color: root.fg-mut; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
+                                    if top-row.tree-w >= 625px : Text { text: row.files-label; width: 42px; font-family: "Cascadia Mono"; font-size: 8.8px; color: root.fg-mut; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
+                                    if top-row.tree-w >= 675px : Text { text: row.folders-label; width: 42px; font-family: "Cascadia Mono"; font-size: 8.8px; color: root.fg-mut; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
+                                    if top-row.tree-w >= 520px : Text { text: row.modified; width: 92px; font-family: "Cascadia Mono"; font-size: 8.5px; color: root.fg-mut; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
+                                    if top-row.tree-w >= 720px : Text { text: row.attrs; width: 32px; font-family: "Cascadia Mono"; font-size: 8.5px; color: root.fg-mut; horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
                                 }
                                 if root.horz-lines : Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: root.bd-line; opacity: 0.45; }
                             }
@@ -924,7 +1003,7 @@ export component DiskPanel inherits Rectangle {
                         text: root.file-count-label; font-size: 9.5px; color: root.fg-mut;
                     }
                     if root.file-filter != "" : MiniChip {
-                        label: "Bersihkan"; bg: root.bg-surf; border: root.bd-line; fg: C.coral;
+                        label: "Bersihkan"; bg: root.bg-surf; border: root.bd-line; fg: root.danger-col;
                         clicked => { root.file-filter = ""; root.filter-changed(""); }
                     }
                 }
@@ -943,10 +1022,10 @@ export component DiskPanel inherits Rectangle {
                             SortHdr { width: 66px; label: "% Drive"; sort-id: 2; active-col: root.file-sort-col; desc: root.file-sort-desc; fg: root.fg-mut; active-fg: root.acc-col; hover-bg: root.hov-bg; halign: center; clicked(c) => { root.sort-file(c); } }
                             SortHdr { width: 70px; label: "Ukuran"; sort-id: 3; active-col: root.file-sort-col; desc: root.file-sort-desc; fg: root.fg-mut; active-fg: root.acc-col; hover-bg: root.hov-bg; clicked(c) => { root.sort-file(c); } }
                             SortHdr { width: 70px; label: "Alokasi"; sort-id: 4; active-col: root.file-sort-col; desc: root.file-sort-desc; fg: root.fg-mut; active-fg: root.acc-col; hover-bg: root.hov-bg; clicked(c) => { root.sort-file(c); } }
-                            SortHdr { width: 96px; label: "Diubah"; sort-id: 5; active-col: root.file-sort-col; desc: root.file-sort-desc; fg: root.fg-mut; active-fg: root.acc-col; hover-bg: root.hov-bg; clicked(c) => { root.sort-file(c); } }
-                            SortHdr { width: 42px; label: "Atr"; sort-id: 6; active-col: root.file-sort-col; desc: root.file-sort-desc; fg: root.fg-mut; active-fg: root.acc-col; hover-bg: root.hov-bg; halign: center; clicked(c) => { root.sort-file(c); } }
+                            if root.width >= 820px : SortHdr { width: 96px; label: "Diubah"; sort-id: 5; active-col: root.file-sort-col; desc: root.file-sort-desc; fg: root.fg-mut; active-fg: root.acc-col; hover-bg: root.hov-bg; clicked(c) => { root.sort-file(c); } }
+                            if root.width >= 900px : SortHdr { width: 42px; label: "Atr"; sort-id: 6; active-col: root.file-sort-col; desc: root.file-sort-desc; fg: root.fg-mut; active-fg: root.acc-col; hover-bg: root.hov-bg; halign: center; clicked(c) => { root.sort-file(c); } }
                             SortHdr { width: 44px; label: "Dup"; sort-id: 7; active-col: root.file-sort-col; desc: root.file-sort-desc; fg: root.fg-mut; active-fg: root.acc-col; hover-bg: root.hov-bg; clicked(c) => { root.sort-file(c); } }
-                            SortHdr { width: 62px; label: "Dup Sz"; sort-id: 8; active-col: root.file-sort-col; desc: root.file-sort-desc; fg: root.fg-mut; active-fg: root.acc-col; hover-bg: root.hov-bg; clicked(c) => { root.sort-file(c); } }
+                            if root.width >= 860px : SortHdr { width: 62px; label: "Dup Sz"; sort-id: 8; active-col: root.file-sort-col; desc: root.file-sort-desc; fg: root.fg-mut; active-fg: root.acc-col; hover-bg: root.hov-bg; clicked(c) => { root.sort-file(c); } }
                         }
                         Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: root.bd-line; }
                     }
@@ -983,17 +1062,17 @@ export component DiskPanel inherits Rectangle {
                                 HorizontalLayout {
                                     width: 66px; spacing: 3px; cross-axis-alignment: center;
                                     Rectangle {
-                                        width: 30px; height: 5px; border-radius: 2px; background: C.track; clip: true;
+                                        width: 30px; height: 5px; border-radius: 2px; background: root.track-col; clip: true;
                                         Rectangle { x: 0px; y: 0px; height: parent.height; width: parent.width * max(f.pct > 0.0 ? 0.04 : 0.0, min(1.0, f.pct)); background: f.accent; }
                                     }
                                     Text { text: f.pct-label; width: 33px; font-family: "Cascadia Mono"; font-size: 9px; color: root.fg-mut; horizontal-alignment: right; vertical-alignment: center; }
                                 }
                                 Text { text: f.size-label; width: 70px; font-family: "Cascadia Mono"; font-size: 9.5px; color: root.fg-ink; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
                                 Text { text: f.alloc-label; width: 70px; font-family: "Cascadia Mono"; font-size: 9.5px; font-weight: 600; color: root.use-allocated ? root.acc-col : root.fg-mut; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
-                                Text { text: f.modified; width: 96px; font-family: "Cascadia Mono"; font-size: 9px; color: root.fg-mut; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
-                                Text { text: f.attrs; width: 42px; font-family: "Cascadia Mono"; font-size: 9px; color: root.fg-mut; horizontal-alignment: center; vertical-alignment: center; }
+                                if root.width >= 820px : Text { text: f.modified; width: 96px; font-family: "Cascadia Mono"; font-size: 9px; color: root.fg-mut; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
+                                if root.width >= 900px : Text { text: f.attrs; width: 42px; font-family: "Cascadia Mono"; font-size: 9px; color: root.fg-mut; horizontal-alignment: center; vertical-alignment: center; }
                                 Text { text: f.dup-count; width: 44px; font-family: "Cascadia Mono"; font-size: 9px; color: root.fg-mut; horizontal-alignment: right; vertical-alignment: center; }
-                                Text { text: f.dup-size; width: 62px; font-family: "Cascadia Mono"; font-size: 9px; color: root.fg-mut; horizontal-alignment: right; vertical-alignment: center; }
+                                if root.width >= 860px : Text { text: f.dup-size; width: 62px; font-family: "Cascadia Mono"; font-size: 9px; color: root.fg-mut; horizontal-alignment: right; vertical-alignment: center; }
                             }
                             if root.horz-lines : Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: root.bd-line; opacity: 0.4; }
                         }
@@ -1039,18 +1118,18 @@ export component DiskPanel inherits Rectangle {
         drop-shadow-blur: 14px; drop-shadow-color: #00000060; drop-shadow-offset-y: 4px;
         fm-col := VerticalLayout {
             x: 0px; y: 0px; width: parent.width; padding: 5px; spacing: 1px;
-            MenuItemRow { label: "Pindai Drive Aktif"; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.open-menu = 0; root.start-scan(); } }
-            MenuItemRow { label: "Pilih Folder…"; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.open-menu = 0; root.pick-folder(); } }
-            MenuItemRow { label: "Pilih Banyak Folder…"; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.open-menu = 0; root.modal-mode = 3; } }
+            MenuItemRow { label: "Pindai Drive Aktif"; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.open-menu = 0; root.start-scan(); } }
+            MenuItemRow { label: "Pilih Folder…"; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.open-menu = 0; root.pick-folder(); } }
+            MenuItemRow { label: "Pilih Banyak Folder…"; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.open-menu = 0; root.modal-mode = 3; } }
             Rectangle { height: 1px; background: root.bd-line; }
-            MenuItemRow { label: "Impor CSV…"; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.open-menu = 0; root.import-csv(); } }
-            MenuItemRow { label: "Buka File Dump MFT…"; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.open-menu = 0; root.open-mft(); } }
-            MenuItemRow { label: "Dump MFT Drive Aktif…"; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.open-menu = 0; root.dump-mft(); } }
-            MenuItemRow { label: "Ekspor ke CSV (Opsi)…"; enabled: root.has-scan && !root.scanning; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.open-menu = 0; root.modal-mode = 1; } }
-            MenuItemRow { label: "Ekspor Tipe File CSV…"; enabled: root.has-scan && !root.scanning; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.open-menu = 0; root.export-ext-csv(); } }
-            MenuItemRow { label: "Simpan Treemap PNG…"; enabled: root.has-scan && !root.scanning; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.open-menu = 0; root.modal-mode = 2; } }
+            MenuItemRow { label: "Impor CSV…"; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.open-menu = 0; root.import-csv(); } }
+            MenuItemRow { label: "Buka File Dump MFT…"; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.open-menu = 0; root.open-mft(); } }
+            MenuItemRow { label: "Dump MFT Drive Aktif…"; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.open-menu = 0; root.dump-mft(); } }
+            MenuItemRow { label: "Ekspor ke CSV (Opsi)…"; enabled: root.has-scan && !root.scanning; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.open-menu = 0; root.modal-mode = 1; } }
+            MenuItemRow { label: "Ekspor Tipe File CSV…"; enabled: root.has-scan && !root.scanning; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.open-menu = 0; root.export-ext-csv(); } }
+            MenuItemRow { label: "Simpan Treemap PNG…"; enabled: root.has-scan && !root.scanning; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.open-menu = 0; root.modal-mode = 2; } }
             Rectangle { height: 1px; background: root.bd-line; }
-            MenuItemRow { label: "Bersihkan Riwayat & RAM"; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.open-menu = 0; root.clear-memory(); } }
+            MenuItemRow { label: "Bersihkan Riwayat & RAM"; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.open-menu = 0; root.clear-memory(); } }
         }
     }
 
@@ -1062,24 +1141,24 @@ export component DiskPanel inherits Rectangle {
         drop-shadow-blur: 14px; drop-shadow-color: #00000060; drop-shadow-offset-y: 4px;
         om-col := VerticalLayout {
             x: 0px; y: 0px; width: parent.width; padding: 5px; spacing: 1px;
-            MenuItemRow { label: "Satuan: Dinamis"; checked: root.unit-mode == 0; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.set-option("unit", 0); root.open-menu = 0; } }
-            MenuItemRow { label: "Satuan: Byte / KB / MB / GB / TB"; right-hint: root.unit-mode == 0 ? "Dyn" : (root.unit-mode == 1 ? "B" : (root.unit-mode == 2 ? "KB" : (root.unit-mode == 3 ? "MB" : (root.unit-mode == 4 ? "GB" : "TB")))); ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.set-option("unit", Math.mod(root.unit-mode + 1, 6)); } }
-            MenuItemRow { label: "Desimal tampilan"; right-hint: root.decimals + " digit"; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.set-option("decimals", Math.mod(root.decimals + 1, 4)); } }
+            MenuItemRow { label: "Satuan: Dinamis"; checked: root.unit-mode == 0; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.set-option("unit", 0); root.open-menu = 0; } }
+            MenuItemRow { label: "Satuan: Byte / KB / MB / GB / TB"; right-hint: root.unit-mode == 0 ? "Dyn" : (root.unit-mode == 1 ? "B" : (root.unit-mode == 2 ? "KB" : (root.unit-mode == 3 ? "MB" : (root.unit-mode == 4 ? "GB" : "TB")))); ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.set-option("unit", Math.mod(root.unit-mode + 1, 6)); } }
+            MenuItemRow { label: "Desimal tampilan"; right-hint: root.decimals + " digit"; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.set-option("decimals", Math.mod(root.decimals + 1, 4)); } }
             Rectangle { height: 1px; background: root.bd-line; }
-            MenuItemRow { label: "Pakai Ukuran Alokasi"; checked: root.use-allocated; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.set-option("alloc", root.use-allocated ? 0 : 1); } }
-            MenuItemRow { label: "Tampilkan Ruang Bebas di Peta"; checked: root.show-free-space; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.set-option("free", root.show-free-space ? 0 : 1); } }
-            MenuItemRow { label: "Tampilkan Nama di Treemap"; checked: root.show-tm-names; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.set-option("tmnames", root.show-tm-names ? 0 : 1); } }
-            MenuItemRow { label: "Gradien Cushion Treemap"; checked: root.gradient; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.set-option("grad", root.gradient ? 0 : 1); } }
-            MenuItemRow { label: "Palet Warna"; right-hint: root.palette-mode == 0 ? "WizTree" : (root.palette-mode == 1 ? "Buta Warna" : "Abu"); ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.set-option("palette", Math.mod(root.palette-mode + 1, 3)); } }
-            MenuItemRow { label: "Grup File Kecil"; right-hint: root.group-min-mode == 0 ? "Mati" : (root.group-min-mode == 1 ? "1 MB" : (root.group-min-mode == 2 ? "10 MB" : "100 MB")); ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.set-option("groupmin", Math.mod(root.group-min-mode + 1, 4)); } }
+            MenuItemRow { label: "Pakai Ukuran Alokasi"; checked: root.use-allocated; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.set-option("alloc", root.use-allocated ? 0 : 1); } }
+            MenuItemRow { label: "Tampilkan Ruang Bebas di Peta"; checked: root.show-free-space; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.set-option("free", root.show-free-space ? 0 : 1); } }
+            MenuItemRow { label: "Tampilkan Nama di Treemap"; checked: root.show-tm-names; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.set-option("tmnames", root.show-tm-names ? 0 : 1); } }
+            MenuItemRow { label: "Gradien Cushion Treemap"; checked: root.gradient; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.set-option("grad", root.gradient ? 0 : 1); } }
+            MenuItemRow { label: "Palet Warna"; right-hint: root.palette-mode == 0 ? "WizTree" : (root.palette-mode == 1 ? "Buta Warna" : "Abu"); ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.set-option("palette", Math.mod(root.palette-mode + 1, 3)); } }
+            MenuItemRow { label: "Grup File Kecil"; right-hint: root.group-min-mode == 0 ? "Mati" : (root.group-min-mode == 1 ? "1 MB" : (root.group-min-mode == 2 ? "10 MB" : "100 MB")); ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.set-option("groupmin", Math.mod(root.group-min-mode + 1, 4)); } }
             Rectangle { height: 1px; background: root.bd-line; }
-            MenuItemRow { label: "Baris warna bergantian"; checked: root.alt-rows; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.set-option("alt", root.alt-rows ? 0 : 1); } }
-            MenuItemRow { label: "Garis horizontal tabel"; checked: root.horz-lines; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.set-option("hlines", root.horz-lines ? 0 : 1); } }
-            MenuItemRow { label: "Tanggal ubah maks subfolder"; checked: root.max-mod-date; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.set-option("maxmod", root.max-mod-date ? 0 : 1); } }
-            MenuItemRow { label: "Tema WizTree Klasik"; checked: root.classic-theme; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.set-option("classic", root.classic-theme ? 0 : 1); } }
+            MenuItemRow { label: "Baris warna bergantian"; checked: root.alt-rows; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.set-option("alt", root.alt-rows ? 0 : 1); } }
+            MenuItemRow { label: "Garis horizontal tabel"; checked: root.horz-lines; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.set-option("hlines", root.horz-lines ? 0 : 1); } }
+            MenuItemRow { label: "Tanggal ubah maks subfolder"; checked: root.max-mod-date; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.set-option("maxmod", root.max-mod-date ? 0 : 1); } }
+            MenuItemRow { label: "Tema WizTree Klasik"; checked: root.classic-theme; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.set-option("classic", root.classic-theme ? 0 : 1); } }
             Rectangle { height: 1px; background: root.bd-line; }
-            MenuItemRow { label: "Pantau perubahan file (Live)"; checked: root.watch-enabled; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.toggle-watch(); } }
-            MenuItemRow { label: "Menu Explorer (Pindai Sorela)"; checked: root.explorer-menu; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.toggle-explorer-menu(); } }
+            MenuItemRow { label: "Pantau perubahan file (Live)"; checked: root.watch-enabled; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.toggle-watch(); } }
+            MenuItemRow { label: "Menu Explorer (Pindai Sorela)"; checked: root.explorer-menu; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.toggle-explorer-menu(); } }
         }
     }
 
@@ -1094,7 +1173,7 @@ export component DiskPanel inherits Rectangle {
             x: 0px; y: 0px; width: parent.width; padding: 5px; spacing: 1px;
             for dl[di] in root.drive-labels : MenuItemRow {
                 label: dl; checked: di == root.drive-index;
-                ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg;
+                ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col;
                 clicked => {
                     root.open-menu = 0;
                     root.drive-index = di;
@@ -1112,17 +1191,17 @@ export component DiskPanel inherits Rectangle {
         drop-shadow-blur: 14px; drop-shadow-color: #00000070; drop-shadow-offset-y: 4px;
         cm-col := VerticalLayout {
             x: 0px; y: 0px; width: parent.width; padding: 5px; spacing: 1px;
-            MenuItemRow { label: "Buka"; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.open-menu = 0; root.open-selected(); } }
-            MenuItemRow { label: "Ramban Folder di Explorer"; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.open-menu = 0; root.reveal-selected(); } }
-            MenuItemRow { label: "Terminal di Sini"; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.open-menu = 0; root.terminal-selected(); } }
+            MenuItemRow { label: "Buka"; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.open-menu = 0; root.open-selected(); } }
+            MenuItemRow { label: "Ramban Folder di Explorer"; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.open-menu = 0; root.reveal-selected(); } }
+            MenuItemRow { label: "Terminal di Sini"; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.open-menu = 0; root.terminal-selected(); } }
             Rectangle { height: 1px; background: root.bd-line; }
-            MenuItemRow { label: "Salin Path"; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.open-menu = 0; root.copy-selected(); } }
-            MenuItemRow { label: "Salin Info Ukuran"; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.open-menu = 0; root.copy-info-selected(); } }
-            if root.selected-is-dir : MenuItemRow { label: "Zoom Masuk Folder"; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.open-menu = 0; root.zoom-dir(-1); } }
-            if !root.selected-is-dir && root.selected-ext != "" && root.selected-ext != "-" : MenuItemRow { label: "Sorot " + root.selected-ext; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.open-menu = 0; root.pick-ext(root.selected-ext, false); } }
+            MenuItemRow { label: "Salin Path"; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.open-menu = 0; root.copy-selected(); } }
+            MenuItemRow { label: "Salin Info Ukuran"; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.open-menu = 0; root.copy-info-selected(); } }
+            if root.selected-is-dir : MenuItemRow { label: "Zoom Masuk Folder"; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.open-menu = 0; root.zoom-dir(-1); } }
+            if !root.selected-is-dir && root.selected-ext != "" && root.selected-ext != "-" : MenuItemRow { label: "Sorot " + root.selected-ext; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.open-menu = 0; root.pick-ext(root.selected-ext, false); } }
             Rectangle { height: 1px; background: root.bd-line; }
-            MenuItemRow { label: "Hapus (Recycle Bin)"; danger: true; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.open-menu = 0; root.trash-selected(); } }
-            MenuItemRow { label: "Hapus Permanen…"; danger: true; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.open-menu = 0; root.modal-mode = 4; } }
+            MenuItemRow { label: "Hapus (Recycle Bin)"; danger: true; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.open-menu = 0; root.trash-selected(); } }
+            MenuItemRow { label: "Hapus Permanen…"; danger: true; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.open-menu = 0; root.modal-mode = 4; } }
         }
     }
 
@@ -1143,15 +1222,15 @@ export component DiskPanel inherits Rectangle {
                 x: 0px; y: 0px; width: parent.width; padding: 14px; spacing: 6px;
                 Text { text: "Opsi Ekspor CSV"; font-size: 14px; font-weight: 700; color: root.fg-ink; }
                 Rectangle { height: 1px; background: root.bd-line; }
-                MenuItemRow { is-check: true; label: "Ekspor File"; checked: root.csv-files; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.csv-files = !root.csv-files; } }
-                MenuItemRow { is-check: true; label: "Ekspor Folder"; checked: root.csv-folders; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.csv-folders = !root.csv-folders; } }
-                MenuItemRow { is-check: true; label: "Sertakan info ukuran drive"; checked: root.csv-drive-info; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.csv-drive-info = !root.csv-drive-info; } }
-                MenuItemRow { is-check: true; label: "Sertakan tanggal Created & Accessed"; checked: root.csv-dates; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.csv-dates = !root.csv-dates; } }
-                MenuItemRow { is-check: true; label: "Ukuran folder sendiri (tanpa subfolder)"; checked: root.csv-self-size; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.csv-self-size = !root.csv-self-size; } }
-                MenuItemRow { is-check: true; label: "Sertakan % dari Induk"; checked: root.csv-pct-parent; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.csv-pct-parent = !root.csv-pct-parent; } }
-                MenuItemRow { is-check: true; label: "Sertakan nomor record MFT"; checked: root.csv-mft-no; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.csv-mft-no = !root.csv-mft-no; } }
-                MenuItemRow { is-check: true; label: "Pecah Root / Folder / Nama / Ekstensi"; checked: root.csv-split-names; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.csv-split-names = !root.csv-split-names; } }
-                MenuItemRow { is-check: true; label: "Hanya cabang terpilih"; checked: root.csv-selected-only; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.csv-selected-only = !root.csv-selected-only; } }
+                MenuItemRow { is-check: true; label: "Ekspor File"; checked: root.csv-files; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.csv-files = !root.csv-files; } }
+                MenuItemRow { is-check: true; label: "Ekspor Folder"; checked: root.csv-folders; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.csv-folders = !root.csv-folders; } }
+                MenuItemRow { is-check: true; label: "Sertakan info ukuran drive"; checked: root.csv-drive-info; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.csv-drive-info = !root.csv-drive-info; } }
+                MenuItemRow { is-check: true; label: "Sertakan tanggal Created & Accessed"; checked: root.csv-dates; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.csv-dates = !root.csv-dates; } }
+                MenuItemRow { is-check: true; label: "Ukuran folder sendiri (tanpa subfolder)"; checked: root.csv-self-size; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.csv-self-size = !root.csv-self-size; } }
+                MenuItemRow { is-check: true; label: "Sertakan % dari Induk"; checked: root.csv-pct-parent; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.csv-pct-parent = !root.csv-pct-parent; } }
+                MenuItemRow { is-check: true; label: "Sertakan nomor record MFT"; checked: root.csv-mft-no; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.csv-mft-no = !root.csv-mft-no; } }
+                MenuItemRow { is-check: true; label: "Pecah Root / Folder / Nama / Ekstensi"; checked: root.csv-split-names; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.csv-split-names = !root.csv-split-names; } }
+                MenuItemRow { is-check: true; label: "Hanya cabang terpilih"; checked: root.csv-selected-only; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.csv-selected-only = !root.csv-selected-only; } }
                 HorizontalLayout {
                     height: 28px; spacing: 8px; cross-axis-alignment: center;
                     Text { text: "Batas kedalaman (0 = semua):"; font-size: 10.5px; color: root.fg-mut; horizontal-stretch: 1; }
@@ -1196,7 +1275,7 @@ export component DiskPanel inherits Rectangle {
                         ThemeField { value <=> root.png-height; hint: "720"; classic: root.classic-theme; }
                     }
                 }
-                MenuItemRow { is-check: true; label: "Skala abu-abu (Grayscale)"; checked: root.png-gray; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; clicked => { root.png-gray = !root.png-gray; } }
+                MenuItemRow { is-check: true; label: "Skala abu-abu (Grayscale)"; checked: root.png-gray; ink: root.fg-ink; muted: root.fg-mut; hover-bg: root.hov-bg; accent-col: root.acc-col; danger-col: root.danger-col; danger-bg-col: root.danger-bg-col; clicked => { root.png-gray = !root.png-gray; } }
                 Rectangle { height: 1px; background: root.bd-line; }
                 HorizontalLayout {
                     height: 28px; spacing: 6px; alignment: end;
@@ -1224,7 +1303,7 @@ export component DiskPanel inherits Rectangle {
                 for mr[mi] in root.multi-roots : HorizontalLayout {
                     height: 24px; spacing: 6px; cross-axis-alignment: center;
                     Mono { text: mr; font-size: 10px; color: root.fg-ink; horizontal-stretch: 1; }
-                    MiniChip { label: "Hapus"; bg: root.bg-sub; border: root.bd-line; fg: C.coral; clicked => { root.remove-multi-folder(mi); } }
+                    MiniChip { label: "Hapus"; bg: root.bg-sub; border: root.bd-line; fg: root.danger-col; clicked => { root.remove-multi-folder(mi); } }
                 }
                 Rectangle { height: 1px; background: root.bd-line; }
                 HorizontalLayout {
@@ -1240,15 +1319,15 @@ export component DiskPanel inherits Rectangle {
         if root.modal-mode == 4 || root.modal-mode == 5 : Rectangle {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            width: 420px; height: pd-col.preferred-height;
+            width: min(420px, parent.width - 24px); height: pd-col.preferred-height;
             border-radius: 9px; background: root.bg-surf;
-            border-width: 1px; border-color: C.coral;
+            border-width: 1px; border-color: root.danger-col;
             TouchArea { }
             pd-col := VerticalLayout {
                 x: 0px; y: 0px; width: parent.width; padding: 14px; spacing: 8px;
                 Text {
                     text: root.modal-mode == 4 ? "Hapus Permanen (Langkah 1/2)" : "KONFIRMASI TERAKHIR (2/2)";
-                    font-size: 13.5px; font-weight: 700; color: C.coral;
+                    font-size: 13.5px; font-weight: 700; color: root.danger-col;
                 }
                 Text {
                     text: root.modal-mode == 4 ?

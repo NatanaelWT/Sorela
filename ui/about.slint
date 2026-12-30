@@ -1,27 +1,30 @@
+import { ScrollView } from "std-widgets.slint";
 import { C, T, Mono, Panel, Btn } from "parts.slint";
 
-export component AboutPanel inherits VerticalLayout {
-    in property <string> app-version: "0.25.0";
+export component AboutPanel inherits ScrollView {
+    in property <string> app-version: "0.26.0";
     callback copy-bca();
     callback open-github();
 
-    spacing: 14px;
-    alignment: start;
-
     VerticalLayout {
-        spacing: 3px;
-        T {
-            text: "Tentang & Donasi";
-            font-family: "Segoe UI Variable Display"; font-size: 20px; font-weight: 650;
-        }
-        T {
-            text: "Informasi pembuat Sorela serta dukungan sukarela untuk pengembangan aplikasi.";
-            font-size: 12px; color: C.muted;
-        }
-    }
-
-    HorizontalLayout {
+        padding-right: 6px; padding-bottom: 12px;
         spacing: 14px;
+        alignment: start;
+
+        VerticalLayout {
+            spacing: 3px;
+            T {
+                text: "Tentang & Donasi";
+                font-family: "Segoe UI Variable Display"; font-size: 20px; font-weight: 650;
+            }
+            T {
+                text: "Informasi pembuat Sorela serta dukungan sukarela untuk pengembangan aplikasi.";
+                font-size: 12px; color: C.muted; wrap: word-wrap;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 14px;
 
         // Left column: Creator info + BCA bank transfer
         VerticalLayout {
@@ -63,9 +66,9 @@ export component AboutPanel inherits VerticalLayout {
                         Mono { text: "Rust · Slint · SQLite · Win32"; font-size: 11px; horizontal-stretch: 1; }
                     }
                     HorizontalLayout {
-                        height: 22px;
-                        T { text: "Shortcut Cepat"; font-size: 12px; color: C.muted; width: 108px; }
-                        Mono { text: "Alt + Q (Chat AI Island) · Win + T (Pin)"; font-size: 10.5px; color: C.teal; horizontal-stretch: 1; }
+                        min-height: 22px;
+                        T { text: "Shortcut"; font-size: 12px; color: C.muted; width: 92px; }
+                        Mono { text: "Alt+Q (AI Island) · Win+T (Pin)"; font-size: 10.5px; color: C.teal; horizontal-stretch: 1; wrap: word-wrap; }
                     }
                     HorizontalLayout {
                         height: 30px; spacing: 8px; alignment: start;
@@ -121,7 +124,7 @@ export component AboutPanel inherits VerticalLayout {
 
         // Right column: Official QRIS card
         Panel {
-            width: 310px;
+            width: root.width < 880px ? 264px : 308px;
             height: qr-col.preferred-height;
             preferred-height: qr-col.preferred-height;
             qr-col := VerticalLayout {
@@ -130,11 +133,12 @@ export component AboutPanel inherits VerticalLayout {
                 HorizontalLayout {
                     height: 18px; cross-axis-alignment: center;
                     T { text: "SCAN QRIS"; font-size: 9.5px; font-weight: 700; letter-spacing: 1px; color: C.muted; horizontal-stretch: 1; }
-                    T { text: "Semua Bank & E-Wallet"; font-size: 10px; color: C.teal; font-weight: 600; }
+                    T { text: "Bank & E-Wallet"; font-size: 10px; color: C.teal; font-weight: 600; }
                 }
                 Rectangle {
-                    height: 360px; border-radius: 10px;
-                    background: #ffffff; border-width: 1px; border-color: C.line; clip: true;
+                    height: root.width < 880px ? 310px : 352px; border-radius: 10px;
+                    background: #ffffff;
+                    border-width: 1px; border-color: C.dark ? C.line : #cbd5e1; clip: true;
                     Image {
                         x: 6px; y: 6px; width: parent.width - 12px; height: parent.height - 12px;
                         source: @image-url("assets/qris-natanael.jpg");
@@ -150,6 +154,7 @@ export component AboutPanel inherits VerticalLayout {
                     font-size: 10px; color: C.muted; horizontal-alignment: center;
                 }
             }
+        }
         }
     }
 }

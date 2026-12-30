@@ -1,4 +1,4 @@
-import { C, T, Mono, Panel } from "parts.slint";
+import { C, T } from "parts.slint";
 
 component HubCard inherits Rectangle {
     in property <string> title;
@@ -8,26 +8,27 @@ component HubCard inherits Rectangle {
     in property <color> accent: C.teal;
     callback clicked();
 
-    height: 118px;
+    preferred-height: max(122px, hc-col.preferred-height + 32px);
+    height: self.preferred-height;
     border-radius: 10px;
     background: ta.has-hover ? C.pale : C.surface;
     border-width: 1px;
     border-color: ta.has-hover ? root.accent : C.line;
 
-    VerticalLayout {
-        x: 18px; y: 16px; width: parent.width - 36px; height: parent.height - 32px;
-        spacing: 8px; alignment: center;
+    hc-col := VerticalLayout {
+        x: 18px; y: 16px; width: parent.width - 36px;
+        spacing: 9px; alignment: start;
         HorizontalLayout {
-            height: 36px; spacing: 12px; cross-axis-alignment: center;
+            height: 38px; spacing: 12px; cross-axis-alignment: center;
             Rectangle {
-                width: 36px; height: 36px; border-radius: 9px;
+                width: 38px; height: 38px; border-radius: 10px;
                 background: C.subtle; border-width: 1px; border-color: C.line;
                 Image { width: 18px; height: 18px; source: root.glyph; colorize: root.accent; }
             }
             VerticalLayout {
                 horizontal-stretch: 1; spacing: 2px; alignment: center;
-                T { text: root.title; font-size: 14px; font-weight: 650; color: C.ink; }
-                T { text: root.badge; font-size: 10px; font-weight: 600; color: root.accent; }
+                T { text: root.title; font-size: 14.5px; font-weight: 650; color: C.ink; }
+                T { text: root.badge; font-size: 10px; font-weight: 650; color: root.accent; }
             }
             Image {
                 width: 14px; height: 14px;
@@ -35,7 +36,7 @@ component HubCard inherits Rectangle {
                 colorize: ta.has-hover ? root.accent : C.muted;
             }
         }
-        T { text: root.desc; font-size: 11.5px; color: C.muted; wrap: word-wrap; }
+        T { text: root.desc; font-size: 12px; color: C.muted; wrap: word-wrap; }
     }
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
@@ -43,17 +44,17 @@ component HubCard inherits Rectangle {
 export component ToolsHubPanel inherits VerticalLayout {
     callback open-tool(int);
     spacing: 14px;
-    alignment: start;
+    alignment: center;
 
     VerticalLayout {
-        spacing: 3px;
+        spacing: 4px;
         T {
             text: "Alat Desktop";
             font-family: "Segoe UI Variable Display"; font-size: 20px; font-weight: 650;
         }
         T {
-            text: "Semua utilitas Windows Sorela dirapikan dalam satu halaman agar sidebar tetap ringkas.";
-            font-size: 12px; color: C.muted;
+            text: "Semua utilitas Windows dirapikan dalam satu halaman agar sidebar tetap sederhana.";
+            font-size: 12px; color: C.muted; wrap: word-wrap;
         }
     }
 
@@ -63,7 +64,7 @@ export component ToolsHubPanel inherits VerticalLayout {
             horizontal-stretch: 1;
             title: "Ruang Kerja";
             badge: "JENDELA & PELUNCUR";
-            desc: "Atur zona jendela (Shift+Seret), sematkan di atas (Win+T), dan luncurkan grup aplikasi atau profil Chrome.";
+            desc: "Atur zona jendela (Shift+Seret), sematkan di atas (Win+T), dan buka grup aplikasi atau profil Chrome sekaligus.";
             glyph: @image-url("icons/windows.svg");
             accent: C.teal;
             clicked => { root.open-tool(5); }
@@ -72,9 +73,9 @@ export component ToolsHubPanel inherits VerticalLayout {
             horizontal-stretch: 1;
             title: "Audio";
             badge: "ROUTER & VOLUME APP";
-            desc: "Arahkan satu sumber suara Windows ke beberapa speaker sekaligus, atur jeda ms, preset, dan volume tiap aplikasi.";
+            desc: "Kirim suara ke beberapa speaker sekaligus, atur jeda ms, simpan preset, dan sesuaikan volume tiap aplikasi.";
             glyph: @image-url("icons/audio.svg");
-            accent: #60a5fa;
+            accent: #3b82f6;
             clicked => { root.open-tool(10); }
         }
     }
@@ -84,8 +85,8 @@ export component ToolsHubPanel inherits VerticalLayout {
         HubCard {
             horizontal-stretch: 1;
             title: "Ruang Disk";
-            badge: "ANALISIS GAYA WIZTREE";
-            desc: "Pohon 9 kolom, peta treemap cushion cepat, pencari duplikat, filter Include/Exclude, ekspor/impor CSV, dan MFT.";
+            badge: "ANALISIS PENYIMPANAN";
+            desc: "Lihat folder terbesar dengan peta visual, temukan file duplikat, filter ekstensi, dan kelola ruang penyimpanan.";
             glyph: @image-url("icons/disk.svg");
             accent: C.amber;
             clicked => { root.open-tool(11); }
@@ -93,11 +94,25 @@ export component ToolsHubPanel inherits VerticalLayout {
         HubCard {
             horizontal-stretch: 1;
             title: "Ketikan";
-            badge: "RIWAYAT LOKAL SQLITE";
-            desc: "Catat dan cari riwayat ketikan per aplikasi secara lokal di komputer Anda beserta statistik WPM harian.";
+            badge: "RIWAYAT KETIKAN LOKAL";
+            desc: "Catat dan cari riwayat ketikan per aplikasi di komputer ini beserta ringkasan kecepatan mengetik harian.";
             glyph: @image-url("icons/keyboard.svg");
-            accent: #a78bfa;
+            accent: C.dark ? #a78bfa : #6d28d9;
             clicked => { root.open-tool(12); }
+        }
+    }
+
+    Rectangle {
+        min-height: 40px;
+        border-radius: 8px; background: C.subtle; border-width: 1px; border-color: C.line;
+        HorizontalLayout {
+            padding-left: 14px; padding-right: 14px; padding-top: 8px; padding-bottom: 8px;
+            spacing: 10px; cross-axis-alignment: center;
+            Image { width: 14px; height: 14px; source: @image-url("icons/spark.svg"); colorize: C.teal; }
+            T {
+                text: "Tips: Semua alat juga bisa dikontrol lewat Asisten AI — tekan Alt + Q dari aplikasi mana saja untuk chat cepat di Sorela Island.";
+                font-size: 11.5px; color: C.muted; horizontal-stretch: 1; wrap: word-wrap;
+            }
         }
     }
 }

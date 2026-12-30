@@ -2,7 +2,7 @@
 // Uses kernel32, pdh, and iphlpapi directly with zero extra crates.
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -21,8 +21,6 @@ pub fn format_net_speed(bytes_per_sec: u64) -> String {
     let mbps = (bytes_per_sec as f64 * 8.0) / 1_000_000.0;
     if mbps >= 100.0 {
         format!("{mbps:.0} Mbps")
-    } else if mbps >= 10.0 {
-        format!("{mbps:.1} Mbps")
     } else {
         format!("{mbps:.1} Mbps")
     }
@@ -94,6 +92,8 @@ pub fn is_virtual_adapter(desc: &str) -> bool {
 
 pub struct SysMon {
     stop: Arc<AtomicBool>,
+    active: Arc<AtomicBool>,
+    generation: Arc<AtomicU64>,
     state: Arc<Mutex<SysStats>>,
 }
 
@@ -111,8 +111,16 @@ impl SysMon {
         }));
         Self {
             stop: Arc::new(AtomicBool::new(false)),
+            active: Arc::new(AtomicBool::new(true)),
+            generation: Arc::new(AtomicU64::new(1)),
             state,
         }
+    }
+    pub fn set_active(&self, on: bool) {
+        self.active.store(on, Ordering::Relaxed);
+    }
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Relaxed)
     }
     pub fn snapshot(&self) -> SysStats {
         self.state.lock().map(|s| s.clone()).unwrap_or_default()
@@ -123,17 +131,32 @@ impl SysMon {
 impl SysMon {
     pub fn new() -> Self {
         let stop = Arc::new(AtomicBool::new(false));
+        let active = Arc::new(AtomicBool::new(true));
+        let generation = Arc::new(AtomicU64::new(0));
         let state = Arc::new(Mutex::new(SysStats {
             net_label: "LAN".into(),
             net_speed: "0.0 Mbps".into(),
             ..Default::default()
         }));
         let stop_bg = Arc::clone(&stop);
+        let active_bg = Arc::clone(&active);
+        let gen_bg = Arc::clone(&generation);
         let shared = Arc::clone(&state);
         let _ = std::thread::Builder::new()
             .name("sorela-sysmon".into())
-            .spawn(move || win::worker(stop_bg, shared));
-        Self { stop, state }
+            .spawn(move || win::worker(stop_bg, active_bg, gen_bg, shared));
+        Self {
+            stop,
+            active,
+            generation,
+            state,
+        }
+    }
+    pub fn set_active(&self, on: bool) {
+        self.active.store(on, Ordering::Relaxed);
+    }
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Relaxed)
     }
     pub fn snapshot(&self) -> SysStats {
         self.state.lock().map(|s| s.clone()).unwrap_or_default()
@@ -310,8 +333,8 @@ mod win {
         }
     }
 
-    fn read_net_totals(buf: &mut Vec<u8>) -> HashMap<u32, (u32, u64)> {
-        let mut out = HashMap::new();
+    fn read_net_totals(buf: &mut Vec<u8>, out: &mut HashMap<u32, (u32, u64)>) {
+        out.clear();
         let mut size = buf.len() as u32;
         let mut rc = unsafe { GetIfTable(buf.as_mut_ptr(), &mut size, 0) };
         if rc == ERROR_INSUFFICIENT_BUFFER || rc == 234 {
@@ -320,7 +343,7 @@ mod win {
             rc = unsafe { GetIfTable(buf.as_mut_ptr(), &mut size, 0) };
         }
         if rc != 0 || buf.len() < 4 {
-            return out;
+            return;
         }
         let count = unsafe { std::ptr::read_unaligned(buf.as_ptr() as *const u32) } as usize;
         let row_size = size_of::<MibIfRow>();
@@ -344,10 +367,14 @@ mod win {
             let total = row.in_octets as u64 + row.out_octets as u64;
             out.insert(row.index, (row.dw_type, total));
         }
-        out
     }
 
-    pub fn worker(stop: Arc<AtomicBool>, shared: Arc<Mutex<SysStats>>) {
+    pub fn worker(
+        stop: Arc<AtomicBool>,
+        active: Arc<AtomicBool>,
+        generation: Arc<std::sync::atomic::AtomicU64>,
+        shared: Arc<Mutex<SysStats>>,
+    ) {
         let mut query: *mut c_void = null_mut();
         let mut disk_ctr: *mut c_void = null_mut();
         let mut gpu_ctr: *mut c_void = null_mut();
@@ -363,14 +390,30 @@ mod win {
 
         let mut prev_cpu = read_cpu_times();
         let mut net_buf = vec![0u8; 8192];
-        let mut prev_net = read_net_totals(&mut net_buf);
+        let mut prev_net = HashMap::new();
+        let mut cur_net = HashMap::new();
+        read_net_totals(&mut net_buf, &mut prev_net);
         let mut prev_at = Instant::now();
         let mut gpu_buf = Vec::<u8>::new();
+        let mut owned: Vec<(String, f64)> = Vec::new();
 
         while !stop.load(Ordering::Acquire) {
-            std::thread::sleep(Duration::from_millis(1200));
-            if stop.load(Ordering::Acquire) {
-                break;
+            let is_active = active.load(Ordering::Relaxed);
+            let sleep_ms = if is_active { 1200 } else { 4000 };
+            for _ in 0..(sleep_ms / 200) {
+                std::thread::sleep(Duration::from_millis(200));
+                if stop.load(Ordering::Acquire) {
+                    if !query.is_null() {
+                        unsafe { PdhCloseQuery(query) };
+                    }
+                    return;
+                }
+                if !is_active && active.load(Ordering::Relaxed) {
+                    break;
+                }
+            }
+            if !active.load(Ordering::Relaxed) {
+                continue;
             }
 
             let now = Instant::now();
@@ -439,7 +482,7 @@ mod win {
                                     item_count as usize,
                                 )
                             };
-                            let mut owned: Vec<(String, f64)> = Vec::with_capacity(items.len());
+                            owned.clear();
                             for it in items {
                                 if it.name.is_null() || !it.value.value.is_finite() || it.value.value <= 0.0 {
                                     continue;
@@ -459,7 +502,7 @@ mod win {
                 }
             }
 
-            let cur_net = read_net_totals(&mut net_buf);
+            read_net_totals(&mut net_buf, &mut cur_net);
             let mut total_delta = 0u64;
             let mut best_delta = 0u64;
             let mut best_type = 0u32;
@@ -483,7 +526,7 @@ mod win {
                     }
                 }
             }
-            prev_net = cur_net;
+            std::mem::swap(&mut prev_net, &mut cur_net);
             let active_type = if best_type != 0 { best_type } else { fallback_type };
             let net_label = if active_type == IF_TYPE_IEEE80211 {
                 "WiFi"
@@ -491,17 +534,20 @@ mod win {
                 "LAN"
             };
             let bps = (total_delta as f64 / elapsed).round().max(0.0) as u64;
-
-            if let Ok(mut guard) = shared.lock() {
-                *guard = SysStats {
-                    cpu_pct,
-                    ram_pct,
-                    disk_pct,
-                    gpu_pct,
-                    net_label: net_label.into(),
-                    net_speed: format_net_speed(bps),
-                    net_kbps: (bps / 1024).min(i32::MAX as u64) as i32,
-                };
+            let next = SysStats {
+                cpu_pct,
+                ram_pct,
+                disk_pct,
+                gpu_pct,
+                net_label: net_label.into(),
+                net_speed: format_net_speed(bps),
+                net_kbps: (bps / 1024).min(i32::MAX as u64) as i32,
+            };
+            if let Ok(mut guard) = shared.lock()
+                && *guard != next
+            {
+                *guard = next;
+                generation.fetch_add(1, Ordering::Relaxed);
             }
         }
 

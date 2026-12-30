@@ -68,7 +68,8 @@ pub fn compute_duplicates(res: &ScanResult, method: DupMethod) -> HashMap<u32, (
     if method == DupMethod::None {
         return out;
     }
-    let mut buckets: HashMap<(u64, String, u32), Vec<u32>> = HashMap::new();
+    // Pass 1: group by exact size first (avoids allocating name strings for unique-size files).
+    let mut by_size: HashMap<u64, Vec<u32>> = HashMap::new();
     for &idx_u32 in &res.all_files {
         let idx = idx_u32 as usize;
         if !res.is_valid(idx) {
@@ -78,28 +79,19 @@ pub fn compute_duplicates(res: &ScanResult, method: DupMethod) -> HashMap<u32, (
         if n.is_dir() || n.size == 0 {
             continue;
         }
-        let key_name = if method == DupMethod::FastHash {
-            String::new()
-        } else {
-            res.node_name(idx).to_ascii_lowercase()
-        };
-        let key_date = if method == DupMethod::NameSizeDate {
-            n.modified_unix
-        } else {
-            0
-        };
-        buckets.entry((n.size, key_name, key_date)).or_default().push(idx_u32);
+        by_size.entry(n.size).or_default().push(idx_u32);
     }
 
     if method == DupMethod::FastHash {
-        for ((sz, _, _), group) in buckets {
+        let mut buf = vec![0u8; 64 * 1024];
+        for (sz, group) in by_size {
             if group.len() < 2 {
                 continue;
             }
             let mut by_hash: HashMap<u64, Vec<u32>> = HashMap::new();
             for idx_u32 in group {
                 let p = res.node_path(idx_u32 as usize);
-                if let Some(h) = fast_head_tail_hash(&p, sz) {
+                if let Some(h) = fast_head_tail_hash(&p, sz, &mut buf) {
                     by_hash.entry(h).or_default().push(idx_u32);
                 }
             }
@@ -114,12 +106,28 @@ pub fn compute_duplicates(res: &ScanResult, method: DupMethod) -> HashMap<u32, (
             }
         }
     } else {
-        for ((sz, _, _), group) in buckets {
-            if group.len() >= 2 {
-                let cnt = group.len() as u32;
-                let total = sz.saturating_mul(cnt as u64);
-                for i in group {
-                    out.insert(i, (cnt, total));
+        for (sz, group) in by_size {
+            if group.len() < 2 {
+                continue;
+            }
+            let mut buckets: HashMap<(String, u32), Vec<u32>> = HashMap::new();
+            for idx_u32 in group {
+                let idx = idx_u32 as usize;
+                let key_name = res.node_name(idx).to_ascii_lowercase();
+                let key_date = if method == DupMethod::NameSizeDate {
+                    res.nodes[idx].modified_unix
+                } else {
+                    0
+                };
+                buckets.entry((key_name, key_date)).or_default().push(idx_u32);
+            }
+            for (_, bgroup) in buckets {
+                if bgroup.len() >= 2 {
+                    let cnt = bgroup.len() as u32;
+                    let total = sz.saturating_mul(cnt as u64);
+                    for i in bgroup {
+                        out.insert(i, (cnt, total));
+                    }
                 }
             }
         }
@@ -127,13 +135,13 @@ pub fn compute_duplicates(res: &ScanResult, method: DupMethod) -> HashMap<u32, (
     out
 }
 
-/// FNV-1a 64-bit hash over first 64KB + last 64KB + file size (ultra-fast on multi-GB files).
-fn fast_head_tail_hash(path: &str, size: u64) -> Option<u64> {
+/// FNV-1a 64-bit hash over first 64KB + last 64KB + file size (reuses caller buffer).
+fn fast_head_tail_hash(path: &str, size: u64, buf: &mut [u8]) -> Option<u64> {
     const CHUNK: usize = 64 * 1024;
     let mut f = File::open(path).ok()?;
     let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ size;
-    let mut buf = vec![0u8; CHUNK.min(size as usize)];
-    let n1 = f.read(&mut buf).ok()?;
+    let take = CHUNK.min(size as usize).min(buf.len());
+    let n1 = f.read(&mut buf[..take]).ok()?;
     for &b in &buf[..n1] {
         h ^= b as u64;
         h = h.wrapping_mul(0x0100_0000_01b3);
@@ -141,7 +149,7 @@ fn fast_head_tail_hash(path: &str, size: u64) -> Option<u64> {
     if size > CHUNK as u64 {
         let off = size.saturating_sub(CHUNK as u64);
         f.seek(SeekFrom::Start(off)).ok()?;
-        let n2 = f.read(&mut buf).ok()?;
+        let n2 = f.read(&mut buf[..take]).ok()?;
         for &b in &buf[..n2] {
             h ^= b as u64;
             h = h.wrapping_mul(0x0100_0000_01b3);
@@ -253,7 +261,7 @@ pub fn export_csv_with_opts(
             };
             let mut cols: Vec<String> = Vec::with_capacity(header.len());
             if opts.split_file_names {
-                let root_part = if path.len() >= 3 && path.as_bytes()[1] == b':' {
+                let root_part = if path.len() >= 3 && path.is_char_boundary(3) && path.as_bytes()[1] == b':' {
                     path[..3].to_string()
                 } else {
                     res.root_path.clone()

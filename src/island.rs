@@ -215,6 +215,7 @@ pub fn is_monitor_fullscreen(_monitor_index: i32) -> bool {
 }
 
 /// Short hover dwell before dropping the 6px hairline into the 28px readout strip.
+#[cfg(test)]
 pub fn should_enter_hover(inside: bool, mode: i32, hover_ms: u128) -> bool {
     inside && mode == 0 && hover_ms >= 80
 }
@@ -247,6 +248,9 @@ pub fn sync_appbar(_monitor_index: i32, _enabled: bool, _bar_h_logical: f32) {}
 
 #[cfg(feature = "ui-test")]
 pub fn remove_appbar() {}
+
+#[cfg(feature = "ui-test")]
+pub fn reset_appbar_cache() {}
 
 #[cfg(feature = "ui-test")]
 pub fn is_cursor_inside_island(
@@ -300,7 +304,8 @@ mod win {
                     CallWindowProcW, EnumWindows, FindWindowW, GWL_EXSTYLE, GWL_STYLE,
                     GWLP_WNDPROC, GetClassNameW, GetCursorPos, GetForegroundWindow,
                     GetWindowLongPtrW, GetWindowLongW, GetWindowRect, GetWindowTextW,
-                    GetWindowThreadProcessId, HWND_TOPMOST, MONITORINFOF_PRIMARY, SW_HIDE,
+                    GetWindowThreadProcessId,
+                    HWND_TOPMOST, IsWindow, MONITORINFOF_PRIMARY, SW_HIDE,
                     SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
                     SetForegroundWindow, SetWindowLongPtrW, SetWindowLongW, SetWindowPos,
                     ShowWindow, WM_NCACTIVATE, WM_NCPAINT, WNDPROC, WS_BORDER, WS_CAPTION,
@@ -317,8 +322,14 @@ mod win {
 
     static SUBCLASSED_HWND: AtomicUsize = AtomicUsize::new(0);
     static ORIG_WNDPROC: AtomicUsize = AtomicUsize::new(0);
+    static CACHED_ISLAND_HWND: AtomicUsize = AtomicUsize::new(0);
+    static DWM_INIT_HWND: AtomicUsize = AtomicUsize::new(0);
     static APPBAR_HWND: AtomicUsize = AtomicUsize::new(0);
     static APPBAR_HEIGHT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+    static APPBAR_RECT: std::sync::Mutex<(i32, i32, i32, i32)> =
+        std::sync::Mutex::new((0, 0, 0, 0));
+    static MON_CACHE: std::sync::Mutex<Option<(std::time::Instant, Vec<(usize, Area, Area, bool)>)>> =
+        std::sync::Mutex::new(None);
     static LAST_RGN_SIG: std::sync::Mutex<(usize, i32, i32, i32, i32, i32, i32)> =
         std::sync::Mutex::new((0, 0, 0, 0, 0, 0, 0));
 
@@ -359,9 +370,12 @@ mod win {
         let dpi = unsafe { GetDpiForWindow(hwnd).max(96) as f32 };
         let scale = (dpi / 96.0).clamp(0.75, 4.0);
         let bar_h = (bar_h_logical * scale).round().max(4.0) as i32;
+        let rect_sig = (full.x, full.y, full.w, bar_h);
         let cur_hwnd = hwnd as usize;
+        let same_rect = APPBAR_RECT.lock().is_ok_and(|g| *g == rect_sig);
         if APPBAR_HWND.load(Ordering::Acquire) == cur_hwnd
             && APPBAR_HEIGHT.load(Ordering::Acquire) == bar_h
+            && same_rect
         {
             return;
         }
@@ -399,12 +413,31 @@ mod win {
             abd.rc.bottom = full.y + bar_h;
             SHAppBarMessage(ABM_SETPOS, &mut abd);
         }
+        if let Ok(mut g) = APPBAR_RECT.lock() {
+            *g = rect_sig;
+        }
         APPBAR_HEIGHT.store(bar_h, Ordering::Release);
+    }
+
+    pub fn reset_appbar_cache() {
+        APPBAR_HWND.store(0, Ordering::Release);
+        APPBAR_HEIGHT.store(0, Ordering::Release);
+        DWM_INIT_HWND.store(0, Ordering::Release);
+        CACHED_ISLAND_HWND.store(0, Ordering::Release);
+        if let Ok(mut g) = APPBAR_RECT.lock() {
+            *g = (0, 0, 0, 0);
+        }
+        if let Ok(mut m) = MON_CACHE.lock() {
+            *m = None;
+        }
     }
 
     pub fn remove_appbar() {
         let raw = APPBAR_HWND.swap(0, Ordering::AcqRel);
         APPBAR_HEIGHT.store(0, Ordering::Release);
+        if let Ok(mut g) = APPBAR_RECT.lock() {
+            *g = (0, 0, 0, 0);
+        }
         if raw != 0 {
             let mut abd = AppBarData {
                 cb_size: size_of::<AppBarData>() as u32,
@@ -464,12 +497,17 @@ mod win {
 
     fn island_hwnd() -> HWND {
         unsafe {
+            let cached = CACHED_ISLAND_HWND.load(Ordering::Acquire) as HWND;
+            if !cached.is_null() && IsWindow(cached) != 0 {
+                return cached;
+            }
             let hwnd = FindWindowW(null(), w!("Sorela Island"));
             let mut pid = 0u32;
             if !hwnd.is_null()
                 && GetWindowThreadProcessId(hwnd, &mut pid) != 0
                 && pid == std::process::id()
             {
+                CACHED_ISLAND_HWND.store(hwnd as usize, Ordering::Release);
                 return hwnd;
             }
             // Fallback scan in case FindWindowW missed the window right after winit::show().
@@ -492,11 +530,26 @@ mod win {
             }
             let mut found: HWND = null_mut();
             EnumWindows(Some(cb), (&mut found as *mut HWND) as LPARAM);
+            if !found.is_null() {
+                CACHED_ISLAND_HWND.store(found as usize, Ordering::Release);
+            }
             found
         }
     }
 
     fn monitor_info(monitor_index: i32) -> Option<(HMONITOR, Area, Area)> {
+        if let Ok(g) = MON_CACHE.lock()
+            && let Some((ts, ref list)) = *g
+            && ts.elapsed() < std::time::Duration::from_secs(5)
+            && !list.is_empty()
+        {
+            let picked = if monitor_index > 0 {
+                list.get((monitor_index - 1) as usize).or_else(|| list.first())
+            } else {
+                list.first()
+            }?;
+            return Some((picked.0 as HMONITOR, picked.1, picked.2));
+        }
         unsafe extern "system" fn cb(m: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> i32 {
             unsafe {
                 let mut info = MONITORINFO {
@@ -504,9 +557,9 @@ mod win {
                     ..Default::default()
                 };
                 if GetMonitorInfoW(m, &mut info) != 0 {
-                    let list = &mut *(data as *mut Vec<(HMONITOR, Area, Area, bool)>);
+                    let list = &mut *(data as *mut Vec<(usize, Area, Area, bool)>);
                     list.push((
-                        m,
+                        m as usize,
                         rect_to_area(info.rcWork),
                         rect_to_area(info.rcMonitor),
                         info.dwFlags & MONITORINFOF_PRIMARY != 0,
@@ -515,13 +568,13 @@ mod win {
             }
             1
         }
-        let mut raw: Vec<(HMONITOR, Area, Area, bool)> = Vec::new();
+        let mut raw: Vec<(usize, Area, Area, bool)> = Vec::new();
         unsafe {
             EnumDisplayMonitors(
                 null_mut(),
                 null(),
                 Some(cb),
-                (&mut raw as *mut Vec<(HMONITOR, Area, Area, bool)>) as LPARAM,
+                (&mut raw as *mut Vec<(usize, Area, Area, bool)>) as LPARAM,
             );
         }
         if raw.is_empty() {
@@ -532,8 +585,12 @@ mod win {
             raw.get((monitor_index - 1) as usize).or_else(|| raw.first())
         } else {
             raw.first()
-        }?;
-        Some((picked.0, picked.1, picked.2))
+        }
+        .copied();
+        if let Ok(mut g) = MON_CACHE.lock() {
+            *g = Some((std::time::Instant::now(), raw));
+        }
+        picked.map(|p| (p.0 as HMONITOR, p.1, p.2))
     }
 
     pub fn is_monitor_fullscreen(monitor_index: i32) -> bool {
@@ -699,6 +756,10 @@ mod win {
     }
 
     fn apply_dwm_frame(hwnd: HWND, _alert_active: bool, _logical_h: f32) {
+        let raw = hwnd as usize;
+        if DWM_INIT_HWND.swap(raw, Ordering::AcqRel) == raw {
+            return;
+        }
         unsafe {
             let dark: i32 = 1;
             let _ = DwmSetWindowAttribute(
@@ -923,8 +984,8 @@ mod win {
 #[cfg(not(feature = "ui-test"))]
 pub use win::{
     focus_island_window, foreground_hwnd, initial_island_pos, is_cursor_inside_island,
-    is_monitor_fullscreen, is_mouse_button_down, monitor_logical_width, remove_appbar, sync_appbar,
-    sync_island_window, verify_island_window,
+    is_monitor_fullscreen, is_mouse_button_down, monitor_logical_width, remove_appbar,
+    reset_appbar_cache, sync_appbar, sync_island_window, verify_island_window,
 };
 
 #[cfg(test)]

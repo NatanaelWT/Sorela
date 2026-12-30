@@ -84,10 +84,21 @@ impl AiOptions {
     }
 
     pub fn is_localhost(&self) -> bool {
-        let lower = self.endpoint.to_ascii_lowercase();
-        lower.starts_with("http://localhost")
-            || lower.starts_with("http://127.0.0.1")
-            || lower.starts_with("https://localhost")
+        let s = self.endpoint.trim().to_ascii_lowercase();
+        let after = s
+            .strip_prefix("http://")
+            .or_else(|| s.strip_prefix("https://"))
+            .unwrap_or("");
+        if after.is_empty() {
+            return false;
+        }
+        let authority = after.split(['/', '?', '#']).next().unwrap_or("");
+        let host = if let Some(rest) = authority.strip_prefix('[') {
+            rest.split(']').next().unwrap_or("")
+        } else {
+            authority.split(':').next().unwrap_or("")
+        };
+        matches!(host, "localhost" | "127.0.0.1" | "::1" | "0.0.0.0")
     }
 
     pub fn effective_context_window(&self) -> u32 {
@@ -196,10 +207,14 @@ pub fn resolve_endpoint(provider: i32, raw_endpoint: &str, model: &str) -> Resul
         PROVIDER_GEMINI => {
             if lower.contains(":generatecontent") {
                 Ok(trimmed.to_string())
-            } else if lower.ends_with("/v1beta") || lower.ends_with("/v1") {
-                Ok(format!("{trimmed}/models/{model}:generateContent"))
             } else {
-                Ok(format!("{trimmed}/v1beta/models/{model}:generateContent"))
+                let m = model.trim().trim_start_matches("models/");
+                let safe_m = m.replace([' ', '\r', '\n'], "");
+                if lower.ends_with("/v1beta") || lower.ends_with("/v1") {
+                    Ok(format!("{trimmed}/models/{safe_m}:generateContent"))
+                } else {
+                    Ok(format!("{trimmed}/v1beta/models/{safe_m}:generateContent"))
+                }
             }
         }
         PROVIDER_ANTHROPIC => {
@@ -212,9 +227,13 @@ pub fn resolve_endpoint(provider: i32, raw_endpoint: &str, model: &str) -> Resul
             }
         }
         _ => {
+            let last_seg = lower.rsplit('/').next().unwrap_or("");
+            let is_ver_seg = last_seg.starts_with('v')
+                && last_seg.len() >= 2
+                && last_seg[1..].bytes().all(|b| b.is_ascii_digit());
             if lower.ends_with("/chat/completions") || lower.ends_with("/responses") {
                 Ok(trimmed.to_string())
-            } else if lower.ends_with("/v1") {
+            } else if is_ver_seg {
                 Ok(format!("{trimmed}/chat/completions"))
             } else {
                 Ok(format!("{trimmed}/v1/chat/completions"))
@@ -345,7 +364,7 @@ pub fn sorela_tools() -> Vec<ToolSpec> {
         ToolSpec {
             name: "save_agenda",
             read_only: false,
-            description: "Buat baru (id=0) atau ubah tugas/catatan/pengingat. Format due: 'YYYY-MM-DD HH:MM' atau kosong.",
+            description: "Buat baru (id=0) atau ubah tugas/catatan/pengingat. Format due: 'YYYY-MM-DD HH:MM', 'YYYY-MM-DD', atau kosong. Khusus kind='reminder', due wajib diisi waktu mendatang.",
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -495,7 +514,6 @@ pub fn sorela_tools() -> Vec<ToolSpec> {
                 "properties": {
                     "open_page": { "type": "string", "enum": ["ringkasan", "agenda", "ruang_kerja", "jendela", "audio", "disk", "ketikan", "pengaturan", "ai"] },
                     "island_enabled": { "type": "boolean" },
-                    "island_mode": { "type": "string", "enum": ["tipis", "lengkap"] },
                     "tray": { "type": "boolean" }
                 }
             }),
@@ -651,11 +669,30 @@ pub fn parse_openai_response(
         .and_then(|c| c.get(0))
         .and_then(|c| c.get("message"))
         .ok_or_else(|| "Format respons OpenAI tidak dikenali.".to_string())?;
-    let content = msg
-        .get("content")
-        .and_then(|c| c.as_str())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
+    let content = match msg.get("content") {
+        Some(Value::String(s)) => {
+            let t = s.trim();
+            (!t.is_empty()).then(|| t.to_string())
+        }
+        Some(Value::Array(arr)) => {
+            let joined = arr
+                .iter()
+                .filter_map(|p| {
+                    if let Some(s) = p.as_str() {
+                        Some(s)
+                    } else if p.get("type").and_then(|t| t.as_str()) == Some("text") {
+                        p.get("text").and_then(|t| t.as_str())
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let t = joined.trim();
+            (!t.is_empty()).then(|| t.to_string())
+        }
+        _ => None,
+    };
     let mut calls = Vec::new();
     if let Some(arr) = msg.get("tool_calls").and_then(|t| t.as_array()) {
         for (idx, tc) in arr.iter().enumerate() {
@@ -670,8 +707,11 @@ pub fn parse_openai_response(
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
-            let raw_args = func.get("arguments").and_then(|v| v.as_str()).unwrap_or("{}");
-            let args = serde_json::from_str(raw_args).unwrap_or_else(|_| json!({}));
+            let args = match func.get("arguments") {
+                Some(Value::Object(_)) => func.get("arguments").cloned().unwrap_or_else(|| json!({})),
+                Some(Value::String(s)) => serde_json::from_str(s).unwrap_or_else(|_| json!({})),
+                _ => json!({}),
+            };
             if !name.is_empty() {
                 calls.push(ToolCallSpec { id, name, args });
             }
@@ -1168,13 +1208,22 @@ fn run_openai_loop(
         if cancel.load(Ordering::Relaxed) {
             return Ok(());
         }
-        let body = json!({
+        let m_low = opts.model.to_ascii_lowercase();
+        let is_reasoning = m_low.starts_with("o1")
+            || m_low.starts_with("o3")
+            || m_low.starts_with("o4")
+            || m_low.contains("/o1")
+            || m_low.contains("/o3")
+            || m_low.starts_with("gpt-5");
+        let mut body = json!({
             "model": opts.model,
-            "temperature": opts.temperature,
             "messages": messages,
             "tools": tools,
             "tool_choice": "auto"
         });
+        if !is_reasoning {
+            body["temperature"] = json!(opts.temperature);
+        }
         let est_in = estimate_tokens(&messages.iter().map(|m| m.to_string()).collect::<Vec<_>>().join("\n")) + schema_est;
         let raw = post_json_curl(&url, opts, &body, cancel)?;
         let (content, calls, usage) = parse_openai_response(&raw)?;
@@ -1257,13 +1306,28 @@ fn run_gemini_loop(
     actions: &mut Vec<String>,
 ) -> Result<(), String> {
     let url = resolve_endpoint(PROVIDER_GEMINI, &opts.endpoint, &opts.model)?;
+    fn strip_additional_props(v: &Value) -> Value {
+        match v {
+            Value::Object(map) => {
+                let mut out = serde_json::Map::new();
+                for (k, val) in map {
+                    if k != "additionalProperties" {
+                        out.insert(k.clone(), strip_additional_props(val));
+                    }
+                }
+                Value::Object(out)
+            }
+            Value::Array(arr) => Value::Array(arr.iter().map(strip_additional_props).collect()),
+            _ => v.clone(),
+        }
+    }
     let decls: Vec<Value> = sorela_tools_for_mode(mode)
         .into_iter()
         .map(|t| {
             json!({
                 "name": t.name,
                 "description": t.description,
-                "parameters": t.parameters
+                "parameters": strip_additional_props(&t.parameters)
             })
         })
         .collect();
@@ -1344,10 +1408,15 @@ fn run_gemini_loop(
             }
             let parsed_resp: Value = serde_json::from_str(&output_json)
                 .unwrap_or_else(|_| json!({ "result": output_json }));
+            let wrapped = if parsed_resp.is_object() {
+                parsed_resp
+            } else {
+                json!({ "result": parsed_resp })
+            };
             resp_parts.push(json!({
                 "functionResponse": {
                     "name": c.name,
-                    "response": { "result": parsed_resp }
+                    "response": wrapped
                 }
             }));
         }
@@ -1396,7 +1465,7 @@ fn run_anthropic_loop(
         }
         let body = json!({
             "model": opts.model,
-            "max_tokens": 2048,
+            "max_tokens": 4096,
             "temperature": opts.temperature,
             "system": system_prompt,
             "messages": messages,
@@ -1493,7 +1562,7 @@ fn run_http_chat_once(
         PROVIDER_ANTHROPIC => {
             let body = json!({
                 "model": opts.model,
-                "max_tokens": 512,
+                "max_tokens": 1024,
                 "system": system_prompt,
                 "messages": history.iter().map(|h| json!({ "role": h.role, "content": h.content })).collect::<Vec<_>>()
             });
@@ -1513,14 +1582,26 @@ fn run_http_chat_once(
 }
 
 #[cfg(not(feature = "ui-test"))]
+fn ai_curl_path() -> std::path::PathBuf {
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        let p = std::path::PathBuf::from(root).join("System32").join("curl.exe");
+        if p.exists() {
+            return p;
+        }
+    }
+    std::path::PathBuf::from(r"C:\Windows\System32\curl.exe")
+}
+
+#[cfg(not(feature = "ui-test"))]
 fn post_json_curl(
     url: &str,
     opts: &AiOptions,
     body: &Value,
     cancel: &AtomicBool,
 ) -> Result<String, String> {
+    use std::io::{Read, Write};
     use std::os::windows::process::CommandExt;
-    use std::process::Command;
+    use std::process::{Command, Stdio};
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -1534,14 +1615,34 @@ fn post_json_curl(
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
+    struct ChildGuard(Option<std::process::Child>);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            if let Some(mut c) = self.0.take() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+    }
     let _guard = TempGuard(dir.clone());
 
     let body_path = dir.join("req.json");
-    let cfg_path = dir.join("curl.cfg");
+    let resp_path = dir.join("resp.json");
     let body_bytes = serde_json::to_vec(body).map_err(|_| "Gagal menyusun JSON request.".to_string())?;
     std::fs::write(&body_path, body_bytes).map_err(|_| "Gagal menulis payload JSON.".to_string())?;
 
-    let q_escape = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+    // Pipe headers via stdin (`--config -`) so API keys never touch disk, and strip CR/LF against header injection.
+    let q_escape = |s: &str| {
+        s.chars()
+            .filter(|c| !matches!(c, '\r' | '\n'))
+            .fold(String::with_capacity(s.len()), |mut acc, c| {
+                if c == '\\' || c == '"' {
+                    acc.push('\\');
+                }
+                acc.push(c);
+                acc
+            })
+    };
     let mut cfg = String::from("header = \"Content-Type: application/json\"\n");
     if !opts.api_key.is_empty() {
         match opts.provider {
@@ -1560,47 +1661,81 @@ fn post_json_curl(
             }
         }
     }
-    std::fs::write(&cfg_path, cfg).map_err(|_| "Gagal menulis konfigurasi header.".to_string())?;
 
-    if cancel.load(Ordering::Relaxed) {
-        return Err("Dibatalkan.".into());
-    }
-
-    let out = Command::new(r"C:\Windows\System32\curl.exe")
-        .args(["-sS", "--max-time", "90", "-K"])
-        .arg(&cfg_path)
-        .arg("--data-binary")
-        .arg(format!("@{}", body_path.display()))
-        .args(["-w", "\n__SORELA_CODE__:%{http_code}"])
-        .arg(url)
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|_| "Gagal menjalankan curl.exe Windows.".to_string())?;
-
-    let combined = String::from_utf8_lossy(&out.stdout).to_string();
-    if !out.status.success() && combined.trim().is_empty() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if err.is_empty() {
-            "Gagal terhubung ke endpoint AI.".into()
-        } else {
-            err
-        });
-    }
-    let (resp_body, status) = if let Some((b, code)) = combined.rsplit_once("\n__SORELA_CODE__:") {
-        (b.trim().to_string(), code.trim().parse::<u16>().unwrap_or(0))
-    } else {
-        (combined.trim().to_string(), 0)
-    };
-    if status >= 400 {
-        if let Ok(v) = serde_json::from_str::<Value>(&resp_body)
-            && let Some(msg) = v.get("error").and_then(|e| e.get("message")).and_then(|m| m.as_str())
-        {
-            return Err(format!("HTTP {status}: {msg}"));
+    let curl = ai_curl_path();
+    for attempt in 0..2 {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Dibatalkan.".into());
         }
-        let preview: String = resp_body.chars().take(180).collect();
-        return Err(format!("HTTP {status}: {preview}"));
+        let mut child = Command::new(&curl)
+            .args(["-sS", "--connect-timeout", "15", "--max-time", "90", "-K", "-"])
+            .arg("--data-binary")
+            .arg(format!("@{}", body_path.display()))
+            .arg("-o")
+            .arg(&resp_path)
+            .args(["-w", "%{http_code}"])
+            .arg(url)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|_| "Gagal menjalankan curl.exe Windows.".to_string())?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(cfg.as_bytes());
+        }
+        let mut cg = ChildGuard(Some(child));
+        let status = loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Dibatalkan.".into());
+            }
+            match cg.0.as_mut().unwrap().try_wait() {
+                Ok(Some(st)) => break st,
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(80)),
+                Err(_) => return Err("Gagal memantau permintaan HTTP.".into()),
+            }
+        };
+        let mut finished = cg.0.take().unwrap();
+        let mut stdout_buf = Vec::new();
+        let mut stderr_buf = Vec::new();
+        if let Some(mut out_r) = finished.stdout.take() {
+            let _ = out_r.read_to_end(&mut stdout_buf);
+        }
+        if let Some(mut err_r) = finished.stderr.take() {
+            let _ = err_r.read_to_end(&mut stderr_buf);
+        }
+
+        let code = String::from_utf8_lossy(&stdout_buf)
+            .trim()
+            .parse::<u16>()
+            .unwrap_or(0);
+        let resp_body = std::fs::read_to_string(&resp_path)
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        if !status.success() && resp_body.is_empty() {
+            let err = String::from_utf8_lossy(&stderr_buf).trim().to_string();
+            return Err(if err.is_empty() {
+                "Gagal terhubung ke endpoint AI.".into()
+            } else {
+                err
+            });
+        }
+        if attempt == 0 && matches!(code, 429 | 502 | 503 | 504) && !cancel.load(Ordering::Relaxed) {
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            continue;
+        }
+        if code >= 400 {
+            if let Ok(v) = serde_json::from_str::<Value>(&resp_body)
+                && let Some(msg) = v.get("error").and_then(|e| e.get("message")).and_then(|m| m.as_str())
+            {
+                return Err(format!("HTTP {code}: {msg}"));
+            }
+            let preview: String = resp_body.chars().take(180).collect();
+            return Err(format!("HTTP {code}: {preview}"));
+        }
+        return Ok(resp_body);
     }
-    Ok(resp_body)
+    Err("Permintaan HTTP gagal.".into())
 }
 
 #[cfg(test)]

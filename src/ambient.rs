@@ -161,6 +161,11 @@ impl AmbientEngine {
 
         #[cfg(not(feature = "ui-test"))]
         {
+            if let Some(h) = self.worker.as_ref()
+                && h.is_finished()
+            {
+                let _ = self.worker.take().unwrap().join();
+            }
             if want && self.worker.is_none() {
                 self.stop.store(false, Ordering::Relaxed);
                 let stop = self.stop.clone();
@@ -170,13 +175,6 @@ impl AmbientEngine {
                 self.worker = Some(thread::spawn(move || {
                     run_ambient(stop, active, m, v);
                 }));
-            } else if !want && self.worker.is_some() {
-                // Allow brief fade-out inside worker; if mode==0 join on drop or next tick.
-                if let Some(h) = self.worker.as_ref()
-                    && h.is_finished()
-                {
-                    let _ = self.worker.take().unwrap().join();
-                }
             }
         }
     }
@@ -291,13 +289,13 @@ fn run_ambient(
         }
         if !on && synth.fade < 0.001 {
             idle_ticks += 1;
-            if idle_ticks > 40 {
+            if idle_ticks > 20 {
                 break;
             }
         } else {
             idle_ticks = 0;
         }
-        thread::sleep(Duration::from_millis(10));
+        thread::sleep(Duration::from_millis(20));
     }
     let _ = unsafe { client.Stop() };
 }

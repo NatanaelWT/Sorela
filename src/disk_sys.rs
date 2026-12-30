@@ -23,7 +23,10 @@ use std::{
 
 pub fn delete_permanently(path: &str) -> Result<()> {
     let clean = path.trim().trim_end_matches('\\');
-    if clean.len() <= 2 || (clean.len() == 2 && clean.ends_with(':')) {
+    let bare = clean.strip_prefix(r"\\?\").unwrap_or(clean);
+    let is_unc_root = bare.starts_with(r"\\")
+        && bare[2..].split('\\').filter(|s| !s.is_empty()).count() <= 2;
+    if bare.len() <= 2 || is_unc_root || (bare.len() == 2 && bare.ends_with(':')) {
         return Err("Tidak dapat menghapus drive root secara permanen.".into());
     }
     let p = Path::new(clean);
@@ -120,9 +123,15 @@ pub use explorer_reg::{is_explorer_context_installed, set_explorer_context_menu}
 
 // ─── 3. Real-Time Filesystem Watcher (ReadDirectoryChangesW + CancelIoEx) ───
 
+#[derive(Default)]
+struct WatchHandle {
+    raw: u64,
+    stopped: bool,
+}
+
 pub struct FsWatcher {
     stop: Arc<AtomicBool>,
-    handle_val: Arc<AtomicU64>,
+    handle: Arc<Mutex<WatchHandle>>,
     changed_count: Arc<AtomicU64>,
     last_name: Arc<Mutex<String>>,
     enabled: bool,
@@ -132,7 +141,7 @@ impl FsWatcher {
     pub fn new() -> Self {
         Self {
             stop: Arc::new(AtomicBool::new(false)),
-            handle_val: Arc::new(AtomicU64::new(0)),
+            handle: Arc::new(Mutex::new(WatchHandle::default())),
             changed_count: Arc::new(AtomicU64::new(0)),
             last_name: Arc::new(Mutex::new(String::new())),
             enabled: false,
@@ -142,10 +151,10 @@ impl FsWatcher {
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::Release);
         #[cfg(not(feature = "ui-test"))]
-        {
-            let h = self.handle_val.swap(0, Ordering::AcqRel);
-            if h != 0 {
-                cancel_dir_handle(h);
+        if let Ok(mut g) = self.handle.lock() {
+            g.stopped = true;
+            if g.raw != 0 {
+                cancel_dir_handle(g.raw);
             }
         }
     }
@@ -172,11 +181,11 @@ impl FsWatcher {
             return;
         }
         let stop = Arc::new(AtomicBool::new(false));
-        let hv = Arc::new(AtomicU64::new(0));
+        let hv = Arc::new(Mutex::new(WatchHandle::default()));
         let cnt = Arc::new(AtomicU64::new(0));
         let last = Arc::new(Mutex::new(String::new()));
         self.stop = Arc::clone(&stop);
-        self.handle_val = Arc::clone(&hv);
+        self.handle = Arc::clone(&hv);
         self.changed_count = Arc::clone(&cnt);
         self.last_name = Arc::clone(&last);
         #[cfg(not(feature = "ui-test"))]
@@ -247,7 +256,7 @@ mod win_watch {
     pub fn watch_loop(
         root: &str,
         stop: Arc<AtomicBool>,
-        handle_val: Arc<AtomicU64>,
+        handle: Arc<Mutex<WatchHandle>>,
         cnt: Arc<AtomicU64>,
         last: Arc<Mutex<String>>,
     ) {
@@ -266,8 +275,18 @@ mod win_watch {
         if h == INVALID_HANDLE_VALUE || h.is_null() {
             return;
         }
-        handle_val.store(h as u64, Ordering::Release);
-        let mut buf = vec![0u8; 16 * 1024];
+        {
+            let Ok(mut g) = handle.lock() else {
+                unsafe { CloseHandle(h) };
+                return;
+            };
+            if g.stopped || stop.load(Ordering::Acquire) {
+                unsafe { CloseHandle(h) };
+                return;
+            }
+            g.raw = h as u64;
+        }
+        let mut buf = vec![0u8; 64 * 1024];
         while !stop.load(Ordering::Acquire) {
             let mut returned = 0u32;
             let ok = unsafe {
@@ -292,7 +311,7 @@ mod win_watch {
                 let next_off = u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]) as usize;
                 let fname_bytes = u32::from_le_bytes([buf[off + 8], buf[off + 9], buf[off + 10], buf[off + 11]]) as usize;
                 let s = off + 12;
-                let e = (s + fname_bytes).min(returned as usize);
+                let e = s.saturating_add(fname_bytes).min(returned as usize);
                 if e > s && sample.is_empty() {
                     let u16s: Vec<u16> = buf[s..e]
                         .chunks_exact(2)
@@ -315,8 +334,14 @@ mod win_watch {
                 }
             }
         }
-        handle_val.store(0, Ordering::Release);
-        unsafe { CloseHandle(h) };
+        // Hold handle lock while clearing and closing so stop() cannot CancelIoEx a recycled handle.
+        if let Ok(mut g) = handle.lock() {
+            g.raw = 0;
+            g.stopped = true;
+            unsafe { CloseHandle(h) };
+        } else {
+            unsafe { CloseHandle(h) };
+        }
     }
 }
 
@@ -498,7 +523,7 @@ pub fn load_mft_dump(path: &Path) -> Result<ScanResult> {
     };
 
     let mut entries: HashMap<u64, MftParsedEntry> = HashMap::new();
-    let mut rec_no = 0u64;
+    let mut rec_no = (sig_pos / rec_size) as u64;
     let mut parse_chunk = |chunk: &mut [u8], rec_sz: usize| {
         for rec in chunk.chunks_exact_mut(rec_sz) {
             if let Some(e) = parse_mft_record(rec, rec_no) {
@@ -508,11 +533,13 @@ pub fn load_mft_dump(path: &Path) -> Result<ScanResult> {
         }
     };
 
-    let full_first = (n0 / rec_size) * rec_size;
+    let start = sig_pos.min(n0);
+    let avail = n0 - start;
+    let full_first = (avail / rec_size) * rec_size;
     if full_first > 0 {
-        parse_chunk(&mut first[..full_first], rec_size);
+        parse_chunk(&mut first[start..start + full_first], rec_size);
     }
-    let mut carry = first[full_first..n0].to_vec();
+    let mut carry = first[start + full_first..n0].to_vec();
     let mut buf = vec![0u8; 1024 * 1024];
     loop {
         let nr = f.read(&mut buf).map_err(|e| e.to_string())?;
@@ -580,6 +607,8 @@ pub fn load_mft_dump(path: &Path) -> Result<ScanResult> {
     for k in keys {
         let _ = ensure_node(k, &entries, &mut arena, &mut node_map, 0);
     }
+    drop(node_map);
+    drop(entries);
     Ok(disk::finalize_scan(root_label, arena, t0.elapsed().as_millis() as u64, false))
 }
 
@@ -665,7 +694,13 @@ pub fn dump_mft_file(drive: &str, dest: &Path) -> Result<u64> {
         unsafe { CloseHandle(h) };
         return Err("Gagal membaca offset awal MFT.".into());
     }
-    let mut out = File::create(dest).map_err(|e| e.to_string())?;
+    let mut out = match File::create(dest) {
+        Ok(f) => f,
+        Err(e) => {
+            unsafe { CloseHandle(h) };
+            return Err(e.into());
+        }
+    };
     let max_bytes = (vd.mft_valid_data_len as u64).min(512 * 1024 * 1024);
     let mut written = 0u64;
     let mut buf = vec![0u8; 1024 * 1024];
@@ -675,7 +710,10 @@ pub fn dump_mft_file(drive: &str, dest: &Path) -> Result<u64> {
         if unsafe { ReadFile(h, buf.as_mut_ptr(), want, &mut got, null_mut()) } == 0 || got == 0 {
             break;
         }
-        out.write_all(&buf[..got as usize]).map_err(|e| e.to_string())?;
+        if let Err(e) = out.write_all(&buf[..got as usize]) {
+            unsafe { CloseHandle(h) };
+            return Err(e.into());
+        }
         written += got as u64;
     }
     unsafe { CloseHandle(h) };

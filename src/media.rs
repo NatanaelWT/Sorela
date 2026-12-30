@@ -2,6 +2,7 @@
 // Runs on a dedicated MTA worker thread so WinRT never blocks the Slint UI thread.
 use std::sync::{
     Arc, Mutex,
+    atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc::{self, Sender},
 };
 
@@ -87,6 +88,8 @@ pub fn friendly_media_source(raw: &str) -> String {
 pub struct MediaEngine {
     tx: Option<Sender<MediaCmd>>,
     state: Arc<Mutex<MediaState>>,
+    enabled: Arc<AtomicBool>,
+    generation: Arc<AtomicU64>,
 }
 
 #[cfg(feature = "ui-test")]
@@ -103,7 +106,18 @@ impl MediaEngine {
             elapsed: "01:16".into(),
             duration: "03:00".into(),
         }));
-        Self { tx: None, state }
+        Self {
+            tx: None,
+            state,
+            enabled: Arc::new(AtomicBool::new(true)),
+            generation: Arc::new(AtomicU64::new(1)),
+        }
+    }
+    pub fn set_enabled(&self, on: bool) {
+        self.enabled.store(on, Ordering::Relaxed);
+    }
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Relaxed)
     }
     pub fn snapshot(&self) -> MediaState {
         self.state.lock().map(|s| s.clone()).unwrap_or_default()
@@ -122,6 +136,7 @@ impl MediaEngine {
                 }
                 MediaCmd::Shutdown => {}
             }
+            self.generation.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
@@ -131,11 +146,26 @@ impl MediaEngine {
     pub fn new() -> Self {
         let (tx, rx) = mpsc::channel();
         let state = Arc::new(Mutex::new(MediaState::default()));
+        let enabled = Arc::new(AtomicBool::new(true));
+        let generation = Arc::new(AtomicU64::new(0));
         let shared = Arc::clone(&state);
+        let en = Arc::clone(&enabled);
+        let gen_ref = Arc::clone(&generation);
         let _ = std::thread::Builder::new()
             .name("sorela-media".into())
-            .spawn(move || worker(rx, shared));
-        Self { tx: Some(tx), state }
+            .spawn(move || worker(rx, shared, en, gen_ref));
+        Self {
+            tx: Some(tx),
+            state,
+            enabled,
+            generation,
+        }
+    }
+    pub fn set_enabled(&self, on: bool) {
+        self.enabled.store(on, Ordering::Relaxed);
+    }
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Relaxed)
     }
     pub fn snapshot(&self) -> MediaState {
         self.state.lock().map(|s| s.clone()).unwrap_or_default()
@@ -156,8 +186,13 @@ impl Drop for MediaEngine {
 }
 
 #[cfg(not(feature = "ui-test"))]
-fn worker(rx: mpsc::Receiver<MediaCmd>, shared: Arc<Mutex<MediaState>>) {
-    use std::time::Duration;
+fn worker(
+    rx: mpsc::Receiver<MediaCmd>,
+    shared: Arc<Mutex<MediaState>>,
+    enabled: Arc<AtomicBool>,
+    generation: Arc<AtomicU64>,
+) {
+    use std::time::{Duration, Instant};
     use windows::{
         Media::Control::{
             GlobalSystemMediaTransportControlsSessionManager as Manager,
@@ -167,17 +202,41 @@ fn worker(rx: mpsc::Receiver<MediaCmd>, shared: Arc<Mutex<MediaState>>) {
     };
 
     let init_ok = unsafe { RoInitialize(RO_INIT_MULTITHREADED).is_ok() };
-    let mut manager = Manager::RequestAsync().ok().and_then(|op| op.join().ok());
+    let mut manager: Option<windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager> = None;
+    let mut retry_delay = Duration::from_secs(1);
+    let mut next_retry = Instant::now();
 
     loop {
-        if manager.is_none() {
-            manager = Manager::RequestAsync().ok().and_then(|op| op.join().ok());
+        let is_on = enabled.load(Ordering::Relaxed);
+        if is_on {
+            if manager.is_none() && Instant::now() >= next_retry {
+                manager = Manager::RequestAsync().ok().and_then(|op| op.join().ok());
+                if manager.is_none() {
+                    next_retry = Instant::now() + retry_delay;
+                    retry_delay = (retry_delay * 2).min(Duration::from_secs(15));
+                } else {
+                    retry_delay = Duration::from_secs(1);
+                }
+            }
+            let next = read_media_state(&manager);
+            if let Ok(mut guard) = shared.lock()
+                && *guard != next
+            {
+                *guard = next;
+                generation.fetch_add(1, Ordering::Relaxed);
+            }
+        } else if let Ok(mut guard) = shared.lock()
+            && guard.has_session
+        {
+            *guard = MediaState::default();
+            generation.fetch_add(1, Ordering::Relaxed);
         }
-        let next = read_media_state(&manager);
-        if let Ok(mut guard) = shared.lock() {
-            *guard = next;
-        }
-        match rx.recv_timeout(Duration::from_millis(1100)) {
+        let wait = if is_on {
+            Duration::from_millis(1200)
+        } else {
+            Duration::from_millis(2000)
+        };
+        match rx.recv_timeout(wait) {
             Ok(MediaCmd::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Ok(cmd) => {
                 if let Some(session) = manager.as_ref().and_then(|m| m.GetCurrentSession().ok()) {

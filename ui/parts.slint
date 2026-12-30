@@ -23,21 +23,21 @@ export global C {
     out property <color> soft: dark ? #171c22 : #eceef2;
     out property <color> subtle: dark ? #151920 : #f7f8fa;
     out property <color> hover: dark ? #1e242c : #e6e9ef;
-    out property <color> nav-active: dark ? #2dd4b41c : #0f8a7318;
+    out property <color> nav-active: dark ? #2dd4b41c : #0c756218;
     out property <color> track: dark ? #1e242c : #e2e5ea;
-    out property <color> line: dark ? #ffffff14 : #0f172a18;
+    out property <color> line: dark ? #ffffff14 : #0f172a1c;
     out property <color> key-lip: dark ? #080a0c : #cbd1da;
     out property <color> ink: dark ? #eef1f4 : #111827;
-    out property <color> muted: dark ? #8b95a2 : #596373;
-    // Electric Verdigris primary + Dusk Amber focus/reminder accent
-    out property <color> teal: dark ? #2dd4b4 : #0f8a73;
-    out property <color> teal-btn: dark ? #16806e : #0f8a73;
-    out property <color> teal-hover: dark ? #1a9782 : #0c715e;
-    out property <color> pale: dark ? #112925 : #e4f4f0;
+    out property <color> muted: dark ? #8b95a2 : #525d6d;
+    // Electric Verdigris primary (WCAG AA >=4.8:1 in light mode) + Dusk Amber focus accent
+    out property <color> teal: dark ? #2dd4b4 : #0c7562;
+    out property <color> teal-btn: dark ? #16806e : #0c7562;
+    out property <color> teal-hover: dark ? #1a9782 : #0a5e4f;
+    out property <color> pale: dark ? #112925 : #e2f2ee;
     out property <color> amber: dark ? #f5a54a : #d97706;
     out property <color> amber-bg: dark ? #f5a54a1f : #fef3c7;
-    out property <color> amber-fg: dark ? #f5a54a : #b45309;
-    out property <color> coral: dark ? #f87171 : #c6362b;
+    out property <color> amber-fg: dark ? #f5a54a : #9a4a06;
+    out property <color> coral: dark ? #f87171 : #b32d22;
     out property <color> danger-bg: dark ? #f871711f : #fee2e2;
     out property <color> danger-hover: dark ? #f8717133 : #fecaca;
     out property <color> purple-bg: dark ? #1b2028 : #e9edf2;
@@ -112,7 +112,7 @@ export component Toggle inherits Rectangle {
     callback toggle();
     width: 38px; height: 21px;
     border-radius: 10.5px;
-    background: on ? C.teal-btn : (C.dark ? #323b38 : #c4bdb0);
+    background: on ? C.teal-btn : (C.dark ? #323b3f : #94a3b8);
     animate background { duration: 120ms; }
     Rectangle {
         width: 15px; height: 15px; border-radius: 7.5px;
@@ -356,14 +356,15 @@ export component SwitchRow inherits Rectangle {
     in property <string> detail;
     in property <bool> on;
     callback clicked();
-    height: 60px;
+    preferred-height: max(52px, sw-col.preferred-height + 16px);
+    height: self.preferred-height;
     HorizontalLayout {
         cross-axis-alignment: center;
         spacing: 14px;
-        VerticalLayout {
+        sw-col := VerticalLayout {
             horizontal-stretch: 1; alignment: center; spacing: 2px;
-            T { text: root.title; font-weight: 600; font-size: 13px; height: 19px; }
-            T { text: root.detail; color: C.muted; font-size: 12px; height: 17px; }
+            T { text: root.title; font-weight: 600; font-size: 13px; wrap: word-wrap; }
+            T { text: root.detail; color: C.muted; font-size: 11.5px; wrap: word-wrap; }
         }
         Toggle { on: root.on; toggle => { root.clicked(); } }
     }

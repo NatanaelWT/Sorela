@@ -204,16 +204,20 @@ fn format_recent_keys(entries: &[KeylogEntry]) -> String {
 
 struct SharedState {
     enabled: AtomicBool,
+    generation: std::sync::atomic::AtomicU64,
     entries: Mutex<VecDeque<KeylogEntry>>,
     pending_db: Mutex<Vec<KeylogEntry>>,
     #[cfg(not(feature = "ui-test"))]
-    last_window: Mutex<(usize, String, String)>,
+    last_window: Mutex<(usize, String)>,
     #[cfg(not(feature = "ui-test"))]
     thread_id: std::sync::atomic::AtomicU32,
+    #[cfg(not(feature = "ui-test"))]
+    stop_requested: AtomicBool,
 }
 
 impl SharedState {
     fn push_entry(&self, entry: KeylogEntry) {
+        let mut pushed = false;
         if let Ok(mut guard) = self.entries.try_lock() {
             if let Some(last) = guard.back()
                 && last.vk_code == entry.vk_code
@@ -225,11 +229,16 @@ impl SharedState {
                 guard.pop_front();
             }
             guard.push_back(entry.clone());
+            pushed = true;
         }
         if let Ok(mut dbq) = self.pending_db.try_lock()
             && dbq.len() < MAX_PENDING_DB
         {
             dbq.push(entry);
+            pushed = true;
+        }
+        if pushed {
+            self.generation.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
@@ -256,16 +265,19 @@ impl Keylogger {
             .get_or_init(|| {
                 Arc::new(SharedState {
                     enabled: AtomicBool::new(true),
+                    generation: std::sync::atomic::AtomicU64::new(0),
                     entries: Mutex::new(VecDeque::with_capacity(MAX_RAM_ENTRIES)),
                     pending_db: Mutex::new(Vec::new()),
-                    last_window: Mutex::new((0, String::new(), String::new())),
+                    last_window: Mutex::new((0, String::new())),
                     thread_id: std::sync::atomic::AtomicU32::new(0),
+                    stop_requested: AtomicBool::new(false),
                 })
             })
             .clone();
         #[cfg(feature = "ui-test")]
         let shared = Arc::new(SharedState {
             enabled: AtomicBool::new(true),
+            generation: std::sync::atomic::AtomicU64::new(0),
             entries: Mutex::new(VecDeque::with_capacity(MAX_RAM_ENTRIES)),
             pending_db: Mutex::new(Vec::new()),
         });
@@ -276,8 +288,14 @@ impl Keylogger {
         }
     }
 
+    pub fn generation(&self) -> u64 {
+        self.shared.generation.load(Ordering::Relaxed)
+    }
+
     pub fn set_enabled(&self, enabled: bool) {
-        self.shared.enabled.store(enabled, Ordering::Relaxed);
+        if self.shared.enabled.swap(enabled, Ordering::Relaxed) != enabled {
+            self.shared.generation.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     pub fn is_enabled(&self) -> bool {
@@ -297,12 +315,14 @@ impl Keylogger {
         if let Ok(mut dbq) = self.shared.pending_db.lock() {
             dbq.clear();
         }
+        self.shared.generation.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn clear_ram_display(&self) {
         if let Ok(mut guard) = self.shared.entries.lock() {
             guard.clear();
         }
+        self.shared.generation.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn drain_pending(&self) -> Vec<KeylogEntry> {
@@ -365,6 +385,7 @@ impl Keylogger {
         if self.worker.is_some() {
             return;
         }
+        self.shared.stop_requested.store(false, Ordering::SeqCst);
         let shared = Arc::clone(&self.shared);
         if let Ok(handle) = std::thread::Builder::new()
             .name("sorela-keylog".into())
@@ -376,6 +397,7 @@ impl Keylogger {
 
     #[cfg(not(feature = "ui-test"))]
     pub fn stop(&mut self) {
+        self.shared.stop_requested.store(true, Ordering::SeqCst);
         let tid = self.shared.thread_id.swap(0, Ordering::SeqCst);
         if tid != 0 {
             win::post_quit(tid);
@@ -407,7 +429,7 @@ mod win {
         },
         UI::{
             Input::KeyboardAndMouse::{
-                GetKeyState, VK_CAPITAL, VK_CONTROL, VK_MENU, VK_SHIFT,
+                GetAsyncKeyState, GetKeyState, VK_CAPITAL, VK_CONTROL, VK_MENU, VK_SHIFT,
             },
             WindowsAndMessaging::{
                 CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW,
@@ -425,15 +447,15 @@ mod win {
             if raw == 0 {
                 return (String::new(), String::new());
             }
-            if let Ok(cache) = shared.last_window.try_lock()
-                && cache.0 == raw
-            {
-                return (cache.1.clone(), cache.2.clone());
-            }
             let mut tbuf = [0u16; 160];
             let tlen = GetWindowTextW(hwnd, tbuf.as_mut_ptr(), 160).max(0) as usize;
             let title = String::from_utf16_lossy(&tbuf[..tlen]).trim().to_string();
 
+            if let Ok(cache) = shared.last_window.try_lock()
+                && cache.0 == raw
+            {
+                return (cache.1.clone(), title);
+            }
             let mut pid = 0u32;
             GetWindowThreadProcessId(hwnd, &mut pid);
             let mut app = String::new();
@@ -454,7 +476,7 @@ mod win {
                 }
             }
             if let Ok(mut cache) = shared.last_window.try_lock() {
-                *cache = (raw, app.clone(), title.clone());
+                *cache = (raw, app.clone());
             }
             (app, title)
         }
@@ -474,10 +496,10 @@ mod win {
             let kb = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
             let vk = kb.vkCode as u16;
             let (app, window_title) = resolve_foreground(shared);
-            let shift = unsafe { (GetKeyState(VK_SHIFT as i32) & (0x8000u16 as i16)) != 0 };
+            let shift = unsafe { (GetAsyncKeyState(VK_SHIFT as i32) & (0x8000u16 as i16)) != 0 };
             let caps = unsafe { (GetKeyState(VK_CAPITAL as i32) & 1) != 0 };
-            let ctrl = unsafe { (GetKeyState(VK_CONTROL as i32) & (0x8000u16 as i16)) != 0 };
-            let alt = unsafe { (GetKeyState(VK_MENU as i32) & (0x8000u16 as i16)) != 0 };
+            let ctrl = unsafe { (GetAsyncKeyState(VK_CONTROL as i32) & (0x8000u16 as i16)) != 0 };
+            let alt = unsafe { (GetAsyncKeyState(VK_MENU as i32) & (0x8000u16 as i16)) != 0 };
             let now = Local::now();
             shared.push_entry(KeylogEntry {
                 timestamp_ms: now.timestamp_millis(),
@@ -500,6 +522,10 @@ mod win {
             shared
                 .thread_id
                 .store(GetCurrentThreadId(), Ordering::SeqCst);
+            if shared.stop_requested.load(Ordering::SeqCst) {
+                shared.thread_id.store(0, Ordering::SeqCst);
+                return;
+            }
             let hmod = GetModuleHandleW(null());
             let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_keyboard_proc), hmod, 0);
             if hook.is_null() {

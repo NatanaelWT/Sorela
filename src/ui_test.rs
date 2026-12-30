@@ -614,6 +614,64 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
             }
             57 => {
                 snapshot(&ui, "about-donate");
+                ui.window().set_size(slint::LogicalSize::new(940., 644.));
+                ui.invoke_navigate(0);
+            }
+            58 => {
+                snapshot(&ui, "resp-940-home");
+                ui.set_ai_inspector_open(true);
+                ui.invoke_navigate(13);
+            }
+            59 => {
+                snapshot(&ui, "resp-940-ai-overlay");
+                ui.set_ai_inspector_open(false);
+                ui.set_ws_tab(0);
+                ui.invoke_navigate(5);
+            }
+            60 => {
+                snapshot(&ui, "resp-940-workspace");
+                ui.invoke_disk_set_option("classic".into(), 1);
+                ui.set_disk_tab(0);
+                ui.invoke_navigate(11);
+            }
+            61 => {
+                snapshot(&ui, "resp-940-disk-classic-dark");
+                ui.set_disk_tab(1);
+            }
+            62 => {
+                snapshot(&ui, "resp-940-disk-files-classic");
+                ui.invoke_disk_set_option("classic".into(), 0);
+                ui.invoke_navigate(8);
+            }
+            63 => {
+                snapshot(&ui, "resp-940-settings");
+                ui.invoke_navigate(14);
+            }
+            64 => {
+                snapshot(&ui, "resp-940-tools");
+                ui.invoke_navigate(15);
+            }
+            65 => {
+                snapshot(&ui, "resp-940-about");
+                ui.window().set_size(slint::LogicalSize::new(1280., 720.));
+                ui.invoke_set_theme_mode(0);
+                ui.invoke_navigate(14);
+            }
+            66 => {
+                snapshot(&ui, "resp-1280-tools-light");
+                ui.invoke_navigate(15);
+            }
+            67 => {
+                snapshot(&ui, "resp-1280-about-light");
+                ui.invoke_navigate(8);
+            }
+            68 => {
+                snapshot(&ui, "resp-1280-settings-light");
+                ui.set_ai_inspector_open(true);
+                ui.invoke_navigate(13);
+            }
+            69 => {
+                snapshot(&ui, "resp-1280-ai-light");
                 let a = state.borrow();
                 let saved = Settings::read(&a.dir).unwrap();
                 assert_eq!(saved.windows, a.prefs.windows);

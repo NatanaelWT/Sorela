@@ -1523,7 +1523,8 @@ pub fn render_treemap_rgba(
             };
             stroke_rect(&mut rgba, w, x0, y0, x1, y1, bc);
             if dr.selected && rw >= 6 && rh >= 6 {
-                stroke_rect(&mut rgba, w, x0 + 1, y0 + 1, x1 - 1, y1 - 1, (45, 212, 180));
+                let sel_accent = if opts.classic_theme { (15, 98, 184) } else { (45, 212, 180) };
+                stroke_rect(&mut rgba, w, x0 + 1, y0 + 1, x1 - 1, y1 - 1, sel_accent);
             }
         } else {
             let c = if dr.dimmed {
@@ -2008,7 +2009,6 @@ impl DiskScanner {
                 if let Ok(mut g) = prog_bg.lock() {
                     g.scanning = false;
                 }
-                let _ = trim_working_set();
                 return;
             }
             let done = finalize_scan(r_bg, arena, elapsed_ms, false);
@@ -2022,7 +2022,6 @@ impl DiskScanner {
             if let Ok(mut g) = res_bg.lock() {
                 *g = Some(done);
             }
-            let _ = trim_working_set();
         });
     }
     pub fn start_multi(&mut self, roots: Vec<String>) {
@@ -2089,7 +2088,6 @@ impl DiskScanner {
                 if let Ok(mut g) = prog_bg.lock() {
                     g.scanning = false;
                 }
-                let _ = trim_working_set();
                 return;
             }
             let done = finalize_scan(label, merged, elapsed_ms, false);
@@ -2103,7 +2101,6 @@ impl DiskScanner {
             if let Ok(mut g) = res_bg.lock() {
                 *g = Some(done);
             }
-            let _ = trim_working_set();
         });
     }
     pub fn cancel(&mut self) {
@@ -2503,8 +2500,14 @@ mod win {
         } else {
             dir_of_path(path)
         };
+        let clean_dir = if dir.len() == 2 && dir.ends_with(':') {
+            format!("{dir}\\")
+        } else {
+            dir
+        };
         let _ = std::process::Command::new("cmd.exe")
-            .args(["/K", &format!("cd /d \"{}\"", dir.trim_end_matches('\\'))])
+            .current_dir(&clean_dir)
+            .arg("/K")
             .spawn();
     }
 
@@ -2668,6 +2671,7 @@ mod win {
                             };
                             loop {
                                 if cancel.load(Ordering::Relaxed) {
+                                    cvar.notify_all();
                                     return;
                                 }
                                 if let Some(job) = st.0.pop_front() {
@@ -2678,8 +2682,8 @@ mod win {
                                     cvar.notify_all();
                                     return;
                                 }
-                                st = match cvar.wait(st) {
-                                    Ok(g) => g,
+                                st = match cvar.wait_timeout(st, std::time::Duration::from_millis(50)) {
+                                    Ok((g, _)) => g,
                                     Err(_) => return,
                                 };
                             }

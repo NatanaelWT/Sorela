@@ -193,6 +193,8 @@ impl Store {
         let db = Connection::open(path)?;
         db.execute_batch(
             "PRAGMA journal_mode=WAL;
+            PRAGMA synchronous=NORMAL;
+            PRAGMA busy_timeout=5000;
             PRAGMA secure_delete=ON;
             CREATE TABLE IF NOT EXISTS entries(
                 id INTEGER PRIMARY KEY AUTOINCREMENT,kind INTEGER NOT NULL,title TEXT NOT NULL,
@@ -203,6 +205,7 @@ impl Store {
                 remind INTEGER NOT NULL DEFAULT 0,launch_monitor INTEGER NOT NULL DEFAULT 0,
                 launch_zone INTEGER NOT NULL DEFAULT 0,launch_profile TEXT NOT NULL DEFAULT '');
             CREATE INDEX IF NOT EXISTS alarm_index ON entries(kind,done,due);
+            CREATE INDEX IF NOT EXISTS entries_kind_done_fin ON entries(kind,done,finished);
             CREATE TABLE IF NOT EXISTS focus(day TEXT PRIMARY KEY, minutes INTEGER NOT NULL, sessions INTEGER NOT NULL, seconds INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS workspaces(
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -239,6 +242,7 @@ impl Store {
                 typing INTEGER NOT NULL DEFAULT 1
             );
             CREATE INDEX IF NOT EXISTS keylogs_day_ts ON keylogs(day, ts_ms DESC);
+            CREATE INDEX IF NOT EXISTS keylogs_day_app ON keylogs(day, app);
             CREATE INDEX IF NOT EXISTS keylogs_ts ON keylogs(ts_ms DESC);
             CREATE TABLE IF NOT EXISTS ai_sessions(
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -500,11 +504,11 @@ impl Store {
         Ok(new_id)
     }
     pub fn delete_workspace(&self, id: i32) -> Result<()> {
-        self.0
-            .execute("DELETE FROM workspace_slots WHERE workspace_id=?", [id])?;
-        self.0
-            .execute("DELETE FROM workspace_monitors WHERE workspace_id=?", [id])?;
-        self.0.execute("DELETE FROM workspaces WHERE id=?", [id])?;
+        let tx = self.0.unchecked_transaction()?;
+        tx.execute("DELETE FROM workspace_slots WHERE workspace_id=?", [id])?;
+        tx.execute("DELETE FROM workspace_monitors WHERE workspace_id=?", [id])?;
+        tx.execute("DELETE FROM workspaces WHERE id=?", [id])?;
+        tx.commit()?;
         Ok(())
     }
     pub fn workspace_monitor(&self, ws_id: i32, mon_idx: i32) -> Result<WorkspaceMonitor> {
@@ -558,6 +562,7 @@ impl Store {
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
+    #[cfg(test)]
     pub fn workspace_slot_count(&self, ws_id: i32) -> Result<i32> {
         Ok(self.0.query_row(
             "SELECT COUNT(*) FROM workspace_slots WHERE workspace_id=?",
@@ -607,6 +612,18 @@ impl Store {
         )?;
         Ok(())
     }
+    pub fn workspace_slot_counts(&self) -> Result<std::collections::HashMap<i32, i32>> {
+        let mut stmt = self.0.prepare(
+            "SELECT workspace_id, COUNT(*) FROM workspace_slots GROUP BY workspace_id",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i32>(0)?, r.get::<_, i32>(1)?)))?;
+        let mut map = std::collections::HashMap::new();
+        for row in rows {
+            let (id, cnt) = row?;
+            map.insert(id, cnt);
+        }
+        Ok(map)
+    }
     pub fn swap_workspace_slots(
         &self,
         ws_id: i32,
@@ -626,14 +643,24 @@ impl Store {
             .iter()
             .find(|s| s.monitor_index == mon_idx && s.zone_index == zone_b)
             .cloned();
-        self.clear_workspace_slot(ws_id, mon_idx, zone_a)?;
-        self.clear_workspace_slot(ws_id, mon_idx, zone_b)?;
+        let tx = self.0.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM workspace_slots WHERE workspace_id=? AND monitor_index=? AND zone_index IN (?,?)",
+            params![ws_id, mon_idx, zone_a, zone_b],
+        )?;
         if let Some(sa) = a {
-            self.set_workspace_slot(ws_id, mon_idx, zone_b, &sa.title, &sa.target, &sa.chrome_profile)?;
+            tx.execute(
+                "INSERT INTO workspace_slots(workspace_id,monitor_index,zone_index,title,target,chrome_profile) VALUES(?,?,?,?,?,?)",
+                params![ws_id, mon_idx, zone_b, sa.title, sa.target, sa.chrome_profile],
+            )?;
         }
         if let Some(sb) = b {
-            self.set_workspace_slot(ws_id, mon_idx, zone_a, &sb.title, &sb.target, &sb.chrome_profile)?;
+            tx.execute(
+                "INSERT INTO workspace_slots(workspace_id,monitor_index,zone_index,title,target,chrome_profile) VALUES(?,?,?,?,?,?)",
+                params![ws_id, mon_idx, zone_a, sb.title, sb.target, sb.chrome_profile],
+            )?;
         }
+        tx.commit()?;
         Ok(())
     }
     #[allow(clippy::too_many_arguments)]
@@ -695,7 +722,7 @@ impl Store {
         remind: bool,
         tag: &str,
         repeat: i32,
-    ) -> Result<()> {
+    ) -> Result<i32> {
         let title = title.trim();
         if title.is_empty() {
             return Err("Judul belum diisi.".into());
@@ -712,6 +739,7 @@ impl Store {
                 "INSERT INTO entries(kind,title,body,star,due,changed,tag,repeat,remind) VALUES(?,?,?,?,?,?,?,?,?)",
                 params![kind, title, body.trim(), star, due, now, tag, repeat, remind],
             )?;
+            Ok(self.0.last_insert_rowid() as i32)
         } else {
             let keep_done = if kind == TASK { 1 } else { 0 };
             let n = self.0.execute(
@@ -722,8 +750,8 @@ impl Store {
             if n == 0 {
                 return Err("Item sudah dihapus.".into());
             }
+            Ok(id)
         }
-        Ok(())
     }
     /// Save a Peluncur shortcut with optional monitor/zone placement and validated Chrome profile.
     #[allow(clippy::too_many_arguments)]
@@ -929,16 +957,19 @@ impl Store {
         limit: usize,
     ) -> Result<Vec<KeylogDbRow>> {
         let lim = limit.clamp(1, 5000) as i64;
-        let q = query.trim().to_lowercase();
-        let mut stmt = match day_filter {
-            Some(_) => self.0.prepare(
-                "SELECT id, ts_ms, day, app, title, vk, label, ch, typing FROM keylogs WHERE day=? ORDER BY ts_ms DESC, id DESC LIMIT ?",
-            )?,
-            None => self.0.prepare(
-                "SELECT id, ts_ms, day, app, title, vk, label, ch, typing FROM keylogs ORDER BY ts_ms DESC, id DESC LIMIT ?",
-            )?,
+        let q = query.trim();
+        let esc_like = |s: &str| {
+            let mut out = String::with_capacity(s.len() + 4);
+            out.push('%');
+            for ch in s.chars() {
+                if matches!(ch, '\\' | '%' | '_') {
+                    out.push('\\');
+                }
+                out.push(ch);
+            }
+            out.push('%');
+            out
         };
-        let mut out = Vec::new();
         let mapper = |r: &rusqlite::Row<'_>| {
             Ok(KeylogDbRow {
                 id: r.get(0)?,
@@ -952,23 +983,46 @@ impl Store {
                 typing: r.get::<_, i32>(8)? != 0,
             })
         };
-        let rows = if let Some(d) = day_filter {
-            stmt.query_map(params![d, lim], mapper)?
-        } else {
-            stmt.query_map(params![lim], mapper)?
-        };
-        for row in rows {
-            let row = row?;
-            if q.is_empty()
-                || row.app.to_lowercase().contains(&q)
-                || row.title.to_lowercase().contains(&q)
-                || row.label.to_lowercase().contains(&q)
-                || row.ch.to_lowercase().contains(&q)
-            {
-                out.push(row);
+        let like_pat = if q.is_empty() { String::new() } else { esc_like(q) };
+        let rows: Vec<KeylogDbRow> = match (day_filter, q.is_empty()) {
+            (Some(d), true) => {
+                let mut stmt = self.0.prepare(
+                    "SELECT id, ts_ms, day, app, title, vk, label, ch, typing FROM keylogs WHERE day=? ORDER BY ts_ms DESC, id DESC LIMIT ?",
+                )?;
+                stmt.query_map(params![d, lim], mapper)?.collect::<rusqlite::Result<_>>()?
             }
-        }
-        Ok(out)
+            (None, true) => {
+                let mut stmt = self.0.prepare(
+                    "SELECT id, ts_ms, day, app, title, vk, label, ch, typing FROM keylogs ORDER BY ts_ms DESC, id DESC LIMIT ?",
+                )?;
+                stmt.query_map(params![lim], mapper)?.collect::<rusqlite::Result<_>>()?
+            }
+            (Some(d), false) => {
+                let mut stmt = self.0.prepare(
+                    "SELECT id, ts_ms, day, app, title, vk, label, ch, typing FROM keylogs
+                     WHERE day=? AND (app LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\' OR label LIKE ? ESCAPE '\\' OR ch LIKE ? ESCAPE '\\')
+                     ORDER BY ts_ms DESC, id DESC LIMIT ?",
+                )?;
+                stmt.query_map(params![d, like_pat, like_pat, like_pat, like_pat, lim], mapper)?
+                    .collect::<rusqlite::Result<_>>()?
+            }
+            (None, false) => {
+                let mut stmt = self.0.prepare(
+                    "SELECT id, ts_ms, day, app, title, vk, label, ch, typing FROM keylogs
+                     WHERE app LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\' OR label LIKE ? ESCAPE '\\' OR ch LIKE ? ESCAPE '\\'
+                     ORDER BY ts_ms DESC, id DESC LIMIT ?",
+                )?;
+                stmt.query_map(params![like_pat, like_pat, like_pat, like_pat, lim], mapper)?
+                    .collect::<rusqlite::Result<_>>()?
+            }
+        };
+        Ok(rows)
+    }
+    pub fn prune_old_keylogs(&self, retain_days: i64) -> Result<usize> {
+        let days = retain_days.clamp(7, 3650);
+        let cutoff_ms = Local::now().timestamp_millis() - days * 86_400_000;
+        let removed = self.0.execute("DELETE FROM keylogs WHERE ts_ms < ?", [cutoff_ms])?;
+        Ok(removed)
     }
     pub fn keylog_stats(&self, day: &str) -> Result<KeylogStats> {
         let today_count: i32 = self.0.query_row(
@@ -1136,14 +1190,16 @@ impl Store {
         Ok(())
     }
     pub fn delete_ai_session(&self, id: i32) -> Result<()> {
-        self.0.execute("DELETE FROM ai_messages WHERE session_id=?", [id])?;
-        self.0.execute("DELETE FROM ai_sessions WHERE id=?", [id])?;
+        let tx = self.0.unchecked_transaction()?;
+        tx.execute("DELETE FROM ai_messages WHERE session_id=?", [id])?;
+        tx.execute("DELETE FROM ai_sessions WHERE id=?", [id])?;
+        tx.commit()?;
         Ok(())
     }
     pub fn ai_messages(&self, session_id: i32) -> Result<Vec<AiMessageRow>> {
         let mut stmt = self.0.prepare(
             "SELECT id, role, content, actions, trace_json, tokens_in, tokens_out, duration_ms, model, mode, ts
-             FROM ai_messages WHERE session_id=? ORDER BY id ASC LIMIT 500",
+             FROM ai_messages WHERE session_id=? ORDER BY id DESC LIMIT 500",
         )?;
         let rows = stmt.query_map([session_id], |r| {
             Ok(AiMessageRow {
@@ -1160,7 +1216,9 @@ impl Store {
                 ts: r.get(10)?,
             })
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut out: Vec<AiMessageRow> = rows.collect::<rusqlite::Result<_>>()?;
+        out.reverse();
+        Ok(out)
     }
     #[cfg(test)]
     pub fn append_ai_message(
@@ -1188,7 +1246,8 @@ impl Store {
         mode: i32,
     ) -> Result<i32> {
         let now = Local::now().timestamp();
-        self.0.execute(
+        let tx = self.0.unchecked_transaction()?;
+        tx.execute(
             "INSERT INTO ai_messages(session_id, role, content, actions, trace_json, tokens_in, tokens_out, duration_ms, model, mode, ts)
              VALUES(?,?,?,?,?,?,?,?,?,?,?)",
             params![
@@ -1205,11 +1264,13 @@ impl Store {
                 now
             ],
         )?;
-        self.0.execute(
+        let id = tx.last_insert_rowid() as i32;
+        tx.execute(
             "UPDATE ai_sessions SET updated=? WHERE id=?",
             params![now, session_id],
         )?;
-        Ok(self.0.last_insert_rowid() as i32)
+        tx.commit()?;
+        Ok(id)
     }
     pub fn delete_ai_message(&self, msg_id: i32) -> Result<()> {
         self.0.execute("DELETE FROM ai_messages WHERE id=?", [msg_id])?;

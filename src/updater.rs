@@ -120,53 +120,101 @@ pub fn spawn_check(repo: String) -> Receiver<UpdateEvent> {
 }
 
 #[cfg(not(feature = "ui-test"))]
+fn curl_path() -> PathBuf {
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        let p = PathBuf::from(root).join("System32").join("curl.exe");
+        if p.exists() {
+            return p;
+        }
+    }
+    PathBuf::from(r"C:\Windows\System32\curl.exe")
+}
+
+#[cfg(not(feature = "ui-test"))]
+struct ChildGuard(Option<std::process::Child>);
+#[cfg(not(feature = "ui-test"))]
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut c) = self.0.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+#[cfg(not(feature = "ui-test"))]
 fn check_latest(repo: &str) -> Result<Option<UpdateInfo>, String> {
     let repo = repo.trim();
     if !valid_repo(repo) {
         return Err("Format repo GitHub tidak valid (harus owner/repo).".into());
     }
     let url = format!("https://api.github.com/repos/{repo}/releases/latest");
-    let script = format!(
-        "$ErrorActionPreference='Stop'; \
-         [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; \
-         $r = Invoke-RestMethod -Uri '{url}' -Headers @{{'User-Agent'='Sorela/{APP_VERSION}';'Accept'='application/vnd.github+json'}} -TimeoutSec 12; \
-         $exeAsset = ($r.assets | Where-Object {{ $_.name -eq 'Sorela.exe' }} | Select-Object -First 1); \
-         $exe = $exeAsset.browser_download_url; \
-         $size = if ($exeAsset.size) {{ [int64]$exeAsset.size }} else {{ 0 }}; \
-         $sha = ($r.assets | Where-Object {{ $_.name -eq 'Sorela.exe.sha256' }} | Select-Object -First 1).browser_download_url; \
-         Write-Output (\"$($r.tag_name)|$exe|$sha|$size\")"
-    );
-    let out = Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+    let ua = format!("User-Agent: Sorela/{APP_VERSION}");
+    let out = Command::new(curl_path())
+        .args([
+            "-sS",
+            "-L",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--connect-timeout",
+            "8",
+            "--max-time",
+            "15",
+            "-w",
+            "\n%{http_code}",
+            "-H",
+            &ua,
+            "-H",
+            "Accept: application/vnd.github+json",
+            &url,
+        ])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|_| "Tidak dapat menjalankan pengecekan update.".to_string())?;
     if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        if err.contains("404") || err.contains("Not Found") {
-            return Err("Belum ada rilis di repo GitHub.".into());
-        }
         return Err("Gagal menghubungi GitHub (periksa koneksi internet).".into());
     }
-    let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let mut cols = line.split('|');
-    let tag = cols.next().unwrap_or("").trim();
-    let exe_url = cols.next().unwrap_or("").trim();
-    let sha_url = cols.next().unwrap_or("").trim();
-    let exe_size: u64 = cols.next().unwrap_or("0").trim().parse().unwrap_or(0);
+    let text = String::from_utf8_lossy(&out.stdout);
+    let (body, code_str) = text.rsplit_once('\n').unwrap_or(("", text.as_ref()));
+    let http_code: u16 = code_str.trim().parse().unwrap_or(0);
+    if http_code == 404 {
+        return Err("Belum ada rilis di repo GitHub.".into());
+    }
+    if !(200..300).contains(&http_code) {
+        return Err(format!("GitHub mengembalikan HTTP {http_code}."));
+    }
+    let v: serde_json::Value =
+        serde_json::from_str(body).map_err(|_| "Respons rilis GitHub tidak valid.".to_string())?;
+    let tag = v.get("tag_name").and_then(|x| x.as_str()).unwrap_or("").trim();
     if tag.is_empty() {
         return Err("Respons rilis GitHub tidak lengkap.".into());
     }
     if !is_newer(tag, APP_VERSION) {
         return Ok(None);
     }
-    if !valid_github_asset_url(exe_url) || !valid_github_asset_url(sha_url) {
+    let mut exe_url = String::new();
+    let mut exe_size = 0u64;
+    let mut sha_url = String::new();
+    if let Some(assets) = v.get("assets").and_then(|x| x.as_array()) {
+        for a in assets {
+            let name = a.get("name").and_then(|x| x.as_str()).unwrap_or("");
+            if name == "Sorela.exe" && exe_url.is_empty() {
+                exe_url = a.get("browser_download_url").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                exe_size = a.get("size").and_then(|x| x.as_u64()).unwrap_or(0);
+            } else if name == "Sorela.exe.sha256" && sha_url.is_empty() {
+                sha_url = a.get("browser_download_url").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            }
+        }
+    }
+    if !valid_github_asset_url(&exe_url) || !valid_github_asset_url(&sha_url) {
         return Err("Aset Sorela.exe atau Sorela.exe.sha256 belum tersedia di rilis terbaru.".into());
     }
     Ok(Some(UpdateInfo {
         version: tag.trim_start_matches(['v', 'V']).to_string(),
-        exe_url: exe_url.to_string(),
-        sha_url: sha_url.to_string(),
+        exe_url,
+        sha_url,
         exe_size,
     }))
 }
@@ -201,9 +249,20 @@ fn download_and_launch_swap(
     let new_exe = stage_dir.join("Sorela.new.exe");
     let sha_file = stage_dir.join("Sorela.exe.sha256");
 
-    let curl = Path::new(r"C:\Windows\System32\curl.exe");
-    let dl_sha = Command::new(curl)
-        .args(["-fsSL", "--max-time", "30", "-o"])
+    let curl = curl_path();
+    let dl_sha = Command::new(&curl)
+        .args([
+            "-fsSL",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--connect-timeout",
+            "10",
+            "--max-time",
+            "30",
+            "-o",
+        ])
         .arg(&sha_file)
         .arg(&info.sha_url)
         .creation_flags(CREATE_NO_WINDOW)
@@ -222,17 +281,32 @@ fn download_and_launch_swap(
         downloaded: 0,
         total: info.exe_size,
     });
-    let mut child = Command::new(curl)
-        .args(["-fsSL", "--max-time", "360", "-o"])
+    let child = Command::new(&curl)
+        .args([
+            "-fsSL",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--connect-timeout",
+            "10",
+            "--max-time",
+            "360",
+            "-o",
+        ])
         .arg(&new_exe)
         .arg(&info.exe_url)
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(|_| "Gagal mengunduh binary update.".to_string())?;
+    let mut guard = ChildGuard(Some(child));
     let mut last_sent = 0u64;
     let status = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break st,
+        match guard.0.as_mut().unwrap().try_wait() {
+            Ok(Some(st)) => {
+                let _ = guard.0.take();
+                break st;
+            }
             Ok(None) => {
                 let cur = std::fs::metadata(&new_exe).map(|m| m.len()).unwrap_or(0);
                 if cur != last_sent {
@@ -244,7 +318,10 @@ fn download_and_launch_swap(
                 }
                 thread::sleep(std::time::Duration::from_millis(150));
             }
-            Err(_) => return Err("Gagal memantau proses unduhan update.".to_string()),
+            Err(_) => {
+                let _ = std::fs::remove_file(&new_exe);
+                return Err("Gagal memantau proses unduhan update.".to_string());
+            }
         }
     };
     if !status.success() {

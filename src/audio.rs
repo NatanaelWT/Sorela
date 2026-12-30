@@ -205,9 +205,6 @@ impl RingBuffer {
             let keep = self.target_fill.min(self.max_samples);
             let drop = self.data.len().saturating_sub(keep);
             self.data.drain(..drop);
-        } else if self.data.len() > self.max_samples {
-            let drop = self.data.len() - self.max_samples;
-            self.data.drain(..drop);
         }
     }
     fn pop_into(&mut self, out: &mut [f32], gain: f32) -> bool {
@@ -445,6 +442,13 @@ impl AudioEngine {
             && let Some(shared) = map.get(id)
         {
             shared.delay_ms.store(delay_ms.clamp(0, 300), Ordering::Relaxed);
+        }
+    }
+    pub fn level(&self, enabled: bool) -> f32 {
+        if enabled {
+            f32::from_bits(self.level_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0)
+        } else {
+            0.0
         }
     }
     pub fn shutdown(&mut self) {
@@ -1468,6 +1472,7 @@ pub fn list_app_sessions() -> Vec<AppAudioSession> {
                 && let Ok(disp) = ctrl.GetDisplayName()
             {
                 let d = disp.to_string().unwrap_or_default();
+                windows::Win32::System::Com::CoTaskMemFree(Some(disp.0 as _));
                 let d = d.trim();
                 if !d.is_empty() && !d.starts_with('@') {
                     name = d.to_string();
@@ -1485,6 +1490,7 @@ pub fn list_app_sessions() -> Vec<AppAudioSession> {
                 && let Ok(ip) = ctrl.GetIconPath()
             {
                 let raw = ip.to_string().unwrap_or_default();
+                windows::Win32::System::Com::CoTaskMemFree(Some(ip.0 as _));
                 let clean = raw.split(',').next().unwrap_or("").trim().trim_matches('"');
                 if !clean.is_empty() && !clean.starts_with('@') && std::path::Path::new(clean).exists()
                 {
