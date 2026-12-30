@@ -1920,6 +1920,7 @@ fn stroke_rect(buf: &mut [u8], stride_px: u32, x0: u32, y0: u32, x1: u32, y1: u3
 
 // ─── CSV Export (Basic; Tahap 2 expands with full frmExportOptions modal!) ───
 
+#[allow(dead_code)]
 pub fn export_csv(res: &ScanResult, dest: &Path) -> crate::store::Result<()> {
     let mut w = BufWriter::new(File::create(dest)?);
     writeln!(w, "File Name,Size,Allocated,Modified,Attributes,Files,Folders")?;
@@ -2011,6 +2012,87 @@ impl DiskScanner {
                 return;
             }
             let done = finalize_scan(r_bg, arena, elapsed_ms, false);
+            if let Ok(mut g) = prog_bg.lock() {
+                g.scanning = false;
+                g.files = done.total_files;
+                g.folders = done.total_folders;
+                g.bytes = done.root_size;
+                g.elapsed_ms = elapsed_ms;
+            }
+            if let Ok(mut g) = res_bg.lock() {
+                *g = Some(done);
+            }
+            let _ = trim_working_set();
+        });
+    }
+    pub fn start_multi(&mut self, roots: Vec<String>) {
+        if roots.len() == 1 {
+            self.start(roots[0].clone());
+            return;
+        }
+        self.cancel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let files = Arc::new(AtomicU64::new(0));
+        let folders = Arc::new(AtomicU64::new(0));
+        let bytes = Arc::new(AtomicU64::new(0));
+        let label = format!("Multi ({} folder)", roots.len());
+        let progress = Arc::new(Mutex::new(ScanProgress {
+            scanning: true,
+            root_path: label.clone(),
+            ..Default::default()
+        }));
+        let result = Arc::new(Mutex::new(None));
+        self.cancel = Arc::clone(&cancel);
+        self.progress = Arc::clone(&progress);
+        self.result = Arc::clone(&result);
+        self.files = Arc::clone(&files);
+        self.folders = Arc::clone(&folders);
+        self.bytes = Arc::clone(&bytes);
+        self.started = Some(Instant::now());
+
+        let prog_bg = Arc::clone(&progress);
+        let res_bg = Arc::clone(&result);
+        thread::spawn(move || {
+            let t0 = Instant::now();
+            let mut merged = ScanArena::new(&label);
+            for r in &roots {
+                if cancel.load(Ordering::Acquire) {
+                    break;
+                }
+                let sub = scan_root_parallel(r, &cancel, &files, &folders, &bytes);
+                let sub_root = merged.push_node(Some(0), r, 0, 0, true);
+                let mut map = vec![0usize; sub.nodes.len()];
+                map[0] = sub_root;
+                for i in 1..sub.nodes.len() {
+                    let n = sub.nodes[i];
+                    let p = if n.parent == NONE_IDX { sub_root } else { map[n.parent as usize] };
+                    let s = n.name_off as usize;
+                    let e = s.saturating_add(n.name_len as usize);
+                    let name = sub.names.get(s..e).unwrap_or("");
+                    let ni = merged.push_node_full(
+                        Some(p),
+                        name,
+                        n.size,
+                        sub.allocated[i],
+                        n.modified_unix as i64,
+                        sub.created[i] as i64,
+                        sub.accessed[i] as i64,
+                        sub.attrs[i],
+                        n.is_dir(),
+                        0,
+                    );
+                    map[i] = ni;
+                }
+            }
+            let elapsed_ms = t0.elapsed().as_millis() as u64;
+            if cancel.load(Ordering::Acquire) {
+                if let Ok(mut g) = prog_bg.lock() {
+                    g.scanning = false;
+                }
+                let _ = trim_working_set();
+                return;
+            }
+            let done = finalize_scan(label, merged, elapsed_ms, false);
             if let Ok(mut g) = prog_bg.lock() {
                 g.scanning = false;
                 g.files = done.total_files;

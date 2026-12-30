@@ -7,7 +7,7 @@ use crate::{
 use slint::{Color, Model, ModelNotify, ModelTracker};
 use std::{
     cell::RefCell,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     rc::Rc,
 };
 
@@ -23,6 +23,7 @@ pub struct DiskModelState {
     pub file_indices: Vec<u32>,
     pub ext_rows: Vec<ExtStat>,
     pub expanded: HashSet<usize>,
+    pub dup_map: HashMap<u32, (u32, u64)>,
     pub opts: DiskViewOptions,
 }
 
@@ -177,8 +178,18 @@ impl Model for DiskFileModel {
             modified: disk::format_unix_date(res.node_mod(idx, st.opts.max_modified_date) as i64)
                 .into(),
             attrs: disk::format_attrs(res.node_attrs(idx)).into(),
-            dup_count: "-".into(),
-            dup_size: "-".into(),
+            dup_count: st
+                .dup_map
+                .get(&(idx as u32))
+                .map(|&(c, _)| disk::format_count(c as u64))
+                .unwrap_or_else(|| "-".into())
+                .into(),
+            dup_size: st
+                .dup_map
+                .get(&(idx as u32))
+                .map(|&(_, s)| disk::format_size_unit(s, st.opts.unit, st.opts.decimals))
+                .unwrap_or_else(|| "-".into())
+                .into(),
             is_dir: n.is_dir(),
             accent: to_color(if n.is_dir() {
                 (97, 187, 167)

@@ -392,6 +392,7 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                     let wsl = arena.push_node(Some(kuron), "wsl", 0, ts, true);
                     let _ = arena.push_node(Some(wsl), "ext4.vhdx", 44 * gb, ts, false);
                     let _ = arena.push_node(Some(videos), "Proyek_Film_4K.mp4", 36 * gb, ts, false);
+                    let _ = arena.push_node(Some(win), "Proyek_Film_4K.mp4", 36 * gb, ts, false);
                     let _ = arena.push_node(Some(videos), "B_Roll_RAW.mkv", 18 * gb, ts, false);
                     let _ = arena.push_node(Some(pf), "Editor_Suite.exe", 34 * gb, ts, false);
                     let _ = arena.push_node(Some(pf), "Aset_Foto.psd", 20 * gb, ts, false);
@@ -421,16 +422,18 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
             }
             34 => {
                 snapshot(&ui, "disk-split");
+                ui.invoke_disk_set_dup_method(1);
                 ui.set_disk_tab(1);
             }
             35 => {
-                snapshot(&ui, "disk-files");
+                snapshot(&ui, "disk-files-dup");
+                ui.invoke_disk_set_dup_method(0);
                 ui.set_disk_tab(0);
-                ui.invoke_disk_set_option("classic".into(), 1);
+                ui.set_disk_modal_mode(1);
             }
             36 => {
-                snapshot(&ui, "disk-classic");
-                ui.invoke_disk_set_option("classic".into(), 0);
+                snapshot(&ui, "disk-export-modal");
+                ui.set_disk_modal_mode(0);
                 ui.invoke_set_theme_mode(0);
                 // Snapshot smart contextual slot states via real sync_island resolution.
                 {

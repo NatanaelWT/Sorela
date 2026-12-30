@@ -860,6 +860,66 @@ pub fn pick_csv_save_path(default_name: &str) -> Result<Option<String>> {
     Ok(Some(String::from_utf16_lossy(&path[..end])))
 }
 
+pub fn pick_file_save_ext(default_name: &str, filter: *const u16, def_ext: *const u16) -> Result<Option<String>> {
+    let mut path = [0u16; 4096];
+    fill(&mut path, default_name);
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: unsafe { GetActiveWindow() },
+        lpstrFilter: filter,
+        lpstrFile: path.as_mut_ptr(),
+        nMaxFile: path.len() as u32,
+        lpstrDefExt: def_ext,
+        Flags: OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR | OFN_EXPLORER,
+        ..Default::default()
+    };
+    if unsafe { GetSaveFileNameW(&mut ofn) } == 0 {
+        return Ok(None);
+    }
+    let Some(end) = path.iter().position(|&c| c == 0) else {
+        return Ok(None);
+    };
+    Ok(Some(String::from_utf16_lossy(&path[..end])))
+}
+
+pub fn pick_file_open_ext(filter: *const u16) -> Result<Option<String>> {
+    let mut path = [0u16; 4096];
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: unsafe { GetActiveWindow() },
+        lpstrFilter: filter,
+        lpstrFile: path.as_mut_ptr(),
+        nMaxFile: path.len() as u32,
+        Flags: OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER,
+        ..Default::default()
+    };
+    if unsafe { GetOpenFileNameW(&mut ofn) } == 0 {
+        return Ok(None);
+    }
+    let Some(end) = path.iter().position(|&c| c == 0) else {
+        return Ok(None);
+    };
+    Ok(Some(String::from_utf16_lossy(&path[..end])))
+}
+
+pub fn pick_csv_open_path() -> Result<Option<String>> {
+    pick_file_open_ext(w!("CSV (*.csv)\0*.csv\0Semua file (*.*)\0*.*\0"))
+}
+
+pub fn pick_png_save_path(default_name: &str) -> Result<Option<String>> {
+    pick_file_save_ext(default_name, w!("PNG (*.png)\0*.png\0Semua file (*.*)\0*.*\0"), w!("png"))
+}
+
+#[allow(dead_code)]
+pub fn pick_mft_open_path() -> Result<Option<String>> {
+    pick_file_open_ext(w!("MFT Dump (*.mft;*.bin)\0*.mft;*.bin\0Semua file (*.*)\0*.*\0"))
+}
+
+#[allow(dead_code)]
+pub fn pick_mft_save_path(default_name: &str) -> Result<Option<String>> {
+    pick_file_save_ext(default_name, w!("MFT Dump (*.mft)\0*.mft\0Semua file (*.*)\0*.*\0"), w!("mft"))
+}
+
 pub fn save_note_file(title: &str, content: &str) -> Result<Option<String>> {
     let sanitized: String = title
         .chars()

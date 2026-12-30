@@ -2,6 +2,7 @@
 mod ambient;
 mod audio;
 mod disk;
+mod disk_extra;
 mod disk_models;
 mod focus;
 mod island;
@@ -350,6 +351,10 @@ struct App {
     disk_sort_file: (i32, bool),
     disk_sort_ext: (i32, bool),
     disk_max_files_mode: i32,
+    disk_dup_method: i32,
+    disk_dup_only: bool,
+    disk_group_min_mode: i32,
+    disk_multi_roots: Vec<String>,
     disk_selected_idx: Option<usize>,
     disk_active_ext: String,
     island_ui: slint::Weak<IslandWindow>,
@@ -2300,6 +2305,7 @@ impl App {
             st.file_indices.clear();
             st.ext_rows.clear();
             st.expanded.clear();
+            st.dup_map.clear();
         }
         self.disk_tm_buf = None;
         self.disk_zoom_idx = 0;
@@ -2354,6 +2360,9 @@ impl App {
         ui.set_disk_ext_sort_col(self.disk_sort_ext.0);
         ui.set_disk_ext_sort_desc(self.disk_sort_ext.1);
         ui.set_disk_max_files_mode(self.disk_max_files_mode);
+        ui.set_disk_dup_method(self.disk_dup_method);
+        ui.set_disk_dup_only(self.disk_dup_only);
+        ui.set_disk_group_min_mode(self.disk_group_min_mode);
         ui.set_disk_active_ext(self.disk_active_ext.as_str().into());
     }
     fn sync_disk_views(&mut self, ui: &MainWindow) {
@@ -2601,7 +2610,7 @@ impl App {
                 ui.set_disk_file_count_label("".into());
                 return;
             };
-            let idx = disk::build_file_index(
+            let mut idx = disk::build_file_index(
                 res,
                 filter,
                 match_path,
@@ -2609,9 +2618,26 @@ impl App {
                 &gfilter,
                 self.disk_sort_file.0,
                 self.disk_sort_file.1,
-                max_cap,
+                if self.disk_dup_only || self.disk_sort_file.0 >= 7 { 0 } else { max_cap },
                 &st.opts,
             );
+            if self.disk_dup_only {
+                idx.retain(|i| st.dup_map.contains_key(i));
+            }
+            if self.disk_sort_file.0 == 7 || self.disk_sort_file.0 == 8 {
+                let dmap = &st.dup_map;
+                let desc = self.disk_sort_file.1;
+                let col = self.disk_sort_file.0;
+                idx.sort_unstable_by(|a, b| {
+                    let da = dmap.get(a).copied().unwrap_or((0, 0));
+                    let db = dmap.get(b).copied().unwrap_or((0, 0));
+                    let o = if col == 7 { da.0.cmp(&db.0).then_with(|| da.1.cmp(&db.1)) } else { da.1.cmp(&db.1).then_with(|| da.0.cmp(&db.0)) };
+                    if desc { o.reverse() } else { o }
+                });
+            }
+            if max_cap > 0 && idx.len() > max_cap {
+                idx.truncate(max_cap);
+            }
             let n = idx.len();
             let is_cap = max_cap > 0 && n == max_cap;
             st.file_indices = idx;
@@ -4203,7 +4229,13 @@ impl App {
                         }
                     }
                 }
+                st.dup_map.clear();
                 st.scan = Some(done);
+            }
+            if self.disk_dup_method != 0 {
+                let m = disk_extra::DupMethod::from_i32(self.disk_dup_method);
+                let dm = self.disk_models.borrow().scan.as_ref().map(|r| disk_extra::compute_duplicates(r, m)).unwrap_or_default();
+                self.disk_models.borrow_mut().dup_map = dm;
             }
             let _ = disk::trim_working_set();
             ui.set_disk_selected_path("".into());
@@ -4440,6 +4472,10 @@ fn start() -> Result<()> {
         disk_sort_file: (4, true),
         disk_sort_ext: (5, true),
         disk_max_files_mode: 1,
+        disk_dup_method: 0,
+        disk_dup_only: false,
+        disk_group_min_mode: 0,
+        disk_multi_roots: Vec::new(),
         disk_selected_idx: None,
         disk_active_ext: String::new(),
         island_ui: island_ui.as_weak(),
@@ -5090,7 +5126,69 @@ fn start() -> Result<()> {
         app.clear_disk_memory(ui);
         Ok(())
     });
-    bind!(on_disk_export_csv, || |app, ui| {
+    bind!(on_disk_add_multi_folder, || |app, ui| {
+        if let Some(folder) = native::pick_folder() {
+            let mut next = app.disk_multi_roots.clone();
+            next.push(folder);
+            match disk_extra::normalize_multi_roots(&next) {
+                Ok(clean) => {
+                    app.disk_multi_roots = clean.clone();
+                    let m: Vec<SharedString> = clean.into_iter().map(Into::into).collect();
+                    ui.set_disk_multi_roots(model(m));
+                }
+                Err(msg) => app.info(ui, &msg, true),
+            }
+        }
+        Ok(())
+    });
+    bind!(on_disk_remove_multi_folder, |i| |app, ui| {
+        let idx = i.max(0) as usize;
+        if idx < app.disk_multi_roots.len() {
+            app.disk_multi_roots.remove(idx);
+            let m: Vec<SharedString> = app.disk_multi_roots.iter().cloned().map(Into::into).collect();
+            ui.set_disk_multi_roots(model(m));
+        }
+        Ok(())
+    });
+    bind!(on_disk_start_multi_scan, || |app, ui| {
+        if app.disk_multi_roots.is_empty() {
+            app.info(ui, "Tambahkan minimal 1 folder terlebih dahulu.", true);
+            return Ok(());
+        }
+        let roots = app.disk_multi_roots.clone();
+        app.disk_models.borrow_mut().scan = None;
+        app.sync_disk_views(ui);
+        let _ = disk::trim_working_set();
+        app.disk_scanner.start_multi(roots);
+        ui.set_disk_scanning(true);
+        ui.set_disk_tab(0);
+        ui.set_disk_scan_status("Memindai beberapa folder…".into());
+        app.sync_disk_ram(ui);
+        Ok(())
+    });
+    bind!(on_disk_import_csv, || |app, ui| {
+        if let Some(src) = native::pick_csv_open_path()? {
+            match disk_extra::import_csv(std::path::Path::new(&src)) {
+                Ok(scan) => {
+                    app.disk_zoom_idx = 0;
+                    app.disk_zoom_history.clear();
+                    app.disk_selected_idx = None;
+                    {
+                        let mut st = app.disk_models.borrow_mut();
+                        st.expanded.clear();
+                        st.dup_map.clear();
+                        st.scan = Some(scan);
+                    }
+                    ui.set_disk_selected_path("".into());
+                    app.sync_disk_views(ui);
+                    app.info(ui, "File CSV berhasil dimuat.", false);
+                }
+                Err(e) => app.info(ui, &e.to_string(), true),
+            }
+        }
+        Ok(())
+    });
+    bind!(on_disk_export_csv_run, || |app, ui| {
         let default = {
             let st = app.disk_models.borrow();
             let Some(ref res) = st.scan else { return Ok(()) };
@@ -5098,13 +5196,87 @@ fn start() -> Result<()> {
             format!("sorela-disk-{label}.csv")
         };
         if let Some(dest) = native::pick_csv_save_path(&default)? {
+            let opts = disk_extra::CsvExportOptions {
+                export_files: ui.get_disk_csv_files(),
+                export_folders: ui.get_disk_csv_folders(),
+                export_drive_size: ui.get_disk_csv_drive_info(),
+                export_dates: ui.get_disk_csv_dates(),
+                export_folder_self_size: ui.get_disk_csv_self_size(),
+                export_pct_parent: ui.get_disk_csv_pct_parent(),
+                export_mft_no: ui.get_disk_csv_mft_no(),
+                split_file_names: ui.get_disk_csv_split_names(),
+                selected_only: ui.get_disk_csv_selected_only(),
+                max_depth: ui.get_disk_csv_max_depth().trim().parse().unwrap_or(0),
+            };
+            let sel = app.disk_selected_idx;
             let st = app.disk_models.borrow();
             if let Some(ref res) = st.scan {
-                disk::export_csv(res, std::path::Path::new(&dest))?;
+                disk_extra::export_csv_with_opts(res, std::path::Path::new(&dest), &opts, sel)?;
             }
             drop(st);
             app.info(ui, "Laporan CSV berhasil disimpan.", false);
         }
+        Ok(())
+    });
+    bind!(on_disk_export_ext_csv, || |app, ui| {
+        let default = {
+            let st = app.disk_models.borrow();
+            let Some(ref res) = st.scan else { return Ok(()) };
+            let label = res.root_path.replace(['\\', ':', '/'], "_").trim_matches('_').to_string();
+            format!("sorela-tipe-file-{label}.csv")
+        };
+        if let Some(dest) = native::pick_csv_save_path(&default)? {
+            let st = app.disk_models.borrow();
+            if let Some(ref res) = st.scan {
+                disk_extra::export_ext_csv(res, std::path::Path::new(&dest), st.opts.use_allocated)?;
+            }
+            drop(st);
+            app.info(ui, "CSV Tipe File berhasil disimpan.", false);
+        }
+        Ok(())
+    });
+    bind!(on_disk_export_png_run, || |app, ui| {
+        let default = {
+            let st = app.disk_models.borrow();
+            let Some(ref res) = st.scan else { return Ok(()) };
+            let label = res.root_path.replace(['\\', ':', '/'], "_").trim_matches('_').to_string();
+            format!("sorela-treemap-{label}.png")
+        };
+        if let Some(dest) = native::pick_png_save_path(&default)? {
+            let w: u32 = ui.get_disk_png_width().trim().parse().unwrap_or(1280).clamp(320, 4096);
+            let h: u32 = ui.get_disk_png_height().trim().parse().unwrap_or(720).clamp(240, 2560);
+            let gray = ui.get_disk_png_gray();
+            let st = app.disk_models.borrow();
+            if let Some(ref res) = st.scan {
+                let z = if res.is_valid(app.disk_zoom_idx) { app.disk_zoom_idx } else { 0 };
+                disk_extra::export_treemap_png(res, z, w, h, gray, &st.opts, &app.disk_active_ext, std::path::Path::new(&dest))?;
+            }
+            drop(st);
+            app.info(ui, "Gambar Treemap PNG berhasil disimpan.", false);
+        }
+        Ok(())
+    });
+    bind!(on_disk_set_dup_method, |m| |app, ui| {
+        app.disk_dup_method = m.clamp(0, 3);
+        let dm = {
+            let st = app.disk_models.borrow();
+            st.scan
+                .as_ref()
+                .map(|r| disk_extra::compute_duplicates(r, disk_extra::DupMethod::from_i32(app.disk_dup_method)))
+                .unwrap_or_default()
+        };
+        app.disk_models.borrow_mut().dup_map = dm;
+        if app.disk_dup_method == 0 {
+            app.disk_dup_only = false;
+        }
+        app.sync_disk_options_ui(ui);
+        app.sync_disk_files(ui, ui.get_disk_file_filter().as_str());
+        Ok(())
+    });
+    bind!(on_disk_toggle_dup_only, || |app, ui| {
+        app.disk_dup_only = !app.disk_dup_only;
+        ui.set_disk_dup_only(app.disk_dup_only);
+        app.sync_disk_files(ui, ui.get_disk_file_filter().as_str());
         Ok(())
     });
     bind!(on_disk_toggle_dir, |idx| |app, ui| {
@@ -5277,6 +5449,15 @@ fn start() -> Result<()> {
                 "unit" => st.opts.unit = disk::SizeUnit::from_i32(v),
                 "decimals" => st.opts.decimals = v.clamp(0, 3) as u8,
                 "palette" => st.opts.palette = disk::PaletteMode::from_i32(v),
+                "groupmin" => {
+                    app.disk_group_min_mode = v.clamp(0, 3);
+                    st.opts.group_min_bytes = match app.disk_group_min_mode {
+                        1 => 1024 * 1024,
+                        2 => 10 * 1024 * 1024,
+                        3 => 100 * 1024 * 1024,
+                        _ => 0,
+                    };
+                }
                 "classic" => st.opts.classic_theme = v != 0,
                 "alloc" => st.opts.use_allocated = v != 0,
                 "free" => st.opts.show_free_space = v != 0,
