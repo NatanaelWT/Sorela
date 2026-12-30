@@ -28,6 +28,7 @@ pub struct Settings {
     pub island_bar_mode: i32,
     pub island_top_offset: i32,
     pub keylogger_enabled: bool,
+    pub ai: crate::ai::AiOptions,
     pub windows: crate::layout::Options,
     pub layout_presets: Vec<crate::layout::LayoutPreset>,
     pub audio: crate::audio::AudioOptions,
@@ -56,6 +57,7 @@ impl Default for Settings {
             island_bar_mode: 0,
             island_top_offset: 0,
             keylogger_enabled: true,
+            ai: Default::default(),
             windows: Default::default(),
             layout_presets: Vec::new(),
             audio: Default::default(),
@@ -83,6 +85,7 @@ impl Settings {
             s.update_repo = "NatanaelWT/Sorela".into();
         }
         s.windows.normalize();
+        s.ai.normalize();
         s.layout_presets.retain_mut(|p| {
             p.normalize();
             !p.name.is_empty()
@@ -234,7 +237,22 @@ impl Store {
                 typing INTEGER NOT NULL DEFAULT 1
             );
             CREATE INDEX IF NOT EXISTS keylogs_day_ts ON keylogs(day, ts_ms DESC);
-            CREATE INDEX IF NOT EXISTS keylogs_ts ON keylogs(ts_ms DESC);",
+            CREATE INDEX IF NOT EXISTS keylogs_ts ON keylogs(ts_ms DESC);
+            CREATE TABLE IF NOT EXISTS ai_sessions(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                created INTEGER NOT NULL,
+                updated INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS ai_messages(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id INTEGER NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                actions TEXT NOT NULL DEFAULT '',
+                ts INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS ai_msg_ses ON ai_messages(session_id, id);",
         )?;
         // Non-destructive column migration for pre-v0.4 and pre-unified-agenda databases.
         let mut cols = Vec::new();
@@ -919,6 +937,77 @@ impl Store {
         };
         Ok(n)
     }
+    pub fn ai_sessions(&self) -> Result<Vec<AiSessionRow>> {
+        let mut stmt = self.0.prepare(
+            "SELECT s.id, s.title, s.updated,
+                    COALESCE((SELECT content FROM ai_messages m WHERE m.session_id=s.id ORDER BY m.id DESC LIMIT 1), '')
+             FROM ai_sessions s ORDER BY s.updated DESC, s.id DESC LIMIT 50",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(AiSessionRow {
+                id: r.get(0)?,
+                title: r.get(1)?,
+                updated: r.get(2)?,
+                preview: r.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+    pub fn create_ai_session(&self, title: &str) -> Result<i32> {
+        let now = Local::now().timestamp();
+        let clean = title.trim();
+        let t = if clean.is_empty() { "Obrolan Baru" } else { clean };
+        self.0.execute(
+            "INSERT INTO ai_sessions(title, created, updated) VALUES(?,?,?)",
+            params![t, now, now],
+        )?;
+        Ok(self.0.last_insert_rowid() as i32)
+    }
+    pub fn rename_ai_session(&self, id: i32, title: &str) -> Result<()> {
+        let clean = title.trim();
+        if !clean.is_empty() {
+            self.0.execute("UPDATE ai_sessions SET title=? WHERE id=?", params![clean, id])?;
+        }
+        Ok(())
+    }
+    pub fn delete_ai_session(&self, id: i32) -> Result<()> {
+        self.0.execute("DELETE FROM ai_messages WHERE session_id=?", [id])?;
+        self.0.execute("DELETE FROM ai_sessions WHERE id=?", [id])?;
+        Ok(())
+    }
+    pub fn ai_messages(&self, session_id: i32) -> Result<Vec<AiMessageRow>> {
+        let mut stmt = self.0.prepare(
+            "SELECT id, role, content, actions, ts FROM ai_messages WHERE session_id=? ORDER BY id ASC LIMIT 200",
+        )?;
+        let rows = stmt.query_map([session_id], |r| {
+            Ok(AiMessageRow {
+                id: r.get(0)?,
+                role: r.get(1)?,
+                content: r.get(2)?,
+                actions: r.get(3)?,
+                ts: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+    pub fn append_ai_message(
+        &self,
+        session_id: i32,
+        role: &str,
+        content: &str,
+        actions: &str,
+    ) -> Result<()> {
+        let now = Local::now().timestamp();
+        self.0.execute(
+            "INSERT INTO ai_messages(session_id, role, content, actions, ts) VALUES(?,?,?,?,?)",
+            params![session_id, role, content, actions, now],
+        )?;
+        self.0.execute(
+            "UPDATE ai_sessions SET updated=? WHERE id=?",
+            params![now, session_id],
+        )?;
+        Ok(())
+    }
     pub fn due(&self, now: i64) -> Result<Vec<(i32, String, i32, i64)>> {
         let mut stmt = self.0.prepare(
             "SELECT id,title,repeat,due FROM entries WHERE kind IN (1,3,4) AND (kind=4 OR remind=1) AND done=0 AND due>0 AND due<=? ORDER BY due",
@@ -1431,6 +1520,23 @@ pub fn keylogs_to_csv(rows: &[KeylogDbRow]) -> String {
     }
     out
 }
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AiSessionRow {
+    pub id: i32,
+    pub title: String,
+    pub updated: i64,
+    pub preview: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AiMessageRow {
+    pub id: i32,
+    pub role: String,
+    pub content: String,
+    pub actions: String,
+    pub ts: i64,
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1826,6 +1932,16 @@ mod tests {
         let removed = db.clear_keylogs(Some(&day))?;
         assert_eq!(removed, 7);
         assert_eq!(db.keylog_stats(&day)?.total_count, 0);
+
+        let sid = db.create_ai_session("Obrolan Uji")?;
+        db.append_ai_message(sid, "user", "Halo Sorela", "")?;
+        db.append_ai_message(sid, "assistant", "Halo! Siap membantu.", "get_overview")?;
+        let msgs = db.ai_messages(sid)?;
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[1].actions, "get_overview");
+        assert_eq!(db.ai_sessions()?[0].preview, "Halo! Siap membantu.");
+        db.delete_ai_session(sid)?;
+        assert!(db.ai_sessions()?.is_empty());
         Ok(())
     }
 }

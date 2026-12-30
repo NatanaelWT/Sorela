@@ -327,6 +327,10 @@ export component IslandWindow inherits Window {
     in-out property <string> keylogger-status: "Siap";
     in-out property <string> keylogger-recent: "Belum ada ketikan";
     in-out property <string> keylogger-last-time;
+    in-out property <bool> ai-quick-open: false;
+    in-out property <bool> ai-busy: false;
+    in-out property <string> ai-quick-input;
+    in-out property <string> ai-quick-reply;
 
     callback hover-changed(bool);
     callback set-mode(int);
@@ -339,6 +343,7 @@ export component IslandWindow inherits Window {
     callback right-slot-click();
     callback keylogger-toggle();
     callback keylogger-clear();
+    callback ai-quick-send(string);
     callback open-main(int);
 
     property <color> beacon-color: root.alert-active ? #f0b36a :
@@ -804,12 +809,17 @@ export component IslandWindow inherits Window {
                 }
                 Rectangle { horizontal-stretch: 1; }
                 GhostIcon {
+                    glyph: @image-url("icons/spark.svg"); icon-size: 12px;
+                    tint: root.ai-quick-open ? #61c9b2 : #9ea5a3;
+                    clicked => { root.ai-quick-open = !root.ai-quick-open; }
+                }
+                GhostIcon {
                     glyph: @image-url("icons/home.svg"); icon-size: 12px;
                     clicked => { root.open-main(0); }
                 }
                 GhostIcon {
                     glyph: @image-url("icons/close.svg"); icon-size: 11px;
-                    clicked => { root.set-mode(0); }
+                    clicked => { root.ai-quick-open = false; root.set-mode(0); }
                 }
             }
 
@@ -826,8 +836,72 @@ export component IslandWindow inherits Window {
                 PerfCell { label: "GPU"; value: root.gpu-pct + "%"; ratio: root.gpu-pct / 100.0; pct: root.gpu-pct; accent: #f472b6; }
             }
 
+            // QUICK AI VIEW (inside Mode 2 panel when spark icon clicked)
+            if root.ai-quick-open : VerticalLayout {
+                vertical-stretch: 1; spacing: 8px;
+                HorizontalLayout {
+                    height: 30px; spacing: 6px; cross-axis-alignment: center;
+                    Rectangle {
+                        horizontal-stretch: 1; height: 30px; border-radius: 7px;
+                        background: #121617; border-width: 1px; border-color: qai-in.has-focus ? #61c9b2 : #202628;
+                        if root.ai-quick-input == "" : Text {
+                            x: 9px; width: parent.width - 18px; height: parent.height;
+                            text: "Tanya atau perintah Sorela AI…"; font-size: 11px; color: #67706d;
+                            vertical-alignment: center;
+                        }
+                        qai-in := TextInput {
+                            x: 9px; y: 0px; width: parent.width - 18px; height: parent.height;
+                            text <=> root.ai-quick-input; font-size: 11px; color: #f2f5f4;
+                            single-line: true; vertical-alignment: center;
+                            accepted => {
+                                if (!root.ai-busy && root.ai-quick-input != "") {
+                                    root.ai-quick-send(root.ai-quick-input);
+                                }
+                            }
+                        }
+                    }
+                    SoftBtn {
+                        label: root.ai-busy ? "…" : "Kirim"; primary: true; height: 30px; fixed-w: 58px;
+                        clicked => {
+                            if (!root.ai-busy && root.ai-quick-input != "") {
+                                root.ai-quick-send(root.ai-quick-input);
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    height: 22px; spacing: 6px;
+                    for chip in ["Ringkas hari ini", "Mulai fokus", "Cek audio"] : SoftBtn {
+                        label: chip; subtle: true; height: 22px; text-size: 9.5px;
+                        clicked => { root.ai-quick-send(chip); }
+                    }
+                }
+                Rectangle {
+                    vertical-stretch: 1; border-radius: 8px; background: #101415;
+                    border-width: 1px; border-color: #1c2223; clip: true;
+                    VerticalLayout {
+                        padding: 9px; spacing: 4px;
+                        Text {
+                            text: root.ai-busy ? "Asisten AI sedang memproses perintah…" :
+                                (root.ai-quick-reply == "" ? "Siap menjalankan perintah di Sorela." : root.ai-quick-reply);
+                            font-size: 10.5px;
+                            color: root.ai-busy ? #61c9b2 : #d4dad8;
+                            wrap: word-wrap; vertical-stretch: 1; overflow: elide;
+                        }
+                        HorizontalLayout {
+                            height: 18px;
+                            Rectangle { horizontal-stretch: 1; }
+                            SoftBtn {
+                                label: "Buka Obrolan Penuh →"; subtle: true; height: 20px; text-size: 9.5px;
+                                clicked => { root.ai-quick-open = false; root.open-main(13); }
+                            }
+                        }
+                    }
+                }
+            }
+
             // CASE A: Focus running AND Media session active
-            if root.focus-running && root.show-media && root.media-has-session : VerticalLayout {
+            if !root.ai-quick-open && root.focus-running && root.show-media && root.media-has-session : VerticalLayout {
                 vertical-stretch: 1; spacing: 9px; alignment: center;
                 HorizontalLayout {
                     height: 48px; spacing: 10px; cross-axis-alignment: center;
@@ -891,7 +965,7 @@ export component IslandWindow inherits Window {
             }
 
             // CASE B: Media active, Focus idle
-            if !root.focus-running && root.show-media && root.media-has-session : VerticalLayout {
+            if !root.ai-quick-open && !root.focus-running && root.show-media && root.media-has-session : VerticalLayout {
                 vertical-stretch: 1; spacing: 9px;
                 Rectangle {
                     height: 46px; width: parent.width; clip: true;
@@ -967,7 +1041,7 @@ export component IslandWindow inherits Window {
             }
 
             // CASE C: No Media active (Focus timer + ambient + next task)
-            if !(root.show-media && root.media-has-session) : VerticalLayout {
+            if !root.ai-quick-open && !(root.show-media && root.media-has-session) : VerticalLayout {
                 vertical-stretch: 1; spacing: 10px; alignment: center;
                 HorizontalLayout {
                     height: 62px; cross-axis-alignment: center; spacing: 14px;

@@ -491,6 +491,24 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
             42 => {
                 snapshot(&ui, "keylog-confirm");
                 ui.set_popup(0);
+                ui.invoke_navigate(13);
+            }
+            43 => {
+                snapshot(&ui, "ai-empty");
+                ui.set_ai_config_open(true);
+            }
+            44 => {
+                snapshot(&ui, "ai-config");
+                ui.set_ai_config_open(false);
+                ui.invoke_ai_send("Halo Sorela, ringkas kondisi aplikasi".into());
+            }
+            45 => {
+                // Give background ui-test mock worker 1 tick if needed via manual poll.
+                let _ = state.borrow_mut().poll_ai(&ui);
+            }
+            46 => {
+                let _ = state.borrow_mut().poll_ai(&ui);
+                snapshot(&ui, "ai-chat");
                 let a = state.borrow();
                 let saved = Settings::read(&a.dir).unwrap();
                 assert_eq!(saved.windows, a.prefs.windows);

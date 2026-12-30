@@ -3872,12 +3872,13 @@ dependencies = [
 
 [[package]]
 name = "sorela"
-version = "0.18.8"
+version = "0.19.0"
 dependencies = [
  "chrono",
  "png",
  "rusqlite",
  "serde",
+ "serde_json",
  "slint",
  "slint-build",
  "toml",

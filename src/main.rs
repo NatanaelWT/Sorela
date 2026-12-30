@@ -12,6 +12,7 @@ mod sysmon;
 mod updater;
 mod windows;
 mod keylogger;
+mod ai;
 
 use chrono::{Datelike, Local, Timelike};
 use focus::Focus;
@@ -314,6 +315,11 @@ enum ToastAction {
     SnoozeAlarm(i32),
 }
 
+struct PendingAiConfirm {
+    name: String,
+    args: serde_json::Value,
+}
+
 enum AppsBgEvent {
     Apps(Vec<native::InstalledApp>),
     Icons(Vec<(String, Option<(u32, u32, Vec<u8>)>)>),
@@ -376,6 +382,12 @@ struct App {
     update_rx: Option<std::sync::mpsc::Receiver<updater::UpdateEvent>>,
     pending_update: Option<updater::UpdateInfo>,
     auto_update_at: Option<Instant>,
+    ai_worker: Option<ai::AiWorkerHandle>,
+    ai_actions: Vec<String>,
+    ai_active_session: i32,
+    ai_pending_confirm: Option<PendingAiConfirm>,
+    ai_test_rx: Option<std::sync::mpsc::Receiver<ai::AiEvent>>,
+    ai_from_island: bool,
 }
 impl App {
     fn info(&mut self, ui: &MainWindow, msg: &str, error: bool) {
@@ -443,6 +455,7 @@ impl App {
         ui.set_island_monitor(self.prefs.island_monitor);
         ui.set_island_bar_mode(self.prefs.island_bar_mode);
         ui.set_keylog_enabled(self.prefs.keylogger_enabled);
+        self.sync_ai_settings(ui);
         if ui.get_page() == 8 && ui.get_monitor_choices().row_count() == 0 {
             let mons: Vec<MonitorChoice> = windows::list_monitors()
                 .into_iter()
@@ -613,12 +626,14 @@ impl App {
         self.poll_keylogger(&isl);
         let visible = self.prefs.island_enabled
             && !(self.prefs.island_hide_fullscreen && island::is_monitor_fullscreen(island_mon));
+        let mode_now = isl.get_mode();
+        let allow_focus = mode_now == 2 && isl.get_ai_quick_open();
         #[cfg(not(feature = "ui-test"))]
         if visible && !alert_active {
             let cur_mode = isl.get_mode();
             let inside = island::is_cursor_inside_island(island_mon, cur_mode, alert_active, bar_h);
             let fg_now = island::foreground_hwnd();
-            let fg_changed = cur_mode == 2 && self.island_open_fg != 0 && fg_now != self.island_open_fg;
+            let fg_changed = cur_mode == 2 && !allow_focus && self.island_open_fg != 0 && fg_now != self.island_open_fg;
             let clicked_outside = cur_mode == 2 && !inside && island::is_mouse_button_down();
             if inside {
                 self.island_leave_at = None;
@@ -651,6 +666,7 @@ impl App {
             ) {
                 self.island_leave_at = None;
                 self.island_open_fg = 0;
+                isl.set_ai_quick_open(false);
                 isl.set_mode(0);
             }
         }
@@ -670,7 +686,13 @@ impl App {
             }
             _ => (468.0, bar_h),
         };
-        let key = (lw as i32, lh as i32, island_mon + bar_mode * 16, visible, alert_active);
+        let key = (
+            lw as i32,
+            lh as i32,
+            island_mon + bar_mode * 16 + if allow_focus { 256 } else { 0 },
+            visible,
+            alert_active,
+        );
         if force_geom || self.island_last_geom != key {
             let prev_visible = self.island_last_geom.3;
             let same_vis = visible && prev_visible;
@@ -681,7 +703,7 @@ impl App {
                 self.island_anim_start = Some(now);
                 self.island_last_geom = key;
                 self.island_topmost_step = 0;
-            } else if island::sync_island_window(island_mon, lw, lh, bar_h, 0, visible, false, alert_active) {
+            } else if island::sync_island_window(island_mon, lw, lh, bar_h, 0, visible, allow_focus, alert_active) {
                 self.island_anim_from = target;
                 self.island_anim_cur = target;
                 self.island_anim_target = target;
@@ -693,7 +715,7 @@ impl App {
         } else if visible && self.island_anim_start.is_none() {
             self.island_topmost_step = self.island_topmost_step.wrapping_add(1);
             if (self.island_topmost_step <= 8 || self.island_topmost_step.is_multiple_of(4))
-                && island::verify_island_window(island_mon, lw, lh, bar_h, 0, false, alert_active)
+                && island::verify_island_window(island_mon, lw, lh, bar_h, 0, allow_focus, alert_active)
             {
                 isl.window().request_redraw();
             }
@@ -1389,6 +1411,10 @@ impl App {
         if page == 12 {
             self.flush_keylogs(ui)?;
             self.sync_keylog_view(ui)?;
+        }
+        if page == 13 {
+            self.sync_ai_settings(ui);
+            self.sync_ai_view(ui)?;
         }
         self.sync_island_lists();
         Ok(())
@@ -2458,6 +2484,942 @@ impl App {
         ui.set_disk_file_rows(model(rows));
     }
 
+    fn sync_ai_settings(&self, ui: &MainWindow) {
+        ui.set_ai_provider_label(self.prefs.ai.provider_label().into());
+        if !ui.get_ai_config_open() {
+            ui.set_ai_provider(self.prefs.ai.provider);
+            ui.set_ai_endpoint(self.prefs.ai.endpoint.as_str().into());
+            ui.set_ai_model(self.prefs.ai.model.as_str().into());
+            ui.set_ai_api_key(self.prefs.ai.api_key.as_str().into());
+            ui.set_ai_system_prompt(self.prefs.ai.system_prompt.as_str().into());
+            ui.set_ai_allow_notes(self.prefs.ai.allow_notes);
+            ui.set_ai_allow_keylogs(self.prefs.ai.allow_keylogs);
+            ui.set_ai_confirm_destructive(self.prefs.ai.confirm_destructive);
+        }
+    }
+    fn sync_ai_view(&mut self, ui: &MainWindow) -> Result<()> {
+        let mut sessions = self.db.ai_sessions()?;
+        if sessions.is_empty() {
+            let sid = self.db.create_ai_session("Obrolan Baru")?;
+            self.ai_active_session = sid;
+            sessions = self.db.ai_sessions()?;
+        } else if !sessions.iter().any(|s| s.id == self.ai_active_session) {
+            self.ai_active_session = sessions[0].id;
+        }
+        let sid = self.ai_active_session;
+        ui.set_ai_session_id(sid);
+
+        let ses_ui: Vec<AiChatSession> = sessions
+            .into_iter()
+            .map(|s| AiChatSession {
+                id: s.id,
+                title: s.title.into(),
+                preview: s.preview.into(),
+                updated: store::local_time(s.updated, "%d/%m %H:%M").into(),
+            })
+            .collect();
+        ui.set_ai_sessions(model(ses_ui));
+
+        let msgs = self.db.ai_messages(sid)?;
+        let msg_ui: Vec<AiChatMessage> = msgs
+            .into_iter()
+            .map(|m| AiChatMessage {
+                id: m.id,
+                is_user: m.role == "user",
+                text: m.content.into(),
+                actions: m.actions.into(),
+                time_label: store::local_time(m.ts, "%H:%M").into(),
+            })
+            .collect();
+        ui.set_ai_messages(model(msg_ui));
+        Ok(())
+    }
+    fn build_ai_context(&self) -> String {
+        let now = Local::now();
+        let sys = self.sysmon.snapshot();
+        let secs = self.focus.elapsed_secs(Instant::now());
+        let h = secs / 3600;
+        let m = (secs % 3600) / 60;
+        let ambient = match self.prefs.ambient_mode {
+            1 => "Hujan",
+            2 => "Brown",
+            3 => "Angin",
+            _ => "Mati",
+        };
+        let theme = match self.prefs.theme_mode {
+            1 => "Gelap",
+            2 => "Otomatis",
+            _ => "Terang",
+        };
+        format!(
+            "- Waktu lokal: {}\n\
+             - Waktu kerja hari ini: {:02}j {:02}m (status: {}, target {} mnt)\n\
+             - Suara latar: {} ({}%), Tema: {}\n\
+             - Router Audio: {} (sumber: {})\n\
+             - Performa PC: CPU {}%, RAM {}%, Disk {}%, GPU {}%, {} {}\n\
+             - Pencatatan ketikan: {}",
+            now.format("%Y-%m-%d %H:%M (%A)"),
+            h,
+            m,
+            if self.focus.running() { "berjalan" } else { "dijeda" },
+            self.prefs.focus_target_minutes,
+            ambient,
+            self.prefs.ambient_volume,
+            theme,
+            if self.prefs.audio.enabled { "aktif" } else { "nonaktif" },
+            if self.prefs.audio.source_id.is_empty() { "Default Windows" } else { &self.prefs.audio.source_id },
+            sys.cpu_pct,
+            sys.ram_pct,
+            sys.disk_pct,
+            sys.gpu_pct,
+            sys.net_label,
+            sys.net_speed,
+            if self.prefs.keylogger_enabled { "aktif" } else { "dijeda" }
+        )
+    }
+    fn start_ai_turn(&mut self, ui: &MainWindow, raw_prompt: &str, from_island: bool) -> Result<()> {
+        if self.ai_worker.is_some() {
+            return Ok(());
+        }
+        let prompt = raw_prompt.trim();
+        if prompt.is_empty() {
+            return Ok(());
+        }
+        self.sync_ai_view(ui)?;
+        let sid = self.ai_active_session;
+        let existing = self.db.ai_messages(sid)?;
+        if existing.is_empty() {
+            let title: String = prompt.chars().take(36).collect();
+            self.db.rename_ai_session(sid, &title)?;
+        }
+        self.db.append_ai_message(sid, "user", prompt, "")?;
+        if from_island {
+            if let Some(isl) = self.island_ui.upgrade() {
+                isl.set_ai_quick_input("".into());
+                isl.set_ai_busy(true);
+            }
+        } else {
+            ui.set_ai_draft("".into());
+        }
+        self.sync_ai_view(ui)?;
+
+        let all_msgs = self.db.ai_messages(sid)?;
+        let start_idx = all_msgs.len().saturating_sub(16);
+        let history: Vec<ai::HistoryTurn> = all_msgs[start_idx..]
+            .iter()
+            .map(|m| ai::HistoryTurn {
+                role: m.role.clone(),
+                content: m.content.clone(),
+            })
+            .collect();
+
+        let ctx = self.build_ai_context();
+        let sys_prompt = ai::build_system_instruction(&self.prefs.ai, &ctx);
+        self.ai_actions.clear();
+        self.ai_pending_confirm = None;
+        self.ai_from_island = from_island;
+        ui.set_ai_has_confirm(false);
+        ui.set_ai_confirm_text("".into());
+        ui.set_ai_busy(true);
+        ui.set_ai_status(format!("Menghubungi {}…", self.prefs.ai.model).into());
+
+        self.ai_worker = Some(ai::spawn_chat_turn(
+            self.prefs.ai.clone(),
+            sys_prompt,
+            history,
+        ));
+        Ok(())
+    }
+    fn poll_ai(&mut self, ui: &MainWindow) -> Result<()> {
+        if let Some(ref rx) = self.ai_test_rx {
+            match rx.try_recv() {
+                Ok(ai::AiEvent::TestOk(msg)) => {
+                    ui.set_ai_cfg_busy(false);
+                    ui.set_ai_cfg_error(false);
+                    ui.set_ai_cfg_status(msg.into());
+                    self.ai_test_rx = None;
+                }
+                Ok(ai::AiEvent::Error(err)) => {
+                    ui.set_ai_cfg_busy(false);
+                    ui.set_ai_cfg_error(true);
+                    ui.set_ai_cfg_status(err.into());
+                    self.ai_test_rx = None;
+                }
+                Ok(_) => {}
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    ui.set_ai_cfg_busy(false);
+                    self.ai_test_rx = None;
+                }
+            }
+        }
+        if self.ai_pending_confirm.is_some() {
+            return Ok(());
+        }
+        let mut events = Vec::new();
+        let mut disconnected = false;
+        if let Some(ref handle) = self.ai_worker {
+            loop {
+                match handle.rx.try_recv() {
+                    Ok(ev) => events.push(ev),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+        }
+        for ev in events {
+            match ev {
+                ai::AiEvent::Status(s) => ui.set_ai_status(s.into()),
+                ai::AiEvent::ToolRequest {
+                    call_id,
+                    name,
+                    args,
+                } => {
+                    if self.prefs.ai.confirm_destructive
+                        && let Some(warn) = ai::is_destructive_tool(&name, &args)
+                    {
+                        let _ = call_id;
+                        self.ai_pending_confirm = Some(PendingAiConfirm {
+                            name,
+                            args,
+                        });
+                        ui.set_ai_has_confirm(true);
+                        ui.set_ai_confirm_text(warn.into());
+                        if self.ai_from_island {
+                            ui.invoke_navigate(13);
+                            let _ = ui.show();
+                            ui.window().set_minimized(false);
+                            native::front();
+                        }
+                        break;
+                    }
+                    let (output_json, summary_pill) = self.execute_ai_tool(ui, &name, &args);
+                    if let Some(ref p) = summary_pill {
+                        self.ai_actions.push(p.clone());
+                    }
+                    if let Some(ref handle) = self.ai_worker {
+                        let _ = call_id;
+                        let _ = handle.tx.send(ai::AiToolReply::Result {
+                            output_json,
+                            summary_pill,
+                        });
+                    }
+                }
+                ai::AiEvent::Done { reply, actions } => {
+                    let combined = if actions.is_empty() {
+                        std::mem::take(&mut self.ai_actions)
+                    } else {
+                        actions
+                    };
+                    self.finish_ai_turn(ui, &reply, combined)?;
+                    return Ok(());
+                }
+                ai::AiEvent::Error(err) => {
+                    let msg = format!("⚠ {err}");
+                    let acts = std::mem::take(&mut self.ai_actions);
+                    self.finish_ai_turn(ui, &msg, acts)?;
+                    self.info(ui, &err, true);
+                    return Ok(());
+                }
+                ai::AiEvent::TestOk(_) => {}
+            }
+        }
+        if disconnected && self.ai_worker.is_some() {
+            let acts = std::mem::take(&mut self.ai_actions);
+            self.finish_ai_turn(ui, "Selesai.", acts)?;
+        }
+        Ok(())
+    }
+    fn finish_ai_turn(&mut self, ui: &MainWindow, reply: &str, actions: Vec<String>) -> Result<()> {
+        let act_text = actions.join("\n");
+        let sid = self.ai_active_session;
+        if sid > 0 {
+            self.db.append_ai_message(sid, "assistant", reply, &act_text)?;
+        }
+        self.ai_worker = None;
+        self.ai_pending_confirm = None;
+        ui.set_ai_busy(false);
+        ui.set_ai_status("".into());
+        ui.set_ai_has_confirm(false);
+        ui.set_ai_confirm_text("".into());
+        self.sync_ai_view(ui)?;
+        if self.ai_from_island
+            && let Some(isl) = self.island_ui.upgrade()
+        {
+            isl.set_ai_busy(false);
+            isl.set_ai_quick_reply(reply.into());
+        }
+        self.ai_from_island = false;
+        self.sync_island(ui, false);
+        Ok(())
+    }
+    fn resolve_pending_ai_tool(&mut self, ui: &MainWindow, approved: bool) -> Result<()> {
+        let Some(pending) = self.ai_pending_confirm.take() else {
+            return Ok(());
+        };
+        ui.set_ai_has_confirm(false);
+        ui.set_ai_confirm_text("".into());
+        let (output_json, summary_pill) = if approved {
+            self.execute_ai_tool(ui, &pending.name, &pending.args)
+        } else {
+            (
+                serde_json::json!({ "cancelled": true, "message": "Ditolak oleh pengguna." }).to_string(),
+                Some(format!("✗ {} dibatalkan pengguna", pending.name)),
+            )
+        };
+        if let Some(ref p) = summary_pill {
+            self.ai_actions.push(p.clone());
+        }
+        if let Some(ref handle) = self.ai_worker {
+            let _ = handle.tx.send(ai::AiToolReply::Result {
+                output_json,
+                summary_pill,
+            });
+        }
+        Ok(())
+    }
+    fn execute_ai_tool(
+        &mut self,
+        ui: &MainWindow,
+        name: &str,
+        args: &serde_json::Value,
+    ) -> (String, Option<String>) {
+        use serde_json::json;
+        match name {
+            "get_overview" => {
+                let sys = self.sysmon.snapshot();
+                let pins = windows::pinned_list().len();
+                let secs = self.focus.elapsed_secs(Instant::now());
+                let res = json!({
+                    "day": self.day,
+                    "focus_seconds": secs,
+                    "focus_running": self.focus.running(),
+                    "focus_target_minutes": self.prefs.focus_target_minutes,
+                    "ambient_mode": self.prefs.ambient_mode,
+                    "ambient_volume": self.prefs.ambient_volume,
+                    "theme_mode": self.prefs.theme_mode,
+                    "audio_enabled": self.prefs.audio.enabled,
+                    "pinned_windows": pins,
+                    "sysmon": {
+                        "cpu_pct": sys.cpu_pct,
+                        "ram_pct": sys.ram_pct,
+                        "disk_pct": sys.disk_pct,
+                        "gpu_pct": sys.gpu_pct,
+                        "net": format!("{} {}", sys.net_label, sys.net_speed),
+                    }
+                });
+                (res.to_string(), Some("✓ Cek ringkasan Sorela".into()))
+            }
+            "list_agenda" => {
+                let filter = args.get("filter").and_then(|v| v.as_str()).unwrap_or("all");
+                let q = args
+                    .get("query")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_lowercase();
+                let allow_notes = self.prefs.ai.allow_notes;
+                match self.db.agenda_entries() {
+                    Ok(list) => {
+                        let items: Vec<_> = list
+                            .into_iter()
+                            .filter(|e| match filter {
+                                "task" => e.kind == TASK,
+                                "note" => e.kind == NOTE,
+                                "reminder" => e.kind == ALARM || e.remind,
+                                "pending" => !e.done,
+                                "done" => e.done,
+                                _ => true,
+                            })
+                            .filter(|e| {
+                                q.is_empty()
+                                    || e.title.to_lowercase().contains(&q)
+                                    || e.tag.to_lowercase().contains(&q)
+                                    || (allow_notes && e.body.to_lowercase().contains(&q))
+                            })
+                            .take(40)
+                            .map(|e| {
+                                json!({
+                                    "id": e.id,
+                                    "kind": match e.kind { NOTE => "note", ALARM => "reminder", _ => "task" },
+                                    "title": e.title,
+                                    "body": if e.kind == NOTE && !allow_notes { "(disembunyikan izin privasi)".into() } else { e.body },
+                                    "done": e.done,
+                                    "star": e.star,
+                                    "due": if e.due > 0 { store::local_time(e.due, "%Y-%m-%d %H:%M") } else { String::new() },
+                                    "remind": e.remind || e.kind == ALARM,
+                                    "tag": e.tag,
+                                    "repeat": store::repeat_label(e.repeat),
+                                })
+                            })
+                            .collect();
+                        (json!({ "count": items.len(), "items": items }).to_string(), Some("✓ Baca daftar Agenda".into()))
+                    }
+                    Err(e) => (json!({ "error": e.to_string() }).to_string(), None),
+                }
+            }
+            "save_agenda" => {
+                let id = args.get("id").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                let kind_s = args.get("kind").and_then(|v| v.as_str()).unwrap_or("task");
+                let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("");
+                let body = args.get("body").and_then(|v| v.as_str()).unwrap_or("");
+                let star = args.get("star").and_then(|v| v.as_bool()).unwrap_or(false);
+                let due_raw = args.get("due").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let remind = args
+                    .get("remind")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(kind_s == "reminder");
+                let tag = args.get("tag").and_then(|v| v.as_str()).unwrap_or("");
+                let repeat = args.get("repeat").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                let due = if due_raw.is_empty() {
+                    0
+                } else if let Ok(ts) = store::parse_due(due_raw) {
+                    ts
+                } else if let Ok(ts) = store::parse_date_optional(due_raw) {
+                    ts
+                } else {
+                    return (
+                        json!({ "error": "Format due harus YYYY-MM-DD HH:MM atau YYYY-MM-DD" }).to_string(),
+                        None,
+                    );
+                };
+                let is_task = kind_s != "note";
+                match self.db.save_agenda(id, is_task, title, body, star, due, remind, tag, repeat) {
+                    Ok(()) => {
+                        let _ = self.refresh(ui);
+                        let lbl = if id > 0 { "Ubah" } else { "Buat" };
+                        (
+                            json!({ "ok": true, "title": title }).to_string(),
+                            Some(format!("✓ {lbl} {kind_s}: {title}")),
+                        )
+                    }
+                    Err(e) => (json!({ "error": e.to_string() }).to_string(), None),
+                }
+            }
+            "toggle_task" => {
+                let id = args.get("id").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                let day = self.day.clone();
+                match self.db.toggle(id, &day) {
+                    Ok(()) => {
+                        let _ = self.refresh(ui);
+                        (json!({ "ok": true, "id": id }).to_string(), Some(format!("✓ Ubah status tugas #{id}")))
+                    }
+                    Err(e) => (json!({ "error": e.to_string() }).to_string(), None),
+                }
+            }
+            "delete_agenda" => {
+                let id = args.get("id").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                match self.db.remove(id) {
+                    Ok(Some(old)) => {
+                        let _ = self.refresh(ui);
+                        (
+                            json!({ "ok": true, "deleted_title": old.title }).to_string(),
+                            Some(format!("✓ Hapus agenda: {}", old.title)),
+                        )
+                    }
+                    Ok(None) => (json!({ "error": "Item tidak ditemukan." }).to_string(), None),
+                    Err(e) => (json!({ "error": e.to_string() }).to_string(), None),
+                }
+            }
+            "control_focus" => {
+                let mut notes = Vec::new();
+                let now = Instant::now();
+                if let Some(act) = args.get("action").and_then(|v| v.as_str()) {
+                    match act {
+                        "start" => {
+                            if !self.focus.running() {
+                                self.focus.toggle(now);
+                            }
+                            notes.push("Timer fokus dimulai");
+                        }
+                        "pause" => {
+                            if self.focus.running() {
+                                self.focus.toggle(now);
+                            }
+                            notes.push("Timer fokus dijeda");
+                        }
+                        "toggle" => {
+                            self.focus.toggle(now);
+                            notes.push("Timer fokus diubah");
+                        }
+                        "add15" => {
+                            self.focus.adjust_secs(now, 900, self.prefs.focus_target_minutes);
+                            notes.push("+15 menit waktu kerja");
+                        }
+                        "sub15" => {
+                            self.focus.adjust_secs(now, -900, self.prefs.focus_target_minutes);
+                            notes.push("-15 menit waktu kerja");
+                        }
+                        "reset" => {
+                            self.focus.reset();
+                            let _ = self.db.set_focus_seconds(&self.day, 0);
+                            notes.push("Timer hari ini direset");
+                        }
+                        _ => {}
+                    }
+                }
+                let mut prefs = self.prefs.clone();
+                let mut save_prefs = false;
+                if let Some(tm) = args.get("target_minutes").and_then(|v| v.as_i64()) {
+                    prefs.focus_target_minutes = (tm as i32).clamp(0, 960);
+                    save_prefs = true;
+                    notes.push("Target kerja diperbarui");
+                }
+                if let Some(amb) = args.get("ambient").and_then(|v| v.as_str()) {
+                    prefs.ambient_mode = match amb {
+                        "rain" => 1,
+                        "brown" => 2,
+                        "wind" => 3,
+                        _ => 0,
+                    };
+                    save_prefs = true;
+                    notes.push("Suara latar diubah");
+                }
+                if let Some(vol) = args.get("ambient_volume").and_then(|v| v.as_i64()) {
+                    prefs.ambient_volume = (vol as i32).clamp(0, 100);
+                    save_prefs = true;
+                    notes.push("Volume latar diatur");
+                }
+                if let Some(th) = args.get("theme").and_then(|v| v.as_str()) {
+                    prefs.theme_mode = match th {
+                        "dark" => 1,
+                        "auto" => 2,
+                        _ => 0,
+                    };
+                    save_prefs = true;
+                    notes.push("Tema diubah");
+                }
+                if save_prefs {
+                    let _ = prefs.write(&self.dir);
+                    self.prefs = prefs;
+                }
+                self.sync_awake();
+                self.sync_ambient();
+                self.sync_suasana(ui);
+                self.render_clock(ui);
+                self.sync_island(ui, false);
+                let pill = if notes.is_empty() {
+                    None
+                } else {
+                    Some(format!("✓ {}", notes.join(", ")))
+                };
+                (
+                    json!({
+                        "ok": true,
+                        "focus_running": self.focus.running(),
+                        "elapsed_secs": self.focus.elapsed_secs(now),
+                        "ambient_mode": self.prefs.ambient_mode,
+                        "theme_mode": self.prefs.theme_mode
+                    })
+                    .to_string(),
+                    pill,
+                )
+            }
+            "get_audio_state" => {
+                self.audio_devices = audio::enumerate_outputs();
+                let devices: Vec<_> = self
+                    .audio_devices
+                    .iter()
+                    .map(|d| {
+                        let cfg = self.prefs.audio.outputs.iter().find(|o| o.id == d.id);
+                        json!({
+                            "id": d.id,
+                            "name": d.name,
+                            "is_default": d.is_default,
+                            "enabled": cfg.is_some_and(|c| c.enabled),
+                            "volume": cfg.map_or(100, |c| c.volume),
+                            "muted": cfg.is_some_and(|c| c.muted),
+                            "delay_ms": cfg.map_or(0, |c| c.delay_ms),
+                        })
+                    })
+                    .collect();
+                let presets: Vec<_> = self
+                    .prefs
+                    .audio
+                    .presets
+                    .iter()
+                    .map(|p| p.name.clone())
+                    .collect();
+                let sessions: Vec<_> = audio::list_app_sessions()
+                    .into_iter()
+                    .map(|s| json!({ "pid": s.pid, "name": s.name, "volume": s.volume, "muted": s.muted }))
+                    .collect();
+                (
+                    json!({
+                        "enabled": self.prefs.audio.enabled,
+                        "source_id": self.prefs.audio.source_id,
+                        "devices": devices,
+                        "presets": presets,
+                        "app_sessions": sessions,
+                    })
+                    .to_string(),
+                    Some("✓ Baca perangkat & volume audio".into()),
+                )
+            }
+            "control_audio" => {
+                if self.audio_devices.is_empty() {
+                    self.audio_devices = audio::enumerate_outputs();
+                }
+                let mut next = self.prefs.audio.clone();
+                let mut summary = Vec::new();
+                if let Some(en) = args.get("enabled").and_then(|v| v.as_bool()) {
+                    next.enabled = en;
+                    summary.push(if en { "Router Audio nyala".into() } else { "Router Audio mati".into() });
+                }
+                if let Some(pn) = args.get("preset_name").and_then(|v| v.as_str()) {
+                    let ql = pn.to_lowercase();
+                    if let Some(preset) = next.presets.iter().find(|p| p.name.to_lowercase().contains(&ql)).cloned() {
+                        for o in &mut next.outputs {
+                            o.enabled = false;
+                        }
+                        for saved in preset.outputs {
+                            let row = App::audio_ensure_output(&mut next, &self.audio_devices, &saved.id);
+                            row.enabled = true;
+                            row.volume = saved.volume;
+                            row.muted = saved.muted;
+                            row.delay_ms = saved.delay_ms;
+                        }
+                        next.enabled = true;
+                        summary.push(format!("Preset '{}'", preset.name));
+                    }
+                }
+                if let Some(oq) = args.get("output_query").and_then(|v| v.as_str()) {
+                    let ql = oq.to_lowercase();
+                    let found_id = self
+                        .audio_devices
+                        .iter()
+                        .find(|d| d.id == oq || d.name.to_lowercase().contains(&ql))
+                        .map(|d| (d.id.clone(), d.name.clone()));
+                    if let Some((oid, oname)) = found_id {
+                        let row = App::audio_ensure_output(&mut next, &self.audio_devices, &oid);
+                        if let Some(en) = args.get("output_enabled").and_then(|v| v.as_bool()) {
+                            row.enabled = en;
+                        }
+                        if let Some(vol) = args.get("output_volume").and_then(|v| v.as_i64()) {
+                            row.volume = (vol as i32).clamp(0, 100);
+                            self.audio.set_volume(&oid, row.volume);
+                        }
+                        if let Some(mu) = args.get("output_muted").and_then(|v| v.as_bool()) {
+                            row.muted = mu;
+                        }
+                        if let Some(dl) = args.get("output_delay_ms").and_then(|v| v.as_i64()) {
+                            row.delay_ms = (dl as i32).clamp(0, 300);
+                            self.audio.set_delay(&oid, row.delay_ms);
+                        }
+                        summary.push(format!("Speaker '{oname}' diatur"));
+                    }
+                }
+                if let Some(ma) = args.get("mute_all").and_then(|v| v.as_bool()) {
+                    for o in &mut next.outputs {
+                        if o.enabled && o.id != next.source_id {
+                            o.muted = ma;
+                        }
+                    }
+                    summary.push(if ma { "Semua output bisu".into() } else { "Suara output dibuka".into() });
+                }
+                let _ = self.save_audio(ui, next);
+
+                if let Some(aq) = args.get("app_query").and_then(|v| v.as_str()) {
+                    let ql = aq.to_lowercase();
+                    let sessions = audio::list_app_sessions();
+                    let matched: Vec<_> = sessions
+                        .into_iter()
+                        .filter(|s| s.pid.to_string() == aq || s.name.to_lowercase().contains(&ql))
+                        .collect();
+                    for s in &matched {
+                        if let Some(v) = args.get("app_volume").and_then(|x| x.as_i64()) {
+                            audio::set_app_session_volume(s.pid, (v as i32).clamp(0, 100));
+                        }
+                        if let Some(m) = args.get("app_muted").and_then(|x| x.as_bool()) {
+                            audio::set_app_session_mute(s.pid, m);
+                        }
+                    }
+                    if !matched.is_empty() {
+                        summary.push(format!("Volume app '{}'", matched[0].name));
+                    }
+                    self.sync_audio_sessions(ui);
+                }
+                let pill = if summary.is_empty() {
+                    Some("✓ Audio diperbarui".into())
+                } else {
+                    Some(format!("✓ {}", summary.join(" · ")))
+                };
+                (json!({ "ok": true, "summary": summary }).to_string(), pill)
+            }
+            "list_workspaces_and_windows" => {
+                let ws = self.db.workspaces().unwrap_or_default();
+                let pins = windows::pinned_list();
+                let ws_json: Vec<_> = ws.into_iter().map(|w| json!({ "id": w.id, "name": w.name })).collect();
+                let pin_json: Vec<_> = pins
+                    .into_iter()
+                    .map(|p| json!({ "hwnd": p.hwnd, "title": p.title }))
+                    .collect();
+                (
+                    json!({
+                        "workspaces": ws_json,
+                        "pinned_windows": pin_json,
+                        "window_options": {
+                            "pin_shortcut": self.prefs.windows.pin,
+                            "zones": self.prefs.windows.zones,
+                            "layout": self.prefs.windows.layout,
+                            "gap": self.prefs.windows.gap,
+                            "split": self.prefs.windows.split
+                        }
+                    })
+                    .to_string(),
+                    Some("✓ Baca Ruang Kerja & jendela".into()),
+                )
+            }
+            "control_workspace_and_windows" => {
+                let mut notes = Vec::new();
+                if let Some(wname) = args.get("launch_workspace").and_then(|v| v.as_str()) {
+                    let ql = wname.to_lowercase();
+                    if let Ok(list) = self.db.workspaces()
+                        && let Some(ws) = list.into_iter().find(|w| w.name.to_lowercase().contains(&ql))
+                    {
+                        let _ = self.launch_workspace_id(ui, ws.id, &ws.name);
+                        notes.push(format!("Buka Ruang Kerja '{}'", ws.name));
+                    }
+                }
+                let mut prefs = self.prefs.clone();
+                let mut opt_changed = false;
+                if let Some(p) = args.get("pin_shortcut").and_then(|v| v.as_bool()) {
+                    prefs.windows.pin = p;
+                    opt_changed = true;
+                }
+                if let Some(z) = args.get("zones_enabled").and_then(|v| v.as_bool()) {
+                    prefs.windows.zones = z;
+                    opt_changed = true;
+                }
+                if let Some(l) = args.get("layout").and_then(|v| v.as_i64()) {
+                    prefs.windows.layout = l as i32;
+                    opt_changed = true;
+                }
+                if let Some(g) = args.get("gap").and_then(|v| v.as_i64()) {
+                    prefs.windows.gap = g as i32;
+                    opt_changed = true;
+                }
+                if opt_changed {
+                    prefs.windows.normalize();
+                    windows::configure(prefs.windows);
+                    let _ = prefs.write(&self.dir);
+                    self.prefs = prefs;
+                    notes.push("Opsi jendela diterapkan".into());
+                }
+                if args.get("unpin_all").and_then(|v| v.as_bool()) == Some(true) {
+                    windows::clear();
+                    self.island_pinned_count = 0;
+                    notes.push("Semua sematan dilepas".into());
+                } else if let Some(ut) = args.get("unpin_title").and_then(|v| v.as_str()) {
+                    let ql = ut.to_lowercase();
+                    for p in windows::pinned_list() {
+                        if p.title.to_lowercase().contains(&ql) {
+                            windows::unpin_one(&p.hwnd);
+                            notes.push(format!("Lepas pin '{}'", p.title));
+                        }
+                    }
+                    self.island_pinned_count = windows::pinned_list().len();
+                }
+                self.sync_windows(ui);
+                let pill = if notes.is_empty() {
+                    None
+                } else {
+                    Some(format!("✓ {}", notes.join(" · ")))
+                };
+                (json!({ "ok": true, "notes": notes }).to_string(), pill)
+            }
+            "control_disk" => {
+                let act = args.get("action").and_then(|v| v.as_str()).unwrap_or("summary");
+                match act {
+                    "clear_ram" => {
+                        self.clear_disk_memory(ui);
+                        (json!({ "ok": true, "ram_mb": disk::process_ram_mb() }).to_string(), Some("✓ Bersihkan RAM Sorela".into()))
+                    }
+                    "scan" => {
+                        if self.disk_drives.is_empty() {
+                            self.refresh_disk_drives(ui);
+                        }
+                        let target = args
+                            .get("path")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .or_else(|| self.selected_disk_target(ui));
+                        if let Some(p) = target {
+                            self.disk_scan = None;
+                            self.sync_disk_views(ui);
+                            let _ = disk::trim_working_set();
+                            self.disk_scanner.start(p.clone());
+                            ui.set_disk_scanning(true);
+                            (
+                                json!({ "ok": true, "scanning": p }).to_string(),
+                                Some(format!("✓ Pindai disk: {p}")),
+                            )
+                        } else {
+                            (json!({ "error": "Drive atau folder tidak ditemukan." }).to_string(), None)
+                        }
+                    }
+                    _ => {
+                        if self.disk_drives.is_empty() {
+                            self.refresh_disk_drives(ui);
+                        }
+                        let drives: Vec<_> = self
+                            .disk_drives
+                            .iter()
+                            .map(|d| json!({ "path": d.path, "label": d.label, "free": disk::format_bytes(d.free_bytes), "total": disk::format_bytes(d.total_bytes) }))
+                            .collect();
+                        let scan_summary = self.disk_scan.as_ref().map(|s| {
+                            let top_files: Vec<_> = s
+                                .top_files
+                                .iter()
+                                .take(8)
+                                .map(|&i| {
+                                    json!({
+                                        "path": s.node_path(i),
+                                        "size": disk::format_bytes(s.nodes[i].size)
+                                    })
+                                })
+                                .collect();
+                            let exts: Vec<_> = s
+                                .exts
+                                .iter()
+                                .take(8)
+                                .map(|e| json!({ "ext": e.ext, "size": disk::format_bytes(e.size), "files": e.count }))
+                                .collect();
+                            json!({
+                                "root": s.root_path,
+                                "total_bytes": disk::format_bytes(s.root_size),
+                                "files": s.total_files,
+                                "top_files": top_files,
+                                "top_extensions": exts,
+                            })
+                        });
+                        (
+                            json!({ "drives": drives, "last_scan": scan_summary, "ram_mb": disk::process_ram_mb() }).to_string(),
+                            Some("✓ Baca info Ruang Disk".into()),
+                        )
+                    }
+                }
+            }
+            "get_keylogs" => {
+                if !self.prefs.ai.allow_keylogs {
+                    return (
+                        json!({ "error": "Akses riwayat Ketikan sedang dimatikan di Kontrol & Privasi AI." }).to_string(),
+                        None,
+                    );
+                }
+                let _ = self.flush_keylogs(ui);
+                let mode = args.get("mode").and_then(|v| v.as_str()).unwrap_or("sessions");
+                let scope = args.get("scope").and_then(|v| v.as_str()).unwrap_or("today");
+                let q = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+                let lim = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(15).clamp(1, 50) as usize;
+                let day_filter = if scope == "all" { None } else { Some(self.day.as_str()) };
+                let stats = self.db.keylog_stats(&self.day).unwrap_or_default();
+                let rows = self.db.query_keylogs(day_filter, q, 600).unwrap_or_default();
+                let apps = store::build_keylog_apps(&rows);
+                let payload = match mode {
+                    "stats" => json!({ "stats": { "today": stats.today_count, "total": stats.total_count, "apps": stats.app_count }, "top_apps": apps.iter().take(6).map(|a| json!({"app": a.name, "count": a.count})).collect::<Vec<_>>() }),
+                    "raw" => json!({ "rows": rows.iter().take(lim).map(|r| json!({"time": store::local_time(r.ts_ms / 1000, "%H:%M:%S"), "app": store::format_app_display(&r.app), "title": r.title, "key": r.label})).collect::<Vec<_>>() }),
+                    _ => {
+                        let ses = store::build_keylog_sessions(&rows, 180_000);
+                        json!({ "stats": { "today": stats.today_count, "total": stats.total_count }, "sessions": ses.into_iter().take(lim).map(|s| json!({"app": s.app, "title": s.title, "time": s.time_label, "text": s.text})).collect::<Vec<_>>() })
+                    }
+                };
+                (payload.to_string(), Some("✓ Baca data Ketikan".into()))
+            }
+            "control_keylogger" => {
+                let act = args.get("action").and_then(|v| v.as_str()).unwrap_or("enable");
+                match act {
+                    "pause" => {
+                        self.keylogger.set_enabled(false);
+                        let mut p = self.prefs.clone();
+                        p.keylogger_enabled = false;
+                        let _ = p.write(&self.dir);
+                        self.prefs = p;
+                        ui.set_keylog_enabled(false);
+                        let _ = self.sync_keylog_view(ui);
+                        (json!({ "ok": true, "enabled": false }).to_string(), Some("✓ Pencatatan ketikan dijeda".into()))
+                    }
+                    "clear_today" | "clear_all" => {
+                        let df = if act == "clear_today" { Some(self.day.clone()) } else { None };
+                        let n = self.db.clear_keylogs(df.as_deref()).unwrap_or(0);
+                        if df.is_none() {
+                            self.keylogger.clear_entries();
+                        } else {
+                            self.keylogger.clear_ram_display();
+                        }
+                        let _ = self.sync_keylog_view(ui);
+                        (json!({ "ok": true, "deleted": n }).to_string(), Some(format!("✓ Hapus {n} log ketikan")))
+                    }
+                    _ => {
+                        self.keylogger.set_enabled(true);
+                        let mut p = self.prefs.clone();
+                        p.keylogger_enabled = true;
+                        let _ = p.write(&self.dir);
+                        self.prefs = p;
+                        ui.set_keylog_enabled(true);
+                        let _ = self.sync_keylog_view(ui);
+                        (json!({ "ok": true, "enabled": true }).to_string(), Some("✓ Pencatatan ketikan diaktifkan".into()))
+                    }
+                }
+            }
+            "navigate_and_settings" => {
+                let mut notes = Vec::new();
+                if let Some(pg) = args.get("open_page").and_then(|v| v.as_str()) {
+                    let target = match pg {
+                        "ringkasan" => Some(0),
+                        "agenda" => Some(1),
+                        "ruang_kerja" => Some(5),
+                        "jendela" => Some(9),
+                        "audio" => Some(10),
+                        "disk" => Some(11),
+                        "ketikan" => Some(12),
+                        "pengaturan" => Some(8),
+                        "ai" => Some(13),
+                        _ => None,
+                    };
+                    if let Some(n) = target {
+                        ui.invoke_navigate(n);
+                        notes.push(format!("Buka halaman {pg}"));
+                    }
+                }
+                let mut prefs = self.prefs.clone();
+                let mut save = false;
+                if let Some(ie) = args.get("island_enabled").and_then(|v| v.as_bool()) {
+                    prefs.island_enabled = ie;
+                    save = true;
+                    notes.push("Sorela Island diubah".into());
+                }
+                if let Some(im) = args.get("island_mode").and_then(|v| v.as_str()) {
+                    prefs.island_bar_mode = if im == "lengkap" { 1 } else { 0 };
+                    save = true;
+                    notes.push(format!("Bilah Island: {im}"));
+                }
+                if let Some(tr) = args.get("tray").and_then(|v| v.as_bool()) {
+                    prefs.tray = tr;
+                    save = true;
+                    notes.push("Pengaturan tray diubah".into());
+                }
+                if save {
+                    let _ = prefs.write(&self.dir);
+                    self.prefs = prefs;
+                    self.sync_suasana(ui);
+                    self.sync_island(ui, true);
+                }
+                let pill = if notes.is_empty() {
+                    None
+                } else {
+                    Some(format!("✓ {}", notes.join(" · ")))
+                };
+                (json!({ "ok": true, "notes": notes }).to_string(), pill)
+            }
+            _ => (json!({ "error": format!("Tool '{name}' tidak dikenal.") }).to_string(), None),
+        }
+    }
     fn tick(&mut self, ui: &MainWindow) -> Result<()> {
         if let Some(text) = windows::take_notice() {
             if !ui.window().is_visible() {
@@ -2522,6 +3484,7 @@ impl App {
             let snap = self.audio.snapshot(&self.prefs.audio, &self.audio_devices);
             ui.set_audio_level(snap.level);
         }
+        self.poll_ai(ui)?;
         self.poll_bg_apps(ui);
         if ui.get_page() == 11 {
             self.sync_disk_ram(ui);
@@ -2809,6 +3772,12 @@ fn start() -> Result<()> {
         } else {
             Some(Instant::now() + Duration::from_secs(4))
         },
+        ai_worker: None,
+        ai_actions: Vec::new(),
+        ai_active_session: 0,
+        ai_pending_confirm: None,
+        ai_test_rx: None,
+        ai_from_island: false,
     };
     ui.set_app_version(updater::APP_VERSION.into());
     ui.set_update_status(format!("Versi terpasang: v{}", updater::APP_VERSION).into());
@@ -3481,6 +4450,121 @@ fn start() -> Result<()> {
         ui.set_keylog_app_filter(picked);
         app.sync_keylog_view(ui)
     });
+    bind!(on_ai_send, |prompt| |app, ui| {
+        app.start_ai_turn(ui, &prompt, false)
+    });
+    bind!(on_ai_stop, || |app, ui| {
+        if let Some(ref handle) = app.ai_worker {
+            handle.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        app.ai_worker = None;
+        app.ai_pending_confirm = None;
+        app.ai_actions.clear();
+        ui.set_ai_busy(false);
+        ui.set_ai_status("".into());
+        ui.set_ai_has_confirm(false);
+        if let Some(isl) = app.island_ui.upgrade() {
+            isl.set_ai_busy(false);
+        }
+        Ok(())
+    });
+    bind!(on_ai_new_session, || |app, ui| {
+        let sid = app.db.create_ai_session("Obrolan Baru")?;
+        app.ai_active_session = sid;
+        app.sync_ai_view(ui)
+    });
+    bind!(on_ai_select_session, |sid| |app, ui| {
+        app.ai_active_session = sid;
+        app.sync_ai_view(ui)
+    });
+    bind!(on_ai_delete_session, |sid| |app, ui| {
+        app.db.delete_ai_session(sid)?;
+        if app.ai_active_session == sid {
+            app.ai_active_session = 0;
+        }
+        app.sync_ai_view(ui)
+    });
+    bind!(on_ai_approve_tool, |ok| |app, ui| {
+        app.resolve_pending_ai_tool(ui, ok)
+    });
+    bind!(on_ai_apply_preset, |preset| |app, ui| {
+        let (prov, ep, model) = match preset.as_str() {
+            "gemini" => (ai::PROVIDER_GEMINI, ai::default_endpoint(ai::PROVIDER_GEMINI), ai::default_model(ai::PROVIDER_GEMINI)),
+            "anthropic" => (ai::PROVIDER_ANTHROPIC, ai::default_endpoint(ai::PROVIDER_ANTHROPIC), ai::default_model(ai::PROVIDER_ANTHROPIC)),
+            "openrouter" => (ai::PROVIDER_OPENAI, "https://openrouter.ai/api/v1/chat/completions", "openai/gpt-4o-mini"),
+            "groq" => (ai::PROVIDER_OPENAI, "https://api.groq.com/openai/v1/chat/completions", "llama-3.3-70b-versatile"),
+            "ollama" => (ai::PROVIDER_OPENAI, "http://localhost:11434/v1/chat/completions", "llama3.2"),
+            _ => (ai::PROVIDER_OPENAI, ai::default_endpoint(ai::PROVIDER_OPENAI), ai::default_model(ai::PROVIDER_OPENAI)),
+        };
+        ui.set_ai_provider(prov);
+        ui.set_ai_endpoint(ep.into());
+        ui.set_ai_model(model.into());
+        ui.set_ai_cfg_status("".into());
+        let _ = app;
+        Ok(())
+    });
+    bind!(on_ai_save_config, || |app, ui| {
+        let mut next_ai = ai::AiOptions {
+            provider: ui.get_ai_provider(),
+            endpoint: ui.get_ai_endpoint().to_string(),
+            model: ui.get_ai_model().to_string(),
+            api_key: ui.get_ai_api_key().to_string(),
+            system_prompt: ui.get_ai_system_prompt().to_string(),
+            allow_notes: ui.get_ai_allow_notes(),
+            allow_keylogs: ui.get_ai_allow_keylogs(),
+            confirm_destructive: ui.get_ai_confirm_destructive(),
+        };
+        next_ai.normalize();
+        if let Err(e) = ai::validate_endpoint(&next_ai.endpoint) {
+            ui.set_ai_cfg_error(true);
+            ui.set_ai_cfg_status(e.into());
+            return Ok(());
+        }
+        let mut prefs = app.prefs.clone();
+        prefs.ai = next_ai;
+        prefs.write(&app.dir)?;
+        app.prefs = prefs;
+        ui.set_ai_config_open(false);
+        app.sync_ai_settings(ui);
+        app.info(ui, "Pengaturan Asisten AI disimpan.", false);
+        Ok(())
+    });
+    bind!(on_ai_test_config, || |app, ui| {
+        let mut opts = ai::AiOptions {
+            provider: ui.get_ai_provider(),
+            endpoint: ui.get_ai_endpoint().to_string(),
+            model: ui.get_ai_model().to_string(),
+            api_key: ui.get_ai_api_key().to_string(),
+            system_prompt: ui.get_ai_system_prompt().to_string(),
+            allow_notes: ui.get_ai_allow_notes(),
+            allow_keylogs: ui.get_ai_allow_keylogs(),
+            confirm_destructive: ui.get_ai_confirm_destructive(),
+        };
+        opts.normalize();
+        if let Err(e) = ai::validate_endpoint(&opts.endpoint) {
+            ui.set_ai_cfg_error(true);
+            ui.set_ai_cfg_status(e.into());
+            return Ok(());
+        }
+        ui.set_ai_cfg_busy(true);
+        ui.set_ai_cfg_error(false);
+        ui.set_ai_cfg_status("Menguji koneksi ke endpoint…".into());
+        app.ai_test_rx = Some(ai::spawn_test_connection(opts));
+        Ok(())
+    });
+    bind!(on_ai_toggle_privacy, |which| |app, ui| {
+        let mut prefs = app.prefs.clone();
+        match which.as_str() {
+            "notes" => prefs.ai.allow_notes = !prefs.ai.allow_notes,
+            "keylogs" => prefs.ai.allow_keylogs = !prefs.ai.allow_keylogs,
+            "confirm" => prefs.ai.confirm_destructive = !prefs.ai.confirm_destructive,
+            _ => {}
+        }
+        prefs.write(&app.dir)?;
+        app.prefs = prefs;
+        app.sync_ai_settings(ui);
+        Ok(())
+    });
     bind!(on_keylog_copy_text, |txt| |app, ui| {
         if !txt.is_empty() {
             app.native.copy(&txt)?;
@@ -4119,6 +5203,15 @@ fn start() -> Result<()> {
                 app.keylogger.clear_ram_display();
                 app.sync_island(ui, false);
                 Ok(())
+            })
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        island_ui.on_ai_quick_send(move |prompt| {
+            with_app(&state, &weak, |app, ui| {
+                app.start_ai_turn(ui, &prompt, true)
             })
         });
     }

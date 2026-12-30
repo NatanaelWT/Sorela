@@ -3,6 +3,7 @@ import { WorkspacePanel, WsItem, WsMonitorItem, WsZone, RackApp } from "workspac
 import { AudioPanel, AudioOutput, AudioPresetItem, AppSessionItem } from "audio.slint";
 import { DiskPanel, DiskTreeRow, DiskRectItem, DiskExtRow, DiskFileRow } from "disk.slint";
 import { KeylogPanel, KeylogAppRow, KeylogSessionItem, KeylogRawItem } from "keylog.slint";
+import { AiPanel, AiChatSession, AiChatMessage } from "ai.slint";
 import { IslandWindow, IslandTask } from "island.slint";
 import { ComboBox, TextEdit, ListView, ScrollView, Palette } from "std-widgets.slint";
 import { C, Item, DayBar, NoteLine, Chip, T, Mono, Panel, Btn, Nav, Field, SwitchRow, Toggle, SegTrack, SegBtn, Stepper, Keycap, WeekChart, Row, Empty } from "parts.slint";
@@ -10,7 +11,7 @@ export struct AppPick { name: string, target: string, icon: image }
 export struct MonitorChoice { index: int, label: string }
 export struct ChromeProfileChoice { dir: string, label: string }
 export struct GroupLaunch { name: string, count: int }
-export { Item, DayBar, NoteLine, AudioOutput, AudioPresetItem, AppSessionItem, PinnedItem, PresetItem, IslandWindow, IslandTask, WsItem, WsMonitorItem, WsZone, RackApp, DiskTreeRow, DiskRectItem, DiskExtRow, DiskFileRow, KeylogAppRow, KeylogSessionItem, KeylogRawItem }
+export { Item, DayBar, NoteLine, AudioOutput, AudioPresetItem, AppSessionItem, PinnedItem, PresetItem, IslandWindow, IslandTask, WsItem, WsMonitorItem, WsZone, RackApp, DiskTreeRow, DiskRectItem, DiskExtRow, DiskFileRow, KeylogAppRow, KeylogSessionItem, KeylogRawItem, AiChatSession, AiChatMessage }
 
 component MiniPill inherits Rectangle {
     in property <string> label;
@@ -348,6 +349,37 @@ export component MainWindow inherits Window {
     callback keylog-copy-text(string);
     callback keylog-filter-changed(string);
     callback keylog-pick-app(string);
+    in-out property <int> ai-session-id: 0;
+    in-out property <string> ai-draft: "";
+    in-out property <bool> ai-busy: false;
+    in-out property <string> ai-status: "";
+    in-out property <bool> ai-has-confirm: false;
+    in-out property <string> ai-confirm-text: "";
+    in-out property <[AiChatSession]> ai-sessions;
+    in-out property <[AiChatMessage]> ai-messages;
+    in-out property <bool> ai-config-open: false;
+    in-out property <int> ai-provider: 0;
+    in-out property <string> ai-provider-label: "OpenAI / Custom";
+    in-out property <string> ai-endpoint: "";
+    in-out property <string> ai-model: "gpt-4o-mini";
+    in-out property <string> ai-api-key: "";
+    in-out property <string> ai-system-prompt: "";
+    in-out property <bool> ai-allow-notes: true;
+    in-out property <bool> ai-allow-keylogs: false;
+    in-out property <bool> ai-confirm-destructive: true;
+    in-out property <bool> ai-cfg-busy: false;
+    in-out property <string> ai-cfg-status: "";
+    in-out property <bool> ai-cfg-error: false;
+    callback ai-send(string);
+    callback ai-stop();
+    callback ai-new-session();
+    callback ai-select-session(int);
+    callback ai-delete-session(int);
+    callback ai-approve-tool(bool);
+    callback ai-save-config();
+    callback ai-test-config();
+    callback ai-apply-preset(string);
+    callback ai-toggle-privacy(string);
     in-out property <int> audio-active-count;
     in-out property <bool> audio-all-muted;
     callback audio-toggle();
@@ -425,13 +457,13 @@ export component MainWindow inherits Window {
     callback draft-edited();
     callback toast-action();
 
-    property <[string]> names: ["Ringkasan", "Tugas", "Fokus", "Catatan", "Pengingat", "Ruang Kerja", "", "", "Pengaturan", "Ruang Kerja", "Audio", "Ruang Disk", "Ketikan"];
+    property <[string]> names: ["Ringkasan", "Tugas", "Fokus", "Catatan", "Pengingat", "Ruang Kerja", "", "", "Pengaturan", "Ruang Kerja", "Audio", "Ruang Disk", "Ketikan", "Asisten AI"];
     property <[image]> icons: [
         @image-url("icons/home.svg"), @image-url("icons/tasks.svg"), @image-url("icons/focus.svg"),
         @image-url("icons/note.svg"), @image-url("icons/bell.svg"), @image-url("icons/windows.svg"),
         @image-url("icons/settings.svg"), @image-url("icons/settings.svg"), @image-url("icons/settings.svg"),
         @image-url("icons/windows.svg"), @image-url("icons/audio.svg"), @image-url("icons/disk.svg"),
-        @image-url("icons/keyboard.svg")
+        @image-url("icons/keyboard.svg"), @image-url("icons/spark.svg")
     ];
     property <[string]> singular: ["", "tugas", "", "catatan", "pengingat", "pintasan"];
     property <[string]> hints: [
@@ -447,7 +479,8 @@ export component MainWindow inherits Window {
         "Sematkan jendela dengan Win + T dan simpan preset tata letak.",
         "Arahkan 1 sumber playback Windows ke beberapa output sekaligus.",
         "Analisa ruang penyimpanan cepat dengan pohon folder & peta blok (treemap).",
-        "Catatan ketikan real-time per aplikasi, kecepatan WPM, dan log tombol di SQLite."
+        "Catatan ketikan real-time per aplikasi, kecepatan WPM, dan log tombol di SQLite.",
+        "Kelola data, tugas, audio, jendela, dan pengaturan Sorela lewat chat."
     ];
     property <bool> list-page: page == 1 || page == 3 || page == 4 || (page == 5 && ws-tab == 1);
     property <bool> agenda-page: page == 1 || page == 3 || page == 4;
@@ -513,6 +546,7 @@ export component MainWindow inherits Window {
                     Nav { page: 10; selected: root.page; label: "Audio"; glyph: root.icons[10]; compact: root.height < 690px; clicked(n) => { root.navigate(n); } }
                     Nav { page: 11; selected: root.page; label: "Ruang Disk"; glyph: root.icons[11]; compact: root.height < 690px; clicked(n) => { root.navigate(n); } }
                     Nav { page: 12; selected: root.page; label: "Ketikan"; glyph: root.icons[12]; compact: root.height < 690px; clicked(n) => { root.navigate(n); } }
+                    Nav { page: 13; selected: root.page; label: "Asisten AI"; glyph: root.icons[13]; compact: root.height < 690px; clicked(n) => { root.navigate(n); } }
                     Rectangle { vertical-stretch: 1; }
                     if root.running && root.page != 0 : Rectangle {
                         background: C.amber-bg; border-radius: 7px; height: 32px; border-width: 1px; border-color: C.line;
@@ -639,7 +673,7 @@ export component MainWindow inherits Window {
                         Image {
                             width: 16px; height: 16px;
                             source: root.agenda-page ? root.icons[1] : root.icons[root.page];
-                            colorize: root.agenda-page ? C.teal : (root.page == 5 || root.page == 9 || root.page == 10 || root.page == 11 || root.page == 12) ? C.teal : C.ink;
+                            colorize: root.agenda-page ? C.teal : (root.page == 5 || root.page == 9 || root.page == 10 || root.page == 11 || root.page == 12 || root.page == 13) ? C.teal : C.ink;
                         }
                     }
                     VerticalLayout {
@@ -672,6 +706,21 @@ export component MainWindow inherits Window {
                             label: root.keylog-enabled ? "Pencatatan Aktif" : "Dijeda";
                             clicked => { root.keylog-toggle(); }
                         }
+                    }
+                    if root.page == 13 : HorizontalLayout {
+                        spacing: 8px; cross-axis-alignment: center;
+                        Rectangle {
+                            height: 28px; border-radius: 7px; background: C.surface;
+                            border-width: 1px; border-color: C.line;
+                            width: ai-hdr.preferred-width + 18px;
+                            ai-hdr := Mono {
+                                x: 9px; y: 0px; height: parent.height;
+                                text: root.ai-provider-label + " · " + root.ai-model;
+                                font-size: 11px; color: C.muted; vertical-alignment: center;
+                            }
+                        }
+                        Btn { height: 30px; label: "Atur API"; clicked => { root.ai-config-open = true; } }
+                        Btn { height: 30px; primary: true; glyph: @image-url("icons/plus.svg"); label: "Obrolan Baru"; clicked => { root.ai-new-session(); } }
                     }
                     if root.agenda-page : Btn {
                         primary: true; height: 34px; glyph: @image-url("icons/plus.svg");
@@ -1067,6 +1116,40 @@ export component MainWindow inherits Window {
                 copy-text(s) => { root.keylog-copy-text(s); }
                 filter-changed(s) => { root.keylog-filter-changed(s); }
                 pick-app(a) => { root.keylog-pick-app(a); }
+            }
+
+            if root.page == 13 : AiPanel {
+                vertical-stretch: 1;
+                active-session-id <=> root.ai-session-id;
+                draft-prompt <=> root.ai-draft;
+                busy: root.ai-busy;
+                status-text: root.ai-status;
+                has-pending-confirm: root.ai-has-confirm;
+                pending-confirm-text: root.ai-confirm-text;
+                sessions: root.ai-sessions;
+                messages: root.ai-messages;
+                config-open <=> root.ai-config-open;
+                cfg-provider <=> root.ai-provider;
+                cfg-endpoint <=> root.ai-endpoint;
+                cfg-model <=> root.ai-model;
+                cfg-api-key <=> root.ai-api-key;
+                cfg-system-prompt <=> root.ai-system-prompt;
+                cfg-allow-notes <=> root.ai-allow-notes;
+                cfg-allow-keylogs <=> root.ai-allow-keylogs;
+                cfg-confirm-destructive <=> root.ai-confirm-destructive;
+                cfg-busy: root.ai-cfg-busy;
+                cfg-test-status: root.ai-cfg-status;
+                cfg-test-error: root.ai-cfg-error;
+                send-prompt(s) => { root.ai-send(s); }
+                stop-turn => { root.ai-stop(); }
+                new-session => { root.ai-new-session(); }
+                select-session(id) => { root.ai-select-session(id); }
+                delete-session(id) => { root.ai-delete-session(id); }
+                approve-tool(ok) => { root.ai-approve-tool(ok); }
+                save-config => { root.ai-save-config(); }
+                test-config => { root.ai-test-config(); }
+                apply-preset(p) => { root.ai-apply-preset(p); }
+                toggle-privacy(k) => { root.ai-toggle-privacy(k); }
             }
 
             // PAGE 8: PENGATURAN (Balanced 2-column grid — fits cleanly above the fold with no empty void)
@@ -1813,7 +1896,7 @@ export component MainWindow inherits Window {
     // TOAST
     if root.toast != "" : Rectangle {
         x: max(16px, parent.width - self.width - 24px);
-        y: parent.height - self.height - (root.page == 11 && root.disk-selected-path != "" ? 72px : 20px);
+        y: parent.height - self.height - ((root.page == 11 && root.disk-selected-path != "") || root.page == 13 ? 72px : 20px);
         width: min(parent.width - 32px, max(240px, toast-row.preferred-width + 28px));
         height: 42px;
         border-radius: 9px;

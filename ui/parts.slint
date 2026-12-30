@@ -312,6 +312,7 @@ export component Field inherits Rectangle {
     in-out property <string> value <=> entry.text;
     in property <string> hint;
     in property <bool> search;
+    in property <bool> secret: false;
     callback accepted();
     callback edited();
     forward-focus: entry;
@@ -325,6 +326,7 @@ export component Field inherits Rectangle {
         x: root.search ? 34px : 11px;
         width: parent.width - self.x - 11px; height: parent.height;
         color: C.ink; font-size: 13px; single-line: true; vertical-alignment: center;
+        input-type: root.secret ? InputType.password : InputType.text;
         accepted => { root.accepted(); } edited => { root.edited(); }
     }
 }
