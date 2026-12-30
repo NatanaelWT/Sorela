@@ -4168,7 +4168,7 @@ impl App {
         let keep = if active.len() > 4 { 4 } else { 1 };
         let to_compact = &active[..active.len() - keep];
         let cutoff_id = to_compact.last().map(|m| m.id).unwrap_or(ses.compacted_before_id);
-        let transcript = to_compact
+        let raw_transcript = to_compact
             .iter()
             .map(|m| {
                 let who = if m.role == "user" { "User" } else { "Asisten" };
@@ -4180,6 +4180,12 @@ impl App {
             })
             .collect::<Vec<_>>()
             .join("\n");
+        let transcript = if !self.prefs.ai.is_localhost() {
+            let aliases = self.net.known_device_aliases();
+            network::disclosure::redact_sensitive_text(&raw_transcript, &aliases).0
+        } else {
+            raw_transcript
+        };
         self.ai_compact_cutoff_id = cutoff_id;
         self.ai_compact_session = self.ai_active_session;
         ui.set_ai_busy(true);
@@ -4436,7 +4442,15 @@ impl App {
                                 && v.get("ok") != Some(&serde_json::json!(false))
                         })
                         .unwrap_or(true);
-                    let args_s: String = args.to_string().chars().take(120).collect();
+                    let args_s: String = {
+                        let raw: String = args.to_string().chars().take(120).collect();
+                        if !self.prefs.ai.is_localhost() {
+                            let aliases = self.net.known_device_aliases();
+                            network::disclosure::redact_sensitive_text(&raw, &aliases).0
+                        } else {
+                            raw
+                        }
+                    };
                     let res_s: String = summary_pill
                         .clone()
                         .unwrap_or_else(|| output_json.chars().take(140).collect());
@@ -5257,7 +5271,18 @@ impl App {
                 let lim = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(15).clamp(1, 50) as usize;
                 let day_filter = if scope == "all" { None } else { Some(self.day.as_str()) };
                 let stats = self.db.keylog_stats(&self.day).unwrap_or_default();
-                let rows = self.db.query_keylogs(day_filter, q, 600).unwrap_or_default();
+                let net_q = self.net.last_search_query.trim().to_ascii_lowercase();
+                let rows: Vec<_> = self
+                    .db
+                    .query_keylogs(day_filter, q, 600)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|r| {
+                        let txt = format!("{} {} {}", r.title, r.label, r.ch).to_ascii_lowercase();
+                        !network::disclosure::is_network_archive_path(&txt)
+                            && (net_q.len() < 3 || !txt.contains(&net_q))
+                    })
+                    .collect();
                 let apps = store::build_keylog_apps(&rows);
                 let payload = match mode {
                     "stats" => json!({ "stats": { "today": stats.today_count, "total": stats.total_count, "apps": stats.app_count }, "top_apps": apps.iter().take(6).map(|a| json!({"app": a.name, "count": a.count})).collect::<Vec<_>>() }),

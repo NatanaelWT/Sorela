@@ -7,11 +7,30 @@ use crate::network::core::{IpcRequest, IpcResponse, MAX_IPC_MSG_BYTES};
 use std::io::{BufRead, BufReader, Write};
 
 pub fn send_request(pipe_name: &str, req: &IpcRequest) -> Result<IpcResponse, String> {
-    let mut file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(pipe_name)
-        .map_err(|_| "Layanan Sorela Network Service belum terpasang atau tidak berjalan.".to_string())?;
+    let mut last_err = String::new();
+    let mut file_opt = None;
+    for attempt in 0..10 {
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(pipe_name)
+        {
+            Ok(f) => {
+                file_opt = Some(f);
+                break;
+            }
+            Err(e) => {
+                let code = e.raw_os_error().unwrap_or(0);
+                last_err = format!("Layanan Sorela Network Service belum terpasang atau tidak berjalan (os={code}).");
+                if matches!(code, 2 | 231) && attempt < 9 {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    continue;
+                }
+                break;
+            }
+        }
+    }
+    let mut file = file_opt.ok_or(last_err)?;
     let mut payload = serde_json::to_vec(req).map_err(|e| e.to_string())?;
     if payload.len() > MAX_IPC_MSG_BYTES {
         return Err("Permintaan IPC melebihi batas ukuran.".into());
@@ -30,6 +49,19 @@ pub fn send_request(pipe_name: &str, req: &IpcRequest) -> Result<IpcResponse, St
 
 #[cfg(target_os = "windows")]
 pub fn run_pipe_server<F>(pipe_name: &str, owner_sid: &str, mut handler: F) -> Result<(), String>
+where
+    F: FnMut(IpcRequest) -> IpcResponse,
+{
+    run_pipe_server_limited(pipe_name, owner_sid, None, &mut handler)
+}
+
+#[cfg(target_os = "windows")]
+pub fn run_pipe_server_limited<F>(
+    pipe_name: &str,
+    owner_sid: &str,
+    max_requests: Option<u64>,
+    handler: &mut F,
+) -> Result<(), String>
 where
     F: FnMut(IpcRequest) -> IpcResponse,
 {
@@ -91,16 +123,20 @@ where
         fn LocalFree(hmem: *mut c_void) -> *mut c_void;
     }
 
-    // SDDL: Allow SYSTEM (SY), Built-in Administrators (BA), and ONLY the exact owning user SID!
+    // SDDL: Allow SYSTEM (SY), Built-in Administrators (BA), and ONLY the exact owning user SID (or OW fallback)!
     let sddl = if owner_sid.starts_with("S-1-") {
         format!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;{owner_sid})")
     } else {
-        "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;CO)".to_string()
+        "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)".to_string()
     };
     let sddl_w: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
     let pipe_w: Vec<u16> = pipe_name.encode_utf16().chain(std::iter::once(0)).collect();
 
+    let mut handled: u64 = 0;
     loop {
+        if let Some(max) = max_requests && handled >= max {
+            return Ok(());
+        }
         let mut sd_ptr: *mut c_void = null_mut();
         let ok_sd = unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl_w.as_ptr(), 1, &mut sd_ptr, null_mut())
@@ -165,10 +201,68 @@ where
                     break;
                 }
             }
+            handled = handled.saturating_add(1);
         }
         unsafe {
             let _ = DisconnectNamedPipe(h);
             CloseHandle(h);
         }
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::*;
+    use crate::network::core::{NETWORK_APP_VERSION, NETWORK_PROTO_VERSION, pipe_name_for_key};
+
+    #[test]
+    fn named_pipe_roundtrip_enforces_proto_version() {
+        let sid = crate::network::windows_net::current_user_sid_string();
+        let key = format!("S-1-5-21-TEST-{}", std::process::id());
+        let pipe = pipe_name_for_key(&key);
+        let pipe_srv = pipe.clone();
+        let thr = std::thread::spawn(move || {
+            let mut h = |req: IpcRequest| match req {
+                IpcRequest::Hello { proto_version, .. } => IpcResponse::HelloAck {
+                    proto_version: NETWORK_PROTO_VERSION,
+                    service_version: NETWORK_APP_VERSION.into(),
+                    compatible: proto_version == NETWORK_PROTO_VERSION,
+                    reason: if proto_version == NETWORK_PROTO_VERSION {
+                        String::new()
+                    } else {
+                        "mismatch".into()
+                    },
+                    generation: 1,
+                },
+                _ => IpcResponse::Error {
+                    code: "unexpected".into(),
+                    message: "unexpected".into(),
+                    generation: 1,
+                },
+            };
+            run_pipe_server_limited(&pipe_srv, &sid, Some(2), &mut h).unwrap();
+        });
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        let ok = send_request(
+            &pipe,
+            &IpcRequest::Hello {
+                proto_version: NETWORK_PROTO_VERSION,
+                app_version: NETWORK_APP_VERSION.into(),
+                instance_id: "t1".into(),
+            },
+        )
+        .unwrap();
+        assert!(matches!(ok, IpcResponse::HelloAck { compatible: true, .. }));
+        let bad = send_request(
+            &pipe,
+            &IpcRequest::Hello {
+                proto_version: 999,
+                app_version: "9.9.9".into(),
+                instance_id: "t2".into(),
+            },
+        )
+        .unwrap();
+        assert!(matches!(bad, IpcResponse::HelloAck { compatible: false, .. }));
+        thr.join().unwrap();
     }
 }

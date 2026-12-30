@@ -43,6 +43,8 @@ impl NetworkStore {
     pub fn open_with_quota(base_dir: &Path, quota_bytes: u64) -> Result<Self> {
         let archive_dir = base_dir.join(ARCHIVE_DIR_NAME);
         fs::create_dir_all(&archive_dir)?;
+        #[cfg(all(target_os = "windows", not(feature = "ui-test")))]
+        restrict_dir_to_current_user(&archive_dir);
         let db_path = base_dir.join(DB_FILE_NAME);
         let conn = Connection::open(&db_path)?;
         conn.execute_batch(
@@ -1029,6 +1031,25 @@ impl NetworkStore {
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
+}
+
+#[cfg(all(target_os = "windows", not(feature = "ui-test")))]
+fn restrict_dir_to_current_user(dir: &Path) {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let user = std::env::var("USERNAME").unwrap_or_default();
+    if user.is_empty() || !user.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.')) {
+        return;
+    }
+    let grant_user = format!("{user}:(OI)(CI)F");
+    let _ = Command::new("icacls")
+        .arg(dir)
+        .args(["/inheritance:r", "/grant:r", "SYSTEM:(OI)(CI)F", "Administrators:(OI)(CI)F", &grant_user])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(0x0800_0000)
+        .status();
 }
 
 #[cfg(test)]

@@ -53,7 +53,7 @@ impl NetworkManager {
         let sid = if simulated {
             "S-1-5-21-SIMULATED".to_string()
         } else {
-            "default".to_string()
+            windows_net::current_user_sid_string()
         };
         let pipe_name = pipe_name_for_key(&sid);
         let mut mgr = Self {

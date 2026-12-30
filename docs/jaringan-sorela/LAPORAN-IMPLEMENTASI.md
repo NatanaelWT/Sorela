@@ -1,6 +1,6 @@
-# Laporan Implementasi — Manajemen Jaringan & Hotspot Windows di Sorela (v0.30.0)
+# Laporan Implementasi — Manajemen Jaringan & Hotspot Windows di Sorela (v0.30.1)
 
-**Tanggal:** 30 Desember 2026 · **Cabang:** `main` · **Versi target:** `0.30.0` (dari acuan `0.29.0` / `e2e3e92c0459`)
+**Tanggal:** 30 Desember 2026 · **Cabang:** `main` · **Versi target:** `0.30.1` (dari acuan `0.29.0` / `e2e3e92c0459`)
 
 Laporan ini melacak realisasi `RENCANA-IMPLEMENTASI.md` (keputusan **K01–K11**, **Tahap 1–6**, dan matriks penerimaan **U01–U27**) secara jujur berdasarkan hasil pengujian aktual di komputer pengembang (Windows NT `10.0.26300.0`, akun **non-admin** `ADMIN=False`, tanpa dua HP uji fisik terpasang).
 
@@ -69,14 +69,14 @@ Laporan ini melacak realisasi `RENCANA-IMPLEMENTASI.md` (keputusan **K01–K11**
 | U07 | Terbatas (fisik Belum diuji) | *Gate* `build_scoped_pktmon_filters` memblokir perekaman klien saat pemisahan tamu belum terverifikasi. Uji fisik 2 HP wajib sebelum mengaktifkan `hotspot_isolation_verified`. |
 | U08 | Lulus (unit) | `handle_network_uncertainty` mengakhiri sesi hotspot dan mewajibkan konfirmasi ulang. |
 | U09 | Lulus (unit & UI) | Mematikan hotspot mengakhiri sesi klien sambil mempertahankan status laptop (`ui-test` memverifikasi tombol `Hentikan perekaman` menjaga hotspot tetap ON). |
-| U10–U12 | Lulus (arsitektur & unit) | Tray + `heartbeat_timeout` 5 dtk + pesan kompatibilitas versi & layanan belum terpasang. Uji kill paksa lintas akun admin menunggu instalasi SCM. |
+| U10–U12 | Lulus (arsitektur, unit, & E2E Named Pipe) | Tray + `heartbeat_timeout` 5 dtk + uji E2E lintas proses `sorela-network-service.exe --run-pipe` (`PIPE=SorelaNetwork-742c7cf99ff6beb7 EXIT=0`, menolak `consent_required` dan `isolation_unverified`) + SCM dispatcher (`--service`). Uji kill paksa lintas akun admin menunggu instalasi SCM. |
 | U13–U14 | Lulus (unit) | `pcapng::tests` menguji panjang asli vs terpotong, IP/port/proto/encrypted, HEX dump, dan catatan batas DNS/HTTPS. |
 | U15–U18 | Lulus (unit & `tshark`) | Penimpaan kuota bergulir (uji deterministik kuota kecil), batas 48 jam & 30 hari, `read_revoked`, pemulihan crash, dan ekspor PCAPNG terverifikasi. |
 | U19–U23 | Lulus (unit & UI) | Matematika 480/600 MB = 80%, isolasi `[DATA_TAK_TEPERCAYA]`, penyamaran IP/MAC/domain/token, persetujuan satu kali & invalidasi, penyaringan arsip dari Ruang Disk. |
 | U24 | Lulus (unit) | `revoke_read_access` langsung memblokir kueri `flows`/`domains`/paket & membatalkan `pending_disclosure` lewat `access_gen`. |
 | U25 | Lulus (`ui-test` + QA visual) | Teruji pada `940×644` Dark dan `1280×720` Light. |
 | U26 | Belum diuji (admin) | Skrip `scripts/network-service.ps1` sudah dibuat lengkap (`Install`/`Update`/`Rollback`/`Uninstall`), belum dieksekusi karena shell non-admin (`ADMIN=False`). |
-| U27 | Lulus | `cargo test` + `ui-test` + `build-release.ps1` membangun `Sorela.exe` & `sorela-network-service.exe`. |
+| U27 | Lulus | `cargo test` (`77/77 PASS`) + `ui-test` (`ui-v300b`) + E2E Named Pipe + `tshark.exe` + `build-release.ps1` (`0 warning`, `0 error`) membangun `Sorela.exe` & `sorela-network-service.exe`. |
 
 ---
 
