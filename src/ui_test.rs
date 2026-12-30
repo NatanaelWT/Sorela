@@ -56,10 +56,9 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                 assert_eq!(ui.get_task_count(), 3);
                 ui.invoke_create(TASK);
                 ui.set_draft_title("Tinjau prioritas tim".into());
-                ui.set_draft_body("Bandingkan target kuartal ini.".into());
+                ui.invoke_doc_text_edited(0, "Bandingkan target kuartal ini.".into());
                 ui.set_draft_tag("Kerja".into());
                 ui.invoke_task_due_preset("today".into());
-                ui.set_draft_star(true);
                 ui.invoke_command("save".into());
                 ui.invoke_create(ALARM);
                 ui.set_draft_title("Kirim ringkasan rapat".into());
@@ -69,10 +68,13 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                 ui.invoke_create(NOTE);
                 ui.set_draft_title("Ide untuk minggu depan".into());
                 ui.set_draft_tag("Ide".into());
-                ui.set_draft_star(true);
-                ui.set_draft_body(
-                    "# Agenda\n- [ ] Siapkan daftar pertanyaan\n- [x] Tinjau draf anggaran".into(),
-                );
+                ui.invoke_doc_text_edited(0, "Agenda".into());
+                ui.invoke_doc_toggle_fmt("b".into());
+                ui.invoke_doc_add_block(4);
+                ui.invoke_doc_text_edited(1, "Siapkan daftar pertanyaan".into());
+                ui.invoke_doc_add_block(4);
+                ui.invoke_doc_text_edited(2, "Tinjau draf anggaran".into());
+                ui.invoke_doc_toggle_check(2);
                 ui.invoke_command("save".into());
                 ui.set_toast("".into());
                 ui.set_toast_action_label("".into());
@@ -83,7 +85,7 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                 assert_eq!(ui.get_page(), 1);
                 assert_eq!(ui.get_items().row_count(), 6);
                 let row = ui.get_items().row_data(0).unwrap();
-                assert!(row.star && row.checkable);
+                assert!(row.checkable);
                 click(&ui, 225., 208.);
                 assert_eq!(ui.get_completed(), 1);
             }
@@ -104,29 +106,32 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                 ui.invoke_navigate(1);
             }
             4 => {
-                // Find the pinned note item inside the unified Agenda list and open its unified editor.
+                // Find the rich note item inside the unified Agenda list and open its Word-like editor.
                 let items = ui.get_items();
                 let note_row = (0..items.row_count())
                     .map(|idx| items.row_data(idx).unwrap())
                     .find(|r| r.title == "Ide untuk minggu depan")
                     .unwrap();
                 ui.invoke_action("edit".into(), note_row);
-                ui.invoke_note_insert("task".into());
-                assert_eq!(ui.get_note_check_total(), 2);
+                assert!(ui.get_rich_note_open());
+                ui.invoke_doc_add_block(4);
+                ui.invoke_doc_text_edited(1, "Cek lampiran laporan PDF".into());
+                ui.invoke_doc_toggle_fmt("b".into());
+                assert_eq!(ui.get_note_check_total(), 3);
                 snapshot(&ui, "composer-edit");
-                ui.invoke_note_preview_toggle();
+                ui.invoke_command("discard-note".into());
             }
             5 => {
                 snapshot(&ui, "notes");
-                ui.set_popup(0);
                 ui.invoke_create(4);
                 ui.set_draft_title("Evaluasi mingguan".into());
-                ui.set_draft_body("Cek progres proyek dan kirim ringkasan.".into());
+                ui.invoke_doc_text_edited(0, "Cek progres proyek dan kirim ringkasan.".into());
                 ui.invoke_draft_edited();
                 ui.set_draft_repeat(2);
             }
             6 => {
                 snapshot(&ui, "alarm");
+                ui.invoke_command("discard-note".into());
                 ui.set_popup(0);
                 ui.invoke_navigate(5);
                 ui.invoke_create(5);
@@ -254,14 +259,15 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                 snapshot(&ui, "home-dark");
                 ui.invoke_create(NOTE);
                 ui.set_draft_title("Persiapan rapat Senin".into());
-                ui.invoke_note_insert("task".into());
-                let b = ui.get_draft_body();
-                ui.set_draft_body(format!("{b}Tinjau progres mingguan").into());
-                ui.invoke_note_insert("task".into());
+                ui.invoke_doc_text_edited(0, "Ringkasan pembukaan".into());
+                ui.invoke_doc_add_block(4);
+                ui.invoke_doc_text_edited(1, "Tinjau progres mingguan".into());
+                ui.invoke_doc_add_block(4);
                 ui.set_draft_dirty(false);
             }
             21 => {
                 snapshot(&ui, "composer-dark");
+                ui.invoke_command("discard-note".into());
                 ui.set_popup(0);
                 ui.set_ws_tab(0);
                 ui.invoke_navigate(5);
@@ -672,6 +678,71 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
             }
             69 => {
                 snapshot(&ui, "resp-1280-ai-light");
+                ui.invoke_set_theme_mode(1);
+                ui.window().set_size(slint::LogicalSize::new(940., 644.));
+                ui.invoke_open_agenda(3);
+            }
+            70 => {
+                // Vault unconfigured gate (dark 940x644)
+                snapshot(&ui, "v29-vault-setup-gate-dark");
+                ui.invoke_open_vault_modal(1);
+                ui.set_vault_pw("rahasia123".into());
+                ui.set_vault_pw_confirm("rahasia123".into());
+            }
+            71 => {
+                snapshot(&ui, "v29-vault-password-modal");
+                ui.invoke_submit_vault_modal();
+                assert!(ui.get_vault_configured() && ui.get_vault_unlocked());
+                // Create a vaulted rich note & verify it is encrypted in SQLite
+                ui.invoke_create(NOTE);
+                ui.set_draft_title("Catatan Rahasia CEO".into());
+                ui.invoke_doc_text_edited(0, "Isi sangat rahasia untuk pengujian Vault.".into());
+                ui.invoke_doc_toggle_fmt("b".into());
+                ui.invoke_doc_toggle_fmt("i".into());
+                ui.invoke_doc_toggle_fmt("u".into());
+                ui.invoke_doc_set_align(1);
+                ui.invoke_doc_add_block(4);
+                ui.invoke_doc_text_edited(1, "Verifikasi enkripsi AES-256-GCM".into());
+                assert!(ui.get_draft_vaulted());
+                snapshot(&ui, "v29-rich-note-vault-dark");
+                ui.invoke_command("save".into());
+                assert_eq!(ui.get_vault_count(), 1);
+                assert_eq!(ui.get_items().row_count(), 1);
+                // Confirm raw SQLite row is encrypted ciphertext (SV1:), NOT plaintext!
+                {
+                    let a = state.borrow();
+                    let raw = a
+                        .db
+                        .agenda_entries()
+                        .unwrap()
+                        .into_iter()
+                        .find(|e| e.vaulted)
+                        .unwrap();
+                    assert!(raw.title.starts_with("SV1:"));
+                    assert!(raw.body.starts_with("SV1:"));
+                    assert!(raw.doc_json.starts_with("SV1:"));
+                }
+                ui.invoke_lock_vault();
+                assert!(!ui.get_vault_unlocked());
+                assert_eq!(ui.get_items().row_count(), 0);
+            }
+            72 => {
+                // Vault locked gate & switch to Light 1280x720 for Rich Note check
+                snapshot(&ui, "v29-vault-locked-dark");
+                ui.window().set_size(slint::LogicalSize::new(1280., 720.));
+                ui.invoke_set_theme_mode(0);
+                ui.invoke_create(NOTE);
+                ui.set_draft_title("Rencana Proyek Q1".into());
+                ui.invoke_doc_text_edited(0, "Ringkasan Eksekutif".into());
+                ui.invoke_doc_cycle_font();
+                ui.invoke_doc_step_size(2);
+                ui.invoke_doc_toggle_fmt("b".into());
+                ui.invoke_doc_add_block(3);
+                ui.invoke_doc_text_edited(1, "Poin utama presentasi dan dokumen PDF".into());
+            }
+            73 => {
+                snapshot(&ui, "v29-rich-note-light");
+                ui.invoke_command("discard-note".into());
                 let a = state.borrow();
                 let saved = Settings::read(&a.dir).unwrap();
                 assert_eq!(saved.windows, a.prefs.windows);

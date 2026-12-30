@@ -169,6 +169,19 @@ pub struct WorkspaceSlot {
 }
 
 #[derive(Debug, Clone, Default)]
+#[allow(dead_code)]
+pub struct AttachmentRow {
+    pub id: i32,
+    pub note_id: i32,
+    pub name: String,
+    pub ext: String,
+    pub size_bytes: u64,
+    pub stored_name: String,
+    pub encrypted: bool,
+    pub created: i64,
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct Entry {
     pub id: i32,
     pub kind: i32,
@@ -186,6 +199,8 @@ pub struct Entry {
     pub launch_monitor: i32,
     pub launch_zone: i32,
     pub launch_profile: String,
+    pub vaulted: bool,
+    pub doc_json: String,
 }
 pub struct Store(Connection);
 impl Store {
@@ -203,7 +218,27 @@ impl Store {
                 finished TEXT NOT NULL DEFAULT '',tag TEXT NOT NULL DEFAULT '',
                 repeat INTEGER NOT NULL DEFAULT 0,sessions INTEGER NOT NULL DEFAULT 0,
                 remind INTEGER NOT NULL DEFAULT 0,launch_monitor INTEGER NOT NULL DEFAULT 0,
-                launch_zone INTEGER NOT NULL DEFAULT 0,launch_profile TEXT NOT NULL DEFAULT '');
+                launch_zone INTEGER NOT NULL DEFAULT 0,launch_profile TEXT NOT NULL DEFAULT '',
+                vaulted INTEGER NOT NULL DEFAULT 0,doc_json TEXT NOT NULL DEFAULT '');
+            CREATE TABLE IF NOT EXISTS vault_config(
+                id INTEGER PRIMARY KEY CHECK(id=1),
+                salt BLOB NOT NULL,
+                nonce BLOB NOT NULL,
+                ct BLOB NOT NULL,
+                tag BLOB NOT NULL,
+                iterations INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS note_attachments(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                note_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                ext TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                stored_name TEXT NOT NULL,
+                encrypted INTEGER NOT NULL DEFAULT 0,
+                created INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS note_att_note ON note_attachments(note_id);
             CREATE INDEX IF NOT EXISTS alarm_index ON entries(kind,done,due);
             CREATE INDEX IF NOT EXISTS entries_kind_done_fin ON entries(kind,done,finished);
             CREATE TABLE IF NOT EXISTS focus(day TEXT PRIMARY KEY, minutes INTEGER NOT NULL, sessions INTEGER NOT NULL, seconds INTEGER NOT NULL DEFAULT 0);
@@ -310,6 +345,14 @@ impl Store {
             (
                 "launch_profile",
                 "ALTER TABLE entries ADD COLUMN launch_profile TEXT NOT NULL DEFAULT ''",
+            ),
+            (
+                "vaulted",
+                "ALTER TABLE entries ADD COLUMN vaulted INTEGER NOT NULL DEFAULT 0",
+            ),
+            (
+                "doc_json",
+                "ALTER TABLE entries ADD COLUMN doc_json TEXT NOT NULL DEFAULT ''",
             ),
         ] {
             if !cols.iter().any(|c| c == name) {
@@ -723,6 +766,23 @@ impl Store {
         tag: &str,
         repeat: i32,
     ) -> Result<i32> {
+        self.save_agenda_ex(id, checkable, title, body, star, due, remind, tag, repeat, false, "")
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_agenda_ex(
+        &self,
+        id: i32,
+        checkable: bool,
+        title: &str,
+        body: &str,
+        star: bool,
+        due: i64,
+        remind: bool,
+        tag: &str,
+        repeat: i32,
+        vaulted: bool,
+        doc_json: &str,
+    ) -> Result<i32> {
         let title = title.trim();
         if title.is_empty() {
             return Err("Judul belum diisi.".into());
@@ -736,22 +796,160 @@ impl Store {
         let now = Local::now().timestamp_millis();
         if id == 0 {
             self.0.execute(
-                "INSERT INTO entries(kind,title,body,star,due,changed,tag,repeat,remind) VALUES(?,?,?,?,?,?,?,?,?)",
-                params![kind, title, body.trim(), star, due, now, tag, repeat, remind],
+                "INSERT INTO entries(kind,title,body,star,due,changed,tag,repeat,remind,vaulted,doc_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                params![kind, title, body.trim(), star, due, now, tag, repeat, remind, vaulted, doc_json],
             )?;
             Ok(self.0.last_insert_rowid() as i32)
         } else {
             let keep_done = if kind == TASK { 1 } else { 0 };
             let n = self.0.execute(
-                "UPDATE entries SET kind=?,title=?,body=?,star=?,due=?,changed=?,tag=?,repeat=?,remind=?,
+                "UPDATE entries SET kind=?,title=?,body=?,star=?,due=?,changed=?,tag=?,repeat=?,remind=?,vaulted=?,doc_json=?,
                 done=CASE WHEN ?=1 AND kind!=4 THEN done ELSE 0 END WHERE id=? AND kind IN (1,3,4)",
-                params![kind, title, body.trim(), star, due, now, tag, repeat, remind, keep_done, id],
+                params![kind, title, body.trim(), star, due, now, tag, repeat, remind, vaulted, doc_json, keep_done, id],
             )?;
             if n == 0 {
                 return Err("Item sudah dihapus.".into());
             }
             Ok(id)
         }
+    }
+    pub fn vault_config(&self) -> Result<Option<crate::vault::VaultConfig>> {
+        let mut stmt = self.0.prepare("SELECT salt,nonce,ct,tag,iterations FROM vault_config WHERE id=1")?;
+        let mut rows = stmt.query_map([], |r| {
+            Ok(crate::vault::VaultConfig {
+                salt: r.get(0)?,
+                nonce: r.get(1)?,
+                ct: r.get(2)?,
+                tag: r.get(3)?,
+                iterations: r.get::<_, i64>(4)?.max(10_000) as u64,
+            })
+        })?;
+        Ok(rows.next().transpose()?)
+    }
+    pub fn set_vault_config(&self, cfg: &crate::vault::VaultConfig) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO vault_config(id,salt,nonce,ct,tag,iterations) VALUES(1,?,?,?,?,?)
+             ON CONFLICT(id) DO UPDATE SET salt=excluded.salt,nonce=excluded.nonce,ct=excluded.ct,tag=excluded.tag,iterations=excluded.iterations",
+            params![cfg.salt, cfg.nonce, cfg.ct, cfg.tag, cfg.iterations as i64],
+        )?;
+        Ok(())
+    }
+    pub fn vault_note_count(&self) -> Result<i32> {
+        Ok(self.0.query_row("SELECT COUNT(*) FROM entries WHERE kind IN (1,3,4) AND vaulted=1", [], |r| r.get(0))?)
+    }
+    pub fn add_attachment(
+        &self,
+        note_id: i32,
+        name: &str,
+        ext: &str,
+        size_bytes: u64,
+        stored_name: &str,
+        encrypted: bool,
+    ) -> Result<i32> {
+        let now = Local::now().timestamp_millis();
+        self.0.execute(
+            "INSERT INTO note_attachments(note_id,name,ext,size_bytes,stored_name,encrypted,created) VALUES(?,?,?,?,?,?,?)",
+            params![note_id, name, ext, size_bytes as i64, stored_name, encrypted, now],
+        )?;
+        Ok(self.0.last_insert_rowid() as i32)
+    }
+    pub fn list_attachments(&self, note_id: i32) -> Result<Vec<AttachmentRow>> {
+        let mut stmt = self.0.prepare(
+            "SELECT id,note_id,name,ext,size_bytes,stored_name,encrypted,created
+             FROM note_attachments WHERE note_id=? ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map([note_id], |r| {
+            Ok(AttachmentRow {
+                id: r.get(0)?,
+                note_id: r.get(1)?,
+                name: r.get(2)?,
+                ext: r.get(3)?,
+                size_bytes: r.get::<_, i64>(4)?.max(0) as u64,
+                stored_name: r.get(5)?,
+                encrypted: r.get::<_, i32>(6)? != 0,
+                created: r.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+    pub fn get_attachment(&self, att_id: i32) -> Result<Option<AttachmentRow>> {
+        let mut stmt = self.0.prepare(
+            "SELECT id,note_id,name,ext,size_bytes,stored_name,encrypted,created
+             FROM note_attachments WHERE id=?",
+        )?;
+        let mut rows = stmt.query_map([att_id], |r| {
+            Ok(AttachmentRow {
+                id: r.get(0)?,
+                note_id: r.get(1)?,
+                name: r.get(2)?,
+                ext: r.get(3)?,
+                size_bytes: r.get::<_, i64>(4)?.max(0) as u64,
+                stored_name: r.get(5)?,
+                encrypted: r.get::<_, i32>(6)? != 0,
+                created: r.get(7)?,
+            })
+        })?;
+        Ok(rows.next().transpose()?)
+    }
+    pub fn assign_attachments(&self, note_id: i32, ids: &[i32]) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let tx = self.0.unchecked_transaction()?;
+        for &aid in ids {
+            tx.execute(
+                "UPDATE note_attachments SET note_id=? WHERE id=? AND note_id=0",
+                params![note_id, aid],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    pub fn set_attachment_encryption(&self, att_id: i32, stored_name: &str, encrypted: bool) -> Result<()> {
+        self.0.execute(
+            "UPDATE note_attachments SET stored_name=?, encrypted=? WHERE id=?",
+            params![stored_name, encrypted, att_id],
+        )?;
+        Ok(())
+    }
+    pub fn list_all_encrypted_attachments(&self) -> Result<Vec<AttachmentRow>> {
+        let mut stmt = self.0.prepare(
+            "SELECT id,note_id,name,ext,size_bytes,stored_name,encrypted,created
+             FROM note_attachments WHERE encrypted=1 ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(AttachmentRow {
+                id: r.get(0)?,
+                note_id: r.get(1)?,
+                name: r.get(2)?,
+                ext: r.get(3)?,
+                size_bytes: r.get::<_, i64>(4)?.max(0) as u64,
+                stored_name: r.get(5)?,
+                encrypted: r.get::<_, i32>(6)? != 0,
+                created: r.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+    pub fn delete_attachment(&self, att_id: i32) -> Result<Option<String>> {
+        let row = self.get_attachment(att_id)?;
+        if let Some(a) = row {
+            self.0.execute("DELETE FROM note_attachments WHERE id=?", [att_id])?;
+            return Ok(Some(a.stored_name));
+        }
+        Ok(None)
+    }
+    pub fn take_attachments_for_note(&self, note_id: i32) -> Result<Vec<String>> {
+        let list = self.list_attachments(note_id)?;
+        self.0.execute("DELETE FROM note_attachments WHERE note_id=?", [note_id])?;
+        Ok(list.into_iter().map(|a| a.stored_name).collect())
+    }
+    pub fn update_vault_entry_cipher(&self, id: i32, title: &str, body: &str, doc_json: &str) -> Result<()> {
+        self.0.execute(
+            "UPDATE entries SET title=?, body=?, doc_json=? WHERE id=? AND vaulted=1",
+            params![title, body, doc_json, id],
+        )?;
+        Ok(())
     }
     /// Save a Peluncur shortcut with optional monitor/zone placement and validated Chrome profile.
     #[allow(clippy::too_many_arguments)]
@@ -812,7 +1010,7 @@ impl Store {
     }
     pub fn entry(&self, id: i32) -> Result<Option<Entry>> {
         let mut stmt = self.0.prepare(
-            "SELECT id,kind,title,body,done,star,due,changed,finished,tag,repeat,sessions,remind,launch_monitor,launch_zone,launch_profile
+            "SELECT id,kind,title,body,done,star,due,changed,finished,tag,repeat,sessions,remind,launch_monitor,launch_zone,launch_profile,vaulted,doc_json
             FROM entries WHERE id=?",
         )?;
         let mut rows = stmt.query_map([id], Self::map_entry)?;
@@ -825,7 +1023,7 @@ impl Store {
             "ORDER BY done,star DESC,due ASC,changed DESC,id DESC"
         };
         let sql = format!(
-            "SELECT id,kind,title,body,done,star,due,changed,finished,tag,repeat,sessions,remind,launch_monitor,launch_zone,launch_profile
+            "SELECT id,kind,title,body,done,star,due,changed,finished,tag,repeat,sessions,remind,launch_monitor,launch_zone,launch_profile,vaulted,doc_json
             FROM entries WHERE kind=? {order}"
         );
         let mut stmt = self.0.prepare(&sql)?;
@@ -834,10 +1032,10 @@ impl Store {
     }
     pub fn agenda_entries(&self) -> Result<Vec<Entry>> {
         let mut stmt = self.0.prepare(
-            "SELECT id,kind,title,body,done,star,due,changed,finished,tag,repeat,sessions,remind,launch_monitor,launch_zone,launch_profile
+            "SELECT id,kind,title,body,done,star,due,changed,finished,tag,repeat,sessions,remind,launch_monitor,launch_zone,launch_profile,vaulted,doc_json
             FROM entries WHERE kind IN (1,3,4)
             ORDER BY CASE WHEN kind=3 THEN 0 ELSE done END,
-                     star DESC,
+                     vaulted DESC,
                      CASE WHEN (remind=1 OR kind=4) AND due>0 THEN 0 WHEN due>0 THEN 1 ELSE 2 END,
                      due ASC,
                      changed DESC,
@@ -866,12 +1064,14 @@ impl Store {
             launch_monitor: r.get(13)?,
             launch_zone: r.get(14)?,
             launch_profile: r.get(15)?,
+            vaulted: r.get::<_, i32>(16)? != 0,
+            doc_json: r.get(17)?,
         })
     }
     pub fn restore_entry(&self, e: &Entry) -> Result<()> {
         self.0.execute(
-            "INSERT INTO entries(kind,title,body,done,star,due,changed,finished,tag,repeat,sessions,remind,launch_monitor,launch_zone,launch_profile)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO entries(kind,title,body,done,star,due,changed,finished,tag,repeat,sessions,remind,launch_monitor,launch_zone,launch_profile,vaulted,doc_json)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             params![
                 e.kind,
                 e.title,
@@ -887,7 +1087,9 @@ impl Store {
                 e.remind,
                 e.launch_monitor,
                 e.launch_zone,
-                e.launch_profile
+                e.launch_profile,
+                e.vaulted,
+                e.doc_json
             ],
         )?;
         Ok(())
@@ -908,19 +1110,19 @@ impl Store {
     pub fn clear_done_tasks(&self) -> Result<i32> {
         let n = self
             .0
-            .execute("DELETE FROM entries WHERE kind=1 AND done=1", [])?;
+            .execute("DELETE FROM entries WHERE kind=1 AND done=1 AND vaulted=0", [])?;
         Ok(n as i32)
     }
     pub fn next_alarm(&self) -> Result<Option<i64>> {
         Ok(self.0.query_row(
-            "SELECT MIN(due) FROM entries WHERE kind IN (1,3,4) AND (kind=4 OR remind=1) AND done=0 AND due>0",
+            "SELECT MIN(due) FROM entries WHERE kind IN (1,3,4) AND (kind=4 OR remind=1) AND done=0 AND due>0 AND vaulted=0",
             [],
             |r| r.get(0),
         )?)
     }
     pub fn next_alarm_before(&self, end_ts: i64) -> Result<Option<(String, i64)>> {
         let mut stmt = self.0.prepare(
-            "SELECT title, due FROM entries WHERE kind IN (1,3,4) AND (kind=4 OR remind=1) AND done=0 AND due>0 AND due<=? ORDER BY due LIMIT 1",
+            "SELECT title, due FROM entries WHERE kind IN (1,3,4) AND (kind=4 OR remind=1) AND done=0 AND due>0 AND due<=? AND vaulted=0 ORDER BY due LIMIT 1",
         )?;
         let mut rows = stmt.query_map([end_ts], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
         Ok(rows.next().transpose()?)

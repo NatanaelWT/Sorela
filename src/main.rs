@@ -1,10 +1,12 @@
 #![windows_subsystem = "windows"]
 mod ambient;
+mod attach;
 mod audio;
 mod disk;
 mod disk_extra;
 mod disk_models;
 mod disk_sys;
+mod doc;
 mod focus;
 mod island;
 mod layout;
@@ -13,6 +15,7 @@ mod native;
 mod store;
 mod sysmon;
 mod updater;
+mod vault;
 mod windows;
 mod keylogger;
 mod ai;
@@ -159,8 +162,39 @@ fn toggle_note_checkbox(body: &str, line_idx: usize) -> String {
     }
     lines.join("\n")
 }
-fn should_hide_on_close(tray: bool, tray_ok: bool, island_enabled: bool) -> bool {
-    (tray && tray_ok) || island_enabled
+fn should_hide_on_close(tray: bool, tray_ok: bool, _island_enabled: bool) -> bool {
+    tray && tray_ok
+}
+fn rgba_to_slint_image(img: attach::DecodedImage) -> slint::Image {
+    let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+        &img.rgba,
+        img.width,
+        img.height,
+    );
+    slint::Image::from_rgba8(buf)
+}
+fn split_due_for_editor(due_text: &str, remind: bool) -> (String, String) {
+    let trimmed = due_text.trim();
+    if remind {
+        if let Some((d, t)) = trimmed.split_once(' ') {
+            let t_short: String = t.trim().chars().take(5).collect();
+            return (d.trim().to_string(), if t_short.is_empty() { "09:00".into() } else { t_short });
+        }
+        return (trimmed.to_string(), "09:00".to_string());
+    }
+    (trimmed.chars().take(10).collect(), "09:00".to_string())
+}
+fn merge_due_from_editor(date_txt: &str, time_txt: &str, remind: bool) -> String {
+    let d = date_txt.trim();
+    if d.is_empty() {
+        return String::new();
+    }
+    if !remind || d.contains(':') {
+        return d.to_string();
+    }
+    let t = time_txt.trim();
+    let t_eff = if t.is_empty() { "09:00" } else { t };
+    format!("{d} {t_eff}")
 }
 fn note_checklist_counts(body: &str) -> (i32, i32) {
     let (mut done, mut total) = (0i32, 0i32);
@@ -291,7 +325,7 @@ fn matches_query(row: &Item, page: i32, filter: i32, q: &str, tag_filter: &str) 
         match filter {
             1 => row.checkable && !row.done,
             2 => row.remind && !row.done,
-            3 => row.star,
+            3 => true, // Vault rows are pre-filtered separately in refresh()
             4 => row.checkable && row.done,
             _ => true,
         }
@@ -427,6 +461,14 @@ struct App {
     ai_pending_confirm: Option<PendingAiConfirm>,
     ai_test_rx: Option<std::sync::mpsc::Receiver<ai::AiEvent>>,
     ai_from_island: bool,
+    vault_key: Option<[u8; 32]>,
+    vault_pending_save: bool,
+    vault_pending_toggle: bool,
+    note_doc: doc::NoteDoc,
+    note_active_block: usize,
+    note_pending_atts: Vec<i32>,
+    note_thumb_cache: HashMap<i32, Option<slint::Image>>,
+    att_preview_id: Option<i32>,
 }
 impl App {
     fn info(&mut self, ui: &MainWindow, msg: &str, error: bool) {
@@ -854,7 +896,7 @@ impl App {
         if let Ok(agenda) = self.db.agenda_entries() {
             let tasks: Vec<IslandTask> = agenda
                 .into_iter()
-                .filter(|e| e.kind == TASK && !e.done)
+                .filter(|e| !e.vaulted && e.kind == TASK && !e.done)
                 .take(2)
                 .map(|e| IslandTask {
                     id: e.id,
@@ -1309,7 +1351,572 @@ impl App {
         });
         opts.outputs.last_mut().unwrap()
     }
+    fn sync_vault_status(&self, ui: &MainWindow) {
+        let configured = self.db.vault_config().ok().flatten().is_some();
+        let count = self.db.vault_note_count().unwrap_or(0);
+        ui.set_vault_configured(configured);
+        ui.set_vault_unlocked(self.vault_key.is_some());
+        ui.set_vault_count(count);
+    }
+    fn sync_active_fmt_ui(&self, ui: &MainWindow) {
+        let idx = self
+            .note_active_block
+            .min(self.note_doc.blocks.len().saturating_sub(1));
+        ui.set_note_active_block(idx as i32);
+        if let Some(b) = self.note_doc.blocks.get(idx) {
+            ui.set_note_active_font(doc::NoteDoc::font_short_name(&b.font_family).into());
+            ui.set_note_active_size(b.font_size);
+            ui.set_note_active_bold(b.bold);
+            ui.set_note_active_italic(b.italic);
+            ui.set_note_active_underline(b.underline);
+            ui.set_note_active_strike(b.strike);
+            ui.set_note_active_align(b.align);
+        }
+        let (words, done, total, atts) = self.note_doc.counts();
+        ui.set_note_word_count(words);
+        ui.set_note_check_done(done);
+        ui.set_note_check_total(total);
+        ui.set_note_att_count(atts);
+    }
+    fn sync_doc_ui(&mut self, ui: &MainWindow) {
+        self.note_doc.ensure_non_empty();
+        if self.note_active_block >= self.note_doc.blocks.len() {
+            self.note_active_block = self.note_doc.blocks.len().saturating_sub(1);
+        }
+        let key_copy = self.vault_key;
+        let mut out = Vec::with_capacity(self.note_doc.blocks.len());
+        for (i, b) in self.note_doc.blocks.iter().enumerate() {
+            let mut ext_badge = String::new();
+            let mut size_label = String::new();
+            let mut encrypted = false;
+            let mut thumb = slint::Image::default();
+            if (b.kind == doc::KIND_IMAGE || b.kind == doc::KIND_FILE) && b.att_id > 0 {
+                if let Ok(Some(att)) = self.db.get_attachment(b.att_id) {
+                    ext_badge = if att.ext.is_empty() {
+                        "FILE".into()
+                    } else {
+                        att.ext.to_ascii_uppercase()
+                    };
+                    size_label = attach::format_size(att.size_bytes);
+                    encrypted = att.encrypted;
+                    if b.kind == doc::KIND_IMAGE {
+                        if let Some(cached) = self.note_thumb_cache.get(&att.id) {
+                            if let Some(img) = cached {
+                                thumb = img.clone();
+                            }
+                        } else {
+                            let loaded = attach::read_bytes(
+                                &self.dir,
+                                &att.stored_name,
+                                att.encrypted,
+                                key_copy.as_ref(),
+                                32 * 1024 * 1024,
+                            )
+                            .ok()
+                            .and_then(|bytes| attach::decode_image_rgba(&bytes, 480))
+                            .map(rgba_to_slint_image);
+                            if let Some(ref img) = loaded {
+                                thumb = img.clone();
+                            }
+                            self.note_thumb_cache.insert(att.id, loaded);
+                        }
+                    }
+                } else {
+                    ext_badge = "HILANG".into();
+                    size_label = "File tidak ditemukan".into();
+                }
+            }
+            out.push(DocBlockItem {
+                index: i as i32,
+                kind: b.kind,
+                text: b.text.as_str().into(),
+                checked: b.checked,
+                bold: b.bold,
+                italic: b.italic,
+                underline: b.underline,
+                strike: b.strike,
+                font_family: b.font_family.as_str().into(),
+                font_size: b.font_size,
+                align: b.align,
+                att_id: b.att_id,
+                caption: b.caption.as_str().into(),
+                ext_badge: ext_badge.into(),
+                size_label: size_label.into(),
+                encrypted,
+                thumb,
+            });
+        }
+        ui.set_note_blocks(model(out));
+        self.sync_active_fmt_ui(ui);
+    }
+    fn cleanup_pending_atts(&mut self) {
+        for aid in self.note_pending_atts.drain(..) {
+            if let Ok(Some(stored)) = self.db.delete_attachment(aid) {
+                attach::remove_stored_file(&self.dir, &stored);
+            }
+            self.note_thumb_cache.remove(&aid);
+        }
+    }
+    fn close_rich_note(&mut self, ui: &MainWindow, discard_pending: bool) {
+        if discard_pending {
+            self.cleanup_pending_atts();
+        }
+        self.note_thumb_cache.clear();
+        self.vault_pending_save = false;
+        self.vault_pending_toggle = false;
+        ui.set_rich_note_open(false);
+        ui.set_popup(0);
+        ui.set_draft_dirty(false);
+        ui.set_confirm_discard(false);
+        ui.set_note_form_error("".into());
+    }
+    fn reencrypt_single_att(
+        &mut self,
+        att: &store::AttachmentRow,
+        encrypt: bool,
+        key: &[u8; 32],
+    ) -> Result<()> {
+        if att.encrypted == encrypt {
+            return Ok(());
+        }
+        let dir = attach::attachments_dir(&self.dir);
+        let src = dir.join(&att.stored_name);
+        if !src.exists() {
+            return Ok(());
+        }
+        let ext_s = if att.ext.is_empty() { "bin" } else { att.ext.as_str() };
+        let new_name = if encrypt {
+            format!("att-{}-{}.svf", att.id, Local::now().timestamp_millis())
+        } else {
+            format!("att-{}-{}.{ext_s}", att.id, Local::now().timestamp_millis())
+        };
+        let dst = dir.join(&new_name);
+        if encrypt {
+            vault::seal_file(key, &src, &dst)?;
+        } else {
+            vault::open_file_to_path(key, &src, &dst)?;
+        }
+        self.db.set_attachment_encryption(att.id, &new_name, encrypt)?;
+        attach::remove_stored_file(&self.dir, &att.stored_name);
+        self.note_thumb_cache.remove(&att.id);
+        Ok(())
+    }
+    fn reencrypt_note_attachments(
+        &mut self,
+        note_id: i32,
+        pending_ids: &[i32],
+        encrypt: bool,
+        key: &[u8; 32],
+    ) -> Result<()> {
+        let mut to_update = if note_id > 0 {
+            self.db.list_attachments(note_id)?
+        } else {
+            Vec::new()
+        };
+        for &aid in pending_ids {
+            if let Some(a) = self.db.get_attachment(aid)?
+                && !to_update.iter().any(|x| x.id == a.id)
+            {
+                to_update.push(a);
+            }
+        }
+        for att in to_update {
+            self.reencrypt_single_att(&att, encrypt, key)?;
+        }
+        Ok(())
+    }
+    fn open_vault_modal(&self, ui: &MainWindow, mode: i32) {
+        ui.set_vault_old_pw("".into());
+        ui.set_vault_pw("".into());
+        ui.set_vault_pw_confirm("".into());
+        ui.set_vault_error("".into());
+        ui.set_vault_modal_mode(mode);
+    }
+    fn lock_vault(&mut self, ui: &MainWindow) -> Result<()> {
+        self.vault_key = None;
+        self.vault_pending_save = false;
+        self.vault_pending_toggle = false;
+        attach::clear_vault_temp(&self.dir);
+        if ui.get_att_preview_open() {
+            ui.set_att_preview_open(false);
+            ui.set_att_preview_image(slint::Image::default());
+            ui.set_att_preview_text("".into());
+            self.att_preview_id = None;
+        }
+        if ui.get_rich_note_open() && ui.get_draft_vaulted() {
+            self.close_rich_note(ui, true);
+        }
+        self.note_thumb_cache.clear();
+        self.sync_vault_status(ui);
+        self.refresh(ui)
+    }
+    fn submit_vault_modal(&mut self, ui: &MainWindow) -> Result<()> {
+        let mode = ui.get_vault_modal_mode();
+        let old_pw = ui.get_vault_old_pw().to_string();
+        let pw = ui.get_vault_pw().to_string();
+        let confirm = ui.get_vault_pw_confirm().to_string();
+        match mode {
+            1 => {
+                if pw.chars().count() < 4 {
+                    ui.set_vault_error("Password minimal 4 karakter.".into());
+                    return Ok(());
+                }
+                if pw != confirm {
+                    ui.set_vault_error("Konfirmasi password tidak cocok.".into());
+                    return Ok(());
+                }
+                let (cfg, key) = vault::create_config(&pw)?;
+                self.db.set_vault_config(&cfg)?;
+                self.vault_key = Some(key);
+                self.info(ui, "Password Vault berhasil diatur.", false);
+            }
+            2 => {
+                let Some(cfg) = self.db.vault_config()? else {
+                    ui.set_vault_modal_mode(1);
+                    ui.set_vault_error("Vault belum diatur. Buat password terlebih dahulu.".into());
+                    return Ok(());
+                };
+                match vault::verify_password(&cfg, &pw) {
+                    Ok(key) => {
+                        self.vault_key = Some(key);
+                        self.info(ui, "Vault terbuka.", false);
+                    }
+                    Err(_) => {
+                        ui.set_vault_error("Password Vault salah.".into());
+                        return Ok(());
+                    }
+                }
+            }
+            3 => {
+                let Some(old_cfg) = self.db.vault_config()? else {
+                    ui.set_vault_error("Vault belum diatur.".into());
+                    return Ok(());
+                };
+                let old_key = match vault::verify_password(&old_cfg, &old_pw) {
+                    Ok(k) => k,
+                    Err(_) => {
+                        ui.set_vault_error("Password lama salah.".into());
+                        return Ok(());
+                    }
+                };
+                if pw.chars().count() < 4 {
+                    ui.set_vault_error("Password baru minimal 4 karakter.".into());
+                    return Ok(());
+                }
+                if pw != confirm {
+                    ui.set_vault_error("Konfirmasi password baru tidak cocok.".into());
+                    return Ok(());
+                }
+                let (new_cfg, new_key) = vault::create_config(&pw)?;
+                // 1) Prepare all re-encrypted text entries in memory before committing
+                let vaulted_entries: Vec<Entry> = self
+                    .db
+                    .agenda_entries()?
+                    .into_iter()
+                    .filter(|e| e.vaulted)
+                    .collect();
+                let mut re_entries = Vec::with_capacity(vaulted_entries.len());
+                for e in vaulted_entries {
+                    let t = vault::open_text(&old_key, &e.title)?;
+                    let b = vault::open_text(&old_key, &e.body)?;
+                    let d = if e.doc_json.is_empty() {
+                        String::new()
+                    } else {
+                        vault::open_text(&old_key, &e.doc_json)?
+                    };
+                    re_entries.push((
+                        e.id,
+                        vault::seal_text(&new_key, &t)?,
+                        vault::seal_text(&new_key, &b)?,
+                        if d.is_empty() {
+                            String::new()
+                        } else {
+                            vault::seal_text(&new_key, &d)?
+                        },
+                    ));
+                }
+                // 2) Re-encrypt all encrypted attachment files via temp files
+                let enc_atts = self.db.list_all_encrypted_attachments()?;
+                let dir = attach::attachments_dir(&self.dir);
+                let mut re_atts: Vec<(i32, String, String)> = Vec::new();
+                for att in &enc_atts {
+                    let src = dir.join(&att.stored_name);
+                    if !src.exists() {
+                        continue;
+                    }
+                    let new_name = format!("att-{}-{}.svf", att.id, Local::now().timestamp_millis());
+                    let dst = dir.join(&new_name);
+                    let plain_tmp = attach::vault_temp_dir(&self.dir)
+                        .join(format!("rekey-{}-{}.tmp", std::process::id(), att.id));
+                    if let Err(e) = vault::open_file_to_path(&old_key, &src, &plain_tmp)
+                        .and_then(|_| vault::seal_file(&new_key, &plain_tmp, &dst))
+                    {
+                        let _ = std::fs::remove_file(&plain_tmp);
+                        let _ = std::fs::remove_file(&dst);
+                        for (_, _, created) in &re_atts {
+                            attach::remove_stored_file(&self.dir, created);
+                        }
+                        return Err(e);
+                    }
+                    let _ = std::fs::remove_file(&plain_tmp);
+                    re_atts.push((att.id, att.stored_name.clone(), new_name));
+                }
+                // 3) Commit DB updates + delete old ciphertext files
+                for (id, t, b, d) in re_entries {
+                    self.db.update_vault_entry_cipher(id, &t, &b, &d)?;
+                }
+                for (aid, old_name, new_name) in re_atts {
+                    self.db.set_attachment_encryption(aid, &new_name, true)?;
+                    attach::remove_stored_file(&self.dir, &old_name);
+                }
+                self.db.set_vault_config(&new_cfg)?;
+                self.vault_key = Some(new_key);
+                self.note_thumb_cache.clear();
+                self.info(ui, "Password Vault berhasil diganti.", false);
+            }
+            _ => return Ok(()),
+        }
+        ui.set_vault_old_pw("".into());
+        ui.set_vault_pw("".into());
+        ui.set_vault_pw_confirm("".into());
+        ui.set_vault_error("".into());
+        ui.set_vault_modal_mode(0);
+        self.sync_vault_status(ui);
+        if self.vault_pending_toggle {
+            self.vault_pending_toggle = false;
+            ui.set_draft_vaulted(true);
+            ui.set_draft_dirty(true);
+            ui.set_note_form_error("".into());
+        }
+        if self.vault_pending_save {
+            self.vault_pending_save = false;
+            self.save_rich_note(ui)?;
+            return Ok(());
+        }
+        self.refresh(ui)
+    }
+    fn save_rich_note(&mut self, ui: &MainWindow) -> Result<()> {
+        let title_raw = ui.get_draft_title().to_string();
+        if title_raw.trim().is_empty() {
+            let msg = "Judul catatan belum diisi.";
+            ui.set_note_form_error(msg.into());
+            return Err(msg.into());
+        }
+        let remind = ui.get_draft_remind();
+        let merged_due = merge_due_from_editor(
+            ui.get_draft_due_text().as_str(),
+            ui.get_draft_time_text().as_str(),
+            remind,
+        );
+        let due = if remind {
+            match store::parse_due(&merged_due) {
+                Ok(ts) => ts,
+                Err(e) => {
+                    ui.set_note_form_error(e.to_string().into());
+                    return Err(e);
+                }
+            }
+        } else {
+            match store::parse_date_optional(&merged_due) {
+                Ok(ts) => ts,
+                Err(e) => {
+                    ui.set_note_form_error(e.to_string().into());
+                    return Err(e);
+                }
+            }
+        };
+        if remind && due <= Local::now().timestamp() {
+            let msg = "Pilih waktu pengingat yang akan datang.";
+            ui.set_note_form_error(msg.into());
+            return Err(msg.into());
+        }
+        let vaulted = ui.get_draft_vaulted();
+        let edit_id = ui.get_edit_id();
+        let was_vaulted = if edit_id > 0 {
+            self.db.entry(edit_id)?.is_some_and(|e| e.vaulted)
+        } else {
+            false
+        };
+        let plain_body = self.note_doc.to_plain_body();
+        let doc_json = self.note_doc.to_json();
+        let (store_title, store_body, store_doc, vault_key_opt) = if vaulted {
+            if self.db.vault_config()?.is_none() {
+                self.vault_pending_save = true;
+                ui.set_note_form_error("".into());
+                self.open_vault_modal(ui, 1);
+                return Ok(());
+            }
+            let Some(key) = self.vault_key else {
+                self.vault_pending_save = true;
+                ui.set_note_form_error("".into());
+                self.open_vault_modal(ui, 2);
+                return Ok(());
+            };
+            (
+                vault::seal_text(&key, title_raw.trim())?,
+                vault::seal_text(&key, &plain_body)?,
+                vault::seal_text(&key, &doc_json)?,
+                Some(key),
+            )
+        } else {
+            (title_raw.trim().to_string(), plain_body, doc_json, self.vault_key)
+        };
+        let effective_checkable = ui.get_draft_checkable();
+        let saved_id = self.db.save_agenda_ex(
+            edit_id,
+            effective_checkable,
+            &store_title,
+            &store_body,
+            false,
+            due,
+            remind,
+            &ui.get_draft_tag(),
+            ui.get_draft_repeat(),
+            vaulted,
+            &store_doc,
+        )?;
+        let pending = std::mem::take(&mut self.note_pending_atts);
+        if !pending.is_empty() {
+            self.db.assign_attachments(saved_id, &pending)?;
+        }
+        if vaulted {
+            if let Some(key) = vault_key_opt {
+                self.reencrypt_note_attachments(saved_id, &pending, true, &key)?;
+            }
+        } else if was_vaulted {
+            if let Some(key) = self.vault_key {
+                self.reencrypt_note_attachments(saved_id, &pending, false, &key)?;
+            }
+        }
+        self.close_rich_note(ui, false);
+        ui.set_query("".into());
+        ui.set_tag_filter("".into());
+        ui.set_filter(if vaulted { 3 } else { 0 });
+        self.refresh(ui)?;
+        self.info(
+            ui,
+            if vaulted {
+                "Catatan terenkripsi disimpan ke Vault."
+            } else {
+                "Berhasil disimpan."
+            },
+            false,
+        );
+        Ok(())
+    }
+    fn open_attachment_preview(&mut self, ui: &MainWindow, att_id: i32) -> Result<()> {
+        let Some(att) = self.db.get_attachment(att_id)? else {
+            return Err("Lampiran tidak ditemukan.".into());
+        };
+        let prev = attach::build_preview(
+            &self.dir,
+            &att.name,
+            &att.ext,
+            &att.stored_name,
+            att.size_bytes,
+            att.encrypted,
+            self.vault_key.as_ref(),
+        )?;
+        self.att_preview_id = Some(att.id);
+        ui.set_att_preview_title(att.name.into());
+        ui.set_att_preview_subtitle(prev.subtitle.into());
+        ui.set_att_preview_badge(prev.badge.into());
+        ui.set_att_preview_is_image(prev.is_image);
+        ui.set_att_preview_image(
+            prev.image
+                .map(rgba_to_slint_image)
+                .unwrap_or_default(),
+        );
+        ui.set_att_preview_text(prev.text.into());
+        ui.set_att_preview_open(true);
+        Ok(())
+    }
+    fn open_attachment_external(&self, att_id: i32) -> Result<()> {
+        let Some(att) = self.db.get_attachment(att_id)? else {
+            return Err("Lampiran tidak ditemukan.".into());
+        };
+        let path = attach::materialize_for_open(
+            &self.dir,
+            &att.stored_name,
+            &att.name,
+            att.encrypted,
+            self.vault_key.as_ref(),
+        )?;
+        native::open(&path.to_string_lossy())
+    }
+    fn save_attachment_as(&mut self, ui: &MainWindow, att_id: i32) -> Result<()> {
+        let Some(att) = self.db.get_attachment(att_id)? else {
+            return Err("Lampiran tidak ditemukan.".into());
+        };
+        if let Some(dest) = native::pick_any_file_save_path(&att.name, &att.ext)? {
+            let src = attach::attachments_dir(&self.dir).join(&att.stored_name);
+            if att.encrypted {
+                let key = self.vault_key.ok_or("Vault terkunci.")?;
+                vault::open_file_to_path(&key, &src, std::path::Path::new(&dest))?;
+            } else {
+                std::fs::copy(&src, &dest)?;
+            }
+            self.info(ui, &format!("Disimpan ke {dest}"), false);
+        }
+        Ok(())
+    }
+    fn copy_attachment_image(&mut self, ui: &MainWindow, att_id: i32) -> Result<()> {
+        let Some(att) = self.db.get_attachment(att_id)? else {
+            return Err("Lampiran tidak ditemukan.".into());
+        };
+        let bytes = attach::read_bytes(
+            &self.dir,
+            &att.stored_name,
+            att.encrypted,
+            self.vault_key.as_ref(),
+            32 * 1024 * 1024,
+        )?;
+        let png = if att.ext.eq_ignore_ascii_case("png") {
+            bytes
+        } else {
+            let img = attach::decode_image_rgba(&bytes, 2048)
+                .ok_or("Format gambar tidak dapat disalin.")?;
+            attach::encode_rgba_png(img.width, img.height, &img.rgba)?
+        };
+        attach::write_clipboard_image_png(&png)?;
+        self.info(ui, "Gambar disalin ke clipboard.", false);
+        Ok(())
+    }
+    fn attach_local_file(&mut self, ui: &MainWindow, path: &str, as_image: bool) -> Result<()> {
+        let vaulted = ui.get_draft_vaulted();
+        let key_opt = if vaulted { self.vault_key.as_ref() } else { None };
+        if vaulted && key_opt.is_none() {
+            ui.set_note_form_error("Buka atau atur password Vault terlebih dahulu sebelum melampirkan file terenkripsi.".into());
+            return Err("Vault belum terbuka.".into());
+        }
+        let (name, ext, stored, size, enc) =
+            attach::store_file(&self.dir, std::path::Path::new(path), key_opt)?;
+        let att_id = self.db.add_attachment(0, &name, &ext, size, &stored, enc)?;
+        self.note_pending_atts.push(att_id);
+        let blk = if as_image || attach::is_image_ext(&ext) {
+            doc::DocBlock::image(att_id, &name)
+        } else {
+            doc::DocBlock::file(att_id, &name)
+        };
+        let insert_at = (self.note_active_block + 1).min(self.note_doc.blocks.len());
+        self.note_doc.blocks.insert(insert_at, blk);
+        self.note_active_block = insert_at;
+        ui.set_draft_dirty(true);
+        ui.set_confirm_discard(false);
+        ui.set_note_form_error("".into());
+        self.sync_doc_ui(ui);
+        self.info(
+            ui,
+            &format!("Lampiran ditambahkan ({}).", attach::format_size(size)),
+            false,
+        );
+        Ok(())
+    }
     fn sync_note_meta(&self, ui: &MainWindow) {
+        if ui.get_rich_note_open() {
+            self.sync_active_fmt_ui(ui);
+            return;
+        }
         let body = ui.get_draft_body();
         let (done, total) = note_checklist_counts(&body);
         ui.set_note_word_count(count_words(&body));
@@ -1330,6 +1937,7 @@ impl App {
             self.refresh_disk_drives(ui);
         }
         self.next_alarm = self.db.next_alarm()?;
+        self.sync_vault_status(ui);
         ui.set_tray(self.prefs.tray);
         ui.set_tray_available(self.native.tray_ok);
         let target_m = self.prefs.focus_target_minutes;
@@ -1349,13 +1957,15 @@ impl App {
         ui.set_completed(done);
         ui.set_minutes(min.max(elapsed_m));
         ui.set_today_work_label(focus::format_duration_short(min.max(elapsed_m)).into());
-        let agenda_raw = self.db.agenda_entries()?;
-        let done_count = agenda_raw
+        let agenda_all = self.db.agenda_entries()?;
+        let (vault_raw, public_raw): (Vec<Entry>, Vec<Entry>) =
+            agenda_all.into_iter().partition(|e| e.vaulted);
+        let done_count = public_raw
             .iter()
             .filter(|t| t.kind == TASK && t.done)
             .count() as i32;
         ui.set_done_task_count(done_count);
-        let agenda: Vec<_> = agenda_raw
+        let agenda: Vec<_> = public_raw
             .into_iter()
             .map(|e| item(e, &self.day))
             .collect();
@@ -1443,7 +2053,25 @@ impl App {
         }
         ui.set_launcher_select_mode(self.launcher_select_mode);
         let mut rows = match page {
-            TASK | NOTE | ALARM => agenda,
+            TASK | NOTE | ALARM => {
+                if ui.get_filter() == 3 {
+                    if let Some(key) = self.vault_key {
+                        vault_raw
+                            .into_iter()
+                            .map(|mut e| {
+                                e.title = vault::open_text(&key, &e.title)
+                                    .unwrap_or_else(|_| "(Gagal dekripsi)".into());
+                                e.body = vault::open_text(&key, &e.body).unwrap_or_default();
+                                item(e, &self.day)
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    }
+                } else {
+                    agenda
+                }
+            }
             LINK => {
                 let raw_links = self.db.entries(LINK)?;
                 let mut counts: std::collections::BTreeMap<String, i32> =
@@ -1832,31 +2460,53 @@ impl App {
         }
     }
     fn create(&mut self, ui: &MainWindow, kind: i32) {
+        self.cleanup_pending_atts();
+        self.note_thumb_cache.clear();
+        self.vault_pending_save = false;
+        self.vault_pending_toggle = false;
         ui.set_edit_id(0);
         ui.set_edit_kind(kind);
         ui.set_draft_title("".into());
         ui.set_draft_body("".into());
         ui.set_draft_tag("".into());
         ui.set_draft_due_text("".into());
+        ui.set_draft_time_text("09:00".into());
         ui.set_draft_repeat(0);
         ui.set_draft_star(false);
         ui.set_draft_checkable(kind != NOTE);
         ui.set_draft_remind(kind == ALARM);
+        ui.set_draft_vaulted(false);
         ui.set_draft_launch_monitor(0);
         ui.set_draft_launch_zone(0);
         ui.set_draft_launch_profile("".into());
         ui.set_draft_dirty(false);
         ui.set_confirm_discard(false);
         ui.set_note_preview(false);
-        if kind == ALARM {
-            ui.set_draft_due_text(store::preset_alarm_str("15").into());
+        ui.set_note_form_error("".into());
+        ui.set_toast("".into());
+        ui.set_toast_action_label("".into());
+        if matches!(kind, TASK | NOTE | ALARM) {
+            if kind == ALARM {
+                let preset = store::preset_alarm_str("15");
+                let (d, t) = split_due_for_editor(&preset, true);
+                ui.set_draft_due_text(d.into());
+                ui.set_draft_time_text(t.into());
+            }
+            if ui.get_filter() == 3 && self.vault_key.is_some() {
+                ui.set_draft_vaulted(true);
+            }
+            self.note_doc = doc::NoteDoc::empty();
+            self.note_active_block = 0;
+            self.sync_doc_ui(ui);
+            ui.set_popup(0);
+            ui.set_rich_note_open(true);
+            return;
         }
         if kind == LINK {
             self.sync_launcher_choices(ui);
         }
         self.sync_note_meta(ui);
-        ui.set_toast("".into());
-        ui.set_toast_action_label("".into());
+        ui.set_rich_note_open(false);
         ui.set_popup(1);
     }
     fn action(&mut self, ui: &MainWindow, action: &str, row: Item) -> Result<()> {
@@ -1881,6 +2531,67 @@ impl App {
                 self.info(ui, &format!("Pengingat ditunda {mins} menit."), false);
             }
             "edit" => {
+                if matches!(row.kind, TASK | NOTE | ALARM) {
+                    let Some(entry) = self.db.entry(row.id)? else {
+                        return Err("Catatan tidak ditemukan.".into());
+                    };
+                    let (title, body, doc_json) = if entry.vaulted {
+                        let Some(key) = self.vault_key else {
+                            self.open_vault_modal(ui, 2);
+                            return Ok(());
+                        };
+                        (
+                            vault::open_text(&key, &entry.title)?,
+                            vault::open_text(&key, &entry.body)?,
+                            if entry.doc_json.is_empty() {
+                                String::new()
+                            } else {
+                                vault::open_text(&key, &entry.doc_json)?
+                            },
+                        )
+                    } else {
+                        (entry.title.clone(), entry.body.clone(), entry.doc_json.clone())
+                    };
+                    self.cleanup_pending_atts();
+                    self.note_thumb_cache.clear();
+                    self.vault_pending_save = false;
+                    self.vault_pending_toggle = false;
+                    let remind = entry.remind || entry.kind == ALARM;
+                    let due_full = if entry.due > 0 {
+                        if remind {
+                            store::local_time(entry.due, "%Y-%m-%d %H:%M")
+                        } else {
+                            store::local_time(entry.due, "%Y-%m-%d")
+                        }
+                    } else {
+                        String::new()
+                    };
+                    let (d, t) = split_due_for_editor(&due_full, remind);
+                    ui.set_edit_kind(entry.kind);
+                    ui.set_edit_id(entry.id);
+                    ui.set_draft_title(title.into());
+                    ui.set_draft_body(body.as_str().into());
+                    ui.set_draft_tag(entry.tag.into());
+                    ui.set_draft_due_text(d.into());
+                    ui.set_draft_time_text(t.into());
+                    ui.set_draft_repeat(entry.repeat);
+                    ui.set_draft_star(false);
+                    ui.set_draft_checkable(entry.kind == TASK);
+                    ui.set_draft_remind(remind);
+                    ui.set_draft_vaulted(entry.vaulted);
+                    ui.set_draft_dirty(false);
+                    ui.set_confirm_discard(false);
+                    ui.set_note_preview(false);
+                    ui.set_note_form_error("".into());
+                    ui.set_toast("".into());
+                    ui.set_toast_action_label("".into());
+                    self.note_doc = doc::NoteDoc::from_json_or_body(&doc_json, &body);
+                    self.note_active_block = 0;
+                    self.sync_doc_ui(ui);
+                    ui.set_popup(0);
+                    ui.set_rich_note_open(true);
+                    return Ok(());
+                }
                 ui.set_edit_kind(row.kind);
                 ui.set_edit_id(row.id);
                 ui.set_draft_title(row.title);
@@ -1903,6 +2614,7 @@ impl App {
                 self.sync_note_meta(ui);
                 ui.set_toast("".into());
                 ui.set_toast_action_label("".into());
+                ui.set_rich_note_open(false);
                 ui.set_popup(1);
             }
             "select" => {
@@ -2001,27 +2713,12 @@ impl App {
             }
             "save" => {
                 let kind = ui.get_edit_kind();
+                if ui.get_rich_note_open() || matches!(kind, TASK | NOTE | ALARM) {
+                    self.save_rich_note(ui)?;
+                    return Ok(());
+                }
                 let body = ui.get_draft_body();
-                if matches!(kind, TASK | NOTE | ALARM) {
-                    let remind = ui.get_draft_remind();
-                    let due_txt = ui.get_draft_due_text();
-                    let due = if remind {
-                        store::parse_due(&due_txt)?
-                    } else {
-                        store::parse_date_optional(&due_txt)?
-                    };
-                    self.db.save_agenda(
-                        ui.get_edit_id(),
-                        ui.get_draft_checkable(),
-                        &ui.get_draft_title(),
-                        &body,
-                        ui.get_draft_star(),
-                        due,
-                        remind,
-                        &ui.get_draft_tag(),
-                        ui.get_draft_repeat(),
-                    )?;
-                } else if kind == LINK {
+                if kind == LINK {
                     let profile = if native::is_chrome_target(&body) {
                         ui.get_draft_launch_profile().to_string()
                     } else {
@@ -2058,14 +2755,27 @@ impl App {
                 self.refresh(ui)?;
                 self.info(ui, "Berhasil disimpan.", false);
             }
+            "discard-note" => {
+                self.close_rich_note(ui, true);
+            }
             "copy-note" => {
-                let text = format!("{}\n\n{}", ui.get_draft_title(), ui.get_draft_body());
+                let plain = if ui.get_rich_note_open() {
+                    self.note_doc.to_plain_body()
+                } else {
+                    ui.get_draft_body().to_string()
+                };
+                let text = format!("{}\n\n{}", ui.get_draft_title(), plain);
                 self.native.copy(text.trim())?;
                 self.info(ui, "Isi catatan disalin.", false);
             }
             "export-note" => {
                 let title = ui.get_draft_title();
-                let content = format!("# {}\n\n{}\n", title.trim(), ui.get_draft_body());
+                let plain = if ui.get_rich_note_open() {
+                    self.note_doc.to_plain_body()
+                } else {
+                    ui.get_draft_body().to_string()
+                };
+                let content = format!("# {}\n\n{}\n", title.trim(), plain);
                 if let Some(dest) = native::save_note_file(&title, &content)? {
                     self.info(ui, &format!("Diekspor ke {dest}"), false);
                 }
@@ -2138,8 +2848,14 @@ impl App {
                 let mut undo = None;
                 match self.confirm.take() {
                     Some(ConfirmAction::RemoveItem(row)) => {
+                        let removed_atts = self.db.take_attachments_for_note(row.id)?;
+                        for stored in &removed_atts {
+                            attach::remove_stored_file(&self.dir, stored);
+                        }
                         if let Some(removed) = self.db.remove(row.id)? {
-                            undo = Some(ToastAction::Restore(removed));
+                            if removed_atts.is_empty() && !removed.vaulted {
+                                undo = Some(ToastAction::Restore(removed));
+                            }
                         }
                     }
                     Some(ConfirmAction::ClearDoneTasks) => {
@@ -3044,6 +3760,7 @@ impl App {
         } else {
             match self.db.agenda_entries() {
                 Ok(list) => {
+                    let list: Vec<_> = list.into_iter().filter(|e| !e.vaulted).collect();
                     let pending_tasks: Vec<_> = list
                         .iter()
                         .filter(|e| e.kind != NOTE && !e.done)
@@ -3654,6 +4371,7 @@ impl App {
                     Ok(list) => {
                         let matched: Vec<_> = list
                             .into_iter()
+                            .filter(|e| !e.vaulted)
                             .filter(|e| match filter {
                                 "task" => e.kind == TASK,
                                 "note" => e.kind == NOTE,
@@ -3705,6 +4423,12 @@ impl App {
                     );
                 }
                 let id = args.get("id").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                if id > 0 && self.db.entry(id).ok().flatten().is_some_and(|e| e.vaulted) {
+                    return (
+                        json!({ "blocked": true, "error": "Catatan di dalam Vault terkunci dan tidak dapat diubah oleh Asisten AI." }).to_string(),
+                        Some("✗ Diblokir: item berada di Vault".into()),
+                    );
+                }
                 let kind_s = args.get("kind").and_then(|v| v.as_str()).unwrap_or("task");
                 let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("");
                 let body = args.get("body").and_then(|v| v.as_str()).unwrap_or("");
@@ -3752,6 +4476,12 @@ impl App {
                     );
                 }
                 let id = args.get("id").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                if self.db.entry(id).ok().flatten().is_some_and(|e| e.vaulted) {
+                    return (
+                        json!({ "blocked": true, "error": "Item di dalam Vault tidak dapat diakses Asisten AI." }).to_string(),
+                        Some("✗ Diblokir: item berada di Vault".into()),
+                    );
+                }
                 let day = self.day.clone();
                 match self.db.toggle(id, &day) {
                     Ok(()) => {
@@ -3769,6 +4499,12 @@ impl App {
                     );
                 }
                 let id = args.get("id").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                if self.db.entry(id).ok().flatten().is_some_and(|e| e.vaulted) {
+                    return (
+                        json!({ "blocked": true, "error": "Item di dalam Vault tidak dapat dihapus Asisten AI." }).to_string(),
+                        Some("✗ Diblokir: item berada di Vault".into()),
+                    );
+                }
                 match self.db.remove(id) {
                     Ok(Some(old)) => {
                         let _ = self.refresh(ui);
@@ -4785,6 +5521,14 @@ fn start() -> Result<()> {
         ai_pending_confirm: None,
         ai_test_rx: None,
         ai_from_island: false,
+        vault_key: None,
+        vault_pending_save: false,
+        vault_pending_toggle: false,
+        note_doc: doc::NoteDoc::empty(),
+        note_active_block: 0,
+        note_pending_atts: Vec::new(),
+        note_thumb_cache: HashMap::new(),
+        att_preview_id: None,
     };
     ui.set_app_version(updater::APP_VERSION.into());
     ui.set_update_status(format!("Versi terpasang: v{}", updater::APP_VERSION).into());
@@ -6357,8 +7101,11 @@ fn start() -> Result<()> {
             let val = match p.as_str() {
                 "today" => app.day.clone(),
                 "tomorrow" => store::shift_day_iso(&app.day, 1),
-                "+3" => store::shift_day_iso(&app.day, 3),
-                _ => String::new(),
+                "+3" | "+3h" => store::shift_day_iso(&app.day, 3),
+                _ => {
+                    ui.set_draft_remind(false);
+                    String::new()
+                }
             };
             ui.set_draft_due_text(val.into());
             ui.set_draft_dirty(true);
@@ -6415,19 +7162,272 @@ fn start() -> Result<()> {
         });
     }
     {
+        let state = state.clone();
         let weak = ui.as_weak();
         ui.on_note_attempt_close(move || {
-            if let Some(ui) = weak.upgrade() {
-                if ui.get_popup() == 1 && matches!(ui.get_edit_kind(), TASK | NOTE | ALARM) && ui.get_draft_dirty() {
+            if let (Some(ui), Ok(mut app)) = (weak.upgrade(), state.try_borrow_mut()) {
+                let in_note = ui.get_rich_note_open()
+                    || (ui.get_popup() == 1 && matches!(ui.get_edit_kind(), TASK | NOTE | ALARM));
+                if in_note && ui.get_draft_dirty() {
                     ui.set_confirm_discard(true);
                 } else {
-                    ui.set_confirm_discard(false);
-                    ui.set_draft_dirty(false);
-                    ui.set_popup(0);
+                    app.close_rich_note(&ui, true);
                 }
             }
         });
     }
+    // Rich Note Editor callbacks
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        ui.on_doc_select_block(move |idx| {
+            if let (Some(ui), Ok(mut app)) = (weak.upgrade(), state.try_borrow_mut()) {
+                let target = idx.max(0) as usize;
+                if target < app.note_doc.blocks.len() && app.note_active_block != target {
+                    app.note_active_block = target;
+                    app.sync_active_fmt_ui(&ui);
+                }
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        ui.on_doc_text_edited(move |idx, text| {
+            if let (Some(ui), Ok(mut app)) = (weak.upgrade(), state.try_borrow_mut()) {
+                let target = idx.max(0) as usize;
+                if let Some(b) = app.note_doc.blocks.get_mut(target) {
+                    b.text = text.to_string();
+                    ui.set_draft_dirty(true);
+                    ui.set_confirm_discard(false);
+                    app.sync_active_fmt_ui(&ui);
+                }
+            }
+        });
+    }
+    bind!(on_doc_toggle_check, |idx| |app, ui| {
+        if let Some(b) = app.note_doc.blocks.get_mut(idx.max(0) as usize) {
+            b.checked = !b.checked;
+            ui.set_draft_dirty(true);
+            app.sync_doc_ui(ui);
+        }
+        Ok(())
+    });
+    bind!(on_doc_block_enter, |idx| |app, ui| {
+        let cur = idx.max(0) as usize;
+        if let Some(b) = app.note_doc.blocks.get(cur).cloned() {
+            let next_blk = match b.kind {
+                doc::KIND_BULLET => doc::DocBlock::bullet(""),
+                doc::KIND_CHECK => doc::DocBlock::check("", false),
+                _ => doc::DocBlock {
+                    font_family: b.font_family,
+                    font_size: if matches!(b.kind, doc::KIND_HEADING | doc::KIND_SUBHEADING) {
+                        13
+                    } else {
+                        b.font_size
+                    },
+                    align: b.align,
+                    ..doc::DocBlock::paragraph("")
+                },
+            };
+            let pos = (cur + 1).min(app.note_doc.blocks.len());
+            app.note_doc.blocks.insert(pos, next_blk);
+            app.note_active_block = pos;
+            ui.set_draft_dirty(true);
+            app.sync_doc_ui(ui);
+        }
+        Ok(())
+    });
+    bind!(on_doc_add_block, |kind| |app, ui| {
+        let blk = match kind {
+            doc::KIND_HEADING => doc::DocBlock::heading(""),
+            doc::KIND_SUBHEADING => doc::DocBlock::subheading(""),
+            doc::KIND_BULLET => doc::DocBlock::bullet(""),
+            doc::KIND_CHECK => doc::DocBlock::check("", false),
+            _ => doc::DocBlock::paragraph(""),
+        };
+        let pos = (app.note_active_block + 1).min(app.note_doc.blocks.len());
+        app.note_doc.blocks.insert(pos, blk);
+        app.note_active_block = pos;
+        ui.set_draft_dirty(true);
+        ui.set_confirm_discard(false);
+        app.sync_doc_ui(ui);
+        Ok(())
+    });
+    bind!(on_doc_move_block, |idx, delta| |app, ui| {
+        let cur = idx.max(0) as usize;
+        let len = app.note_doc.blocks.len();
+        let dst = cur as i32 + delta;
+        if cur < len && dst >= 0 && (dst as usize) < len {
+            let dst_u = dst as usize;
+            app.note_doc.blocks.swap(cur, dst_u);
+            app.note_active_block = dst_u;
+            ui.set_draft_dirty(true);
+            app.sync_doc_ui(ui);
+        }
+        Ok(())
+    });
+    bind!(on_doc_remove_block, |idx| |app, ui| {
+        let cur = idx.max(0) as usize;
+        if cur < app.note_doc.blocks.len() {
+            let removed = app.note_doc.blocks.remove(cur);
+            if removed.att_id > 0 && app.note_pending_atts.contains(&removed.att_id) {
+                app.note_pending_atts.retain(|&id| id != removed.att_id);
+                if let Ok(Some(stored)) = app.db.delete_attachment(removed.att_id) {
+                    attach::remove_stored_file(&app.dir, &stored);
+                }
+                app.note_thumb_cache.remove(&removed.att_id);
+            }
+            app.note_doc.ensure_non_empty();
+            app.note_active_block = cur.min(app.note_doc.blocks.len().saturating_sub(1));
+            ui.set_draft_dirty(true);
+            app.sync_doc_ui(ui);
+        }
+        Ok(())
+    });
+    bind!(on_doc_cycle_font, || |app, ui| {
+        if let Some(b) = app.note_doc.blocks.get_mut(app.note_active_block) {
+            b.font_family = doc::NoteDoc::next_font(&b.font_family);
+            ui.set_draft_dirty(true);
+            app.sync_doc_ui(ui);
+        }
+        Ok(())
+    });
+    bind!(on_doc_step_size, |delta| |app, ui| {
+        if let Some(b) = app.note_doc.blocks.get_mut(app.note_active_block) {
+            b.font_size = doc::NoteDoc::step_size(b.font_size, delta);
+            ui.set_draft_dirty(true);
+            app.sync_doc_ui(ui);
+        }
+        Ok(())
+    });
+    bind!(on_doc_toggle_fmt, |flag| |app, ui| {
+        if let Some(b) = app.note_doc.blocks.get_mut(app.note_active_block) {
+            match flag.as_str() {
+                "b" => b.bold = !b.bold,
+                "i" => b.italic = !b.italic,
+                "u" => b.underline = !b.underline,
+                "s" => b.strike = !b.strike,
+                _ => return Ok(()),
+            }
+            ui.set_draft_dirty(true);
+            app.sync_doc_ui(ui);
+        }
+        Ok(())
+    });
+    bind!(on_doc_set_align, |align| |app, ui| {
+        if let Some(b) = app.note_doc.blocks.get_mut(app.note_active_block) {
+            b.align = align.clamp(0, 2);
+            ui.set_draft_dirty(true);
+            app.sync_doc_ui(ui);
+        }
+        Ok(())
+    });
+    bind!(on_doc_add_image, || |app, ui| {
+        if let Some(path) = native::pick_image_open_path()? {
+            app.attach_local_file(ui, &path, true)?;
+        }
+        Ok(())
+    });
+    bind!(on_doc_paste_image, || |app, ui| {
+        let vaulted = ui.get_draft_vaulted();
+        let key_opt = if vaulted { app.vault_key.as_ref() } else { None };
+        if vaulted && key_opt.is_none() {
+            ui.set_note_form_error("Buka atau atur password Vault terlebih dahulu.".into());
+            return Err("Vault belum terbuka.".into());
+        }
+        let Some(png) = attach::read_clipboard_image_png()? else {
+            return Err("Tidak ada gambar di clipboard Windows.".into());
+        };
+        let name = format!("clipboard-{}.png", Local::now().format("%Y%m%d-%H%M%S"));
+        let (name, ext, stored, size, enc) = attach::store_bytes(&app.dir, &name, &png, key_opt)?;
+        let att_id = app.db.add_attachment(0, &name, &ext, size, &stored, enc)?;
+        app.note_pending_atts.push(att_id);
+        let pos = (app.note_active_block + 1).min(app.note_doc.blocks.len());
+        app.note_doc.blocks.insert(pos, doc::DocBlock::image(att_id, &name));
+        app.note_active_block = pos;
+        ui.set_draft_dirty(true);
+        ui.set_note_form_error("".into());
+        app.sync_doc_ui(ui);
+        app.info(ui, "Gambar ditempel dari clipboard.", false);
+        Ok(())
+    });
+    bind!(on_doc_add_file, || |app, ui| {
+        if let Some(path) = native::pick_any_file_open_path()? {
+            app.attach_local_file(ui, &path, false)?;
+        }
+        Ok(())
+    });
+    bind!(on_doc_preview_att, |att_id| |app, ui| app.open_attachment_preview(ui, att_id));
+    bind!(on_doc_open_att, |att_id| |app, _ui| app.open_attachment_external(att_id));
+    bind!(on_doc_copy_att_image, |att_id| |app, ui| app.copy_attachment_image(ui, att_id));
+    bind!(on_doc_save_att_as, |att_id| |app, ui| app.save_attachment_as(ui, att_id));
+    bind!(on_att_preview_copy_image, || |app, ui| {
+        if let Some(id) = app.att_preview_id {
+            app.copy_attachment_image(ui, id)?;
+        }
+        Ok(())
+    });
+    bind!(on_att_preview_open_external, || |app, _ui| {
+        if let Some(id) = app.att_preview_id {
+            app.open_attachment_external(id)?;
+        }
+        Ok(())
+    });
+    bind!(on_att_preview_save_as, || |app, ui| {
+        if let Some(id) = app.att_preview_id {
+            app.save_attachment_as(ui, id)?;
+        }
+        Ok(())
+    });
+    bind!(on_att_preview_close, || |app, ui| {
+        app.att_preview_id = None;
+        ui.set_att_preview_open(false);
+        ui.set_att_preview_image(slint::Image::default());
+        ui.set_att_preview_text("".into());
+        Ok(())
+    });
+    // Vault modal callbacks
+    bind!(on_open_vault_modal, |mode| |app, ui| {
+        app.vault_pending_save = false;
+        app.vault_pending_toggle = false;
+        app.open_vault_modal(ui, mode);
+        Ok(())
+    });
+    bind!(on_submit_vault_modal, || |app, ui| app.submit_vault_modal(ui));
+    bind!(on_cancel_vault_modal, || |app, ui| {
+        app.vault_pending_save = false;
+        app.vault_pending_toggle = false;
+        ui.set_vault_old_pw("".into());
+        ui.set_vault_pw("".into());
+        ui.set_vault_pw_confirm("".into());
+        ui.set_vault_error("".into());
+        ui.set_vault_modal_mode(0);
+        Ok(())
+    });
+    bind!(on_lock_vault, || |app, ui| app.lock_vault(ui));
+    bind!(on_toggle_draft_vault, || |app, ui| {
+        if ui.get_draft_vaulted() {
+            ui.set_draft_vaulted(false);
+            ui.set_draft_dirty(true);
+            ui.set_note_form_error("".into());
+            return Ok(());
+        }
+        if app.db.vault_config()?.is_none() {
+            app.vault_pending_toggle = true;
+            app.open_vault_modal(ui, 1);
+            return Ok(());
+        }
+        if app.vault_key.is_none() {
+            app.vault_pending_toggle = true;
+            app.open_vault_modal(ui, 2);
+            return Ok(());
+        }
+        ui.set_draft_vaulted(true);
+        ui.set_draft_dirty(true);
+        ui.set_note_form_error("".into());
+        Ok(())
+    });
     // Ruang Kerja callbacks
     bind!(on_ws_select, |id| |app, ui| {
         ui.set_ws_active_id(id);
@@ -7080,6 +8080,7 @@ fn start() -> Result<()> {
     }
     let _ = island_ui.hide();
     island::remove_appbar();
+    attach::clear_vault_temp(&state.borrow().dir);
     native::set_awake(false);
     state.borrow_mut().ambient.shutdown();
     state.borrow_mut().audio.shutdown();
@@ -7119,9 +8120,10 @@ mod tests {
     #[test]
     fn hide_on_close_respects_tray_and_island() {
         assert!(should_hide_on_close(true, true, false));
-        assert!(should_hide_on_close(false, true, true));
-        assert!(should_hide_on_close(true, false, true));
-        assert!(should_hide_on_close(false, false, true));
+        assert!(should_hide_on_close(true, true, true));
+        assert!(!should_hide_on_close(false, true, true));
+        assert!(!should_hide_on_close(true, false, true));
+        assert!(!should_hide_on_close(false, false, true));
         assert!(!should_hide_on_close(false, true, false));
         assert!(!should_hide_on_close(true, false, false));
         assert!(!should_hide_on_close(false, false, false));

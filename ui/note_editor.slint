@@ -1,0 +1,811 @@
+import { ScrollView } from "std-widgets.slint";
+import { C, T, Mono, Panel, Btn, Field, Toggle } from "parts.slint";
+
+export struct DocBlockItem {
+    index: int,
+    kind: int, // 0=Paragraf, 1=Judul, 2=Subjudul, 3=Poin, 4=Checklist, 5=Gambar, 6=File
+    text: string,
+    checked: bool,
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    strike: bool,
+    font-family: string,
+    font-size: int,
+    align: int, // 0=left, 1=center, 2=right
+    att-id: int,
+    caption: string,
+    ext-badge: string,
+    size-label: string,
+    encrypted: bool,
+    thumb: image,
+}
+
+component ToolBtn inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> bold: false;
+    in property <bool> italic: false;
+    in property <bool> underline: false;
+    in property <bool> strike: false;
+    in property <bool> enabled: true;
+    in property <length> min-w: 28px;
+    in property <image> glyph;
+    in property <bool> has-glyph: glyph.width > 0;
+    callback clicked();
+
+    height: 26px;
+    width: label == "" ? max(26px, root.min-w) : max(root.min-w, lbl.preferred-width + (root.has-glyph ? 18px : 0px) + 14px);
+    horizontal-stretch: 0;
+    border-radius: 5px;
+    opacity: root.enabled ? 1.0 : 0.6;
+    background: root.active ? C.pale : (ta.has-hover && root.enabled ? C.hover : C.surface);
+    border-width: 1px;
+    border-color: root.active ? C.teal : C.line;
+
+    HorizontalLayout {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        spacing: root.has-glyph && root.label != "" ? 4px : 0px;
+        cross-axis-alignment: center; alignment: center;
+        if root.has-glyph : Image {
+            width: 12px; height: 12px; source: root.glyph;
+            colorize: root.active ? C.teal : C.ink;
+        }
+        lbl := Text {
+            visible: root.label != "";
+            text: root.label;
+            font-size: 11px;
+            font-weight: root.bold ? 800 : (root.active ? 650 : 500);
+            font-italic: root.italic;
+            color: root.active ? C.teal : C.ink;
+            vertical-alignment: center;
+        }
+    }
+    if root.underline && root.label != "" : Rectangle {
+        x: 8px; y: parent.height - 6px; width: parent.width - 16px; height: 1.2px;
+        background: root.active ? C.teal : C.ink;
+    }
+    if root.strike && root.label != "" : Rectangle {
+        x: 7px; y: parent.height / 2; width: parent.width - 14px; height: 1.2px;
+        background: root.active ? C.teal : C.ink;
+    }
+    ta := TouchArea {
+        enabled: root.enabled; mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+component MiniOpt inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked();
+    height: 24px;
+    width: t.preferred-width + 14px;
+    horizontal-stretch: 0;
+    border-radius: 5px;
+    background: root.active ? C.pale : (ta.has-hover ? C.hover : C.surface);
+    border-width: 1px;
+    border-color: root.active ? C.teal : C.line;
+    t := T {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        text: root.label; font-size: 10.5px;
+        font-weight: root.active ? 650 : 500;
+        color: root.active ? C.teal : C.muted;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component RichNoteModal inherits Rectangle {
+    in property <bool> is-new: true;
+    in property <bool> confirm-discard: false;
+    in-out property <string> draft-title;
+    in-out property <bool> draft-vaulted;
+    in-out property <bool> draft-dirty;
+    in-out property <bool> draft-checkable;
+    in-out property <bool> draft-remind;
+    in-out property <string> draft-due-text;
+    in-out property <string> draft-time-text;
+    in-out property <int> draft-repeat;
+    in-out property <string> draft-tag;
+    in property <string> form-error;
+
+    in property <[DocBlockItem]> blocks;
+    in property <int> active-block: 0;
+    in property <string> active-font-label: "Segoe UI";
+    in property <int> active-font-size: 13;
+    in property <bool> active-bold: false;
+    in property <bool> active-italic: false;
+    in property <bool> active-underline: false;
+    in property <bool> active-strike: false;
+    in property <int> active-align: 0;
+    in property <int> word-count: 0;
+    in property <int> check-done: 0;
+    in property <int> check-total: 0;
+    in property <int> att-count: 0;
+    in property <bool> vault-configured: false;
+
+    callback close-attempt();
+    callback discard-confirm();
+    callback discard-cancel();
+    callback save();
+    callback edited();
+    callback toggle-vault();
+    callback copy-note();
+    callback export-md();
+    callback set-due-preset(string);
+    callback set-tag-preset(string);
+
+    // Rich editor callbacks
+    callback select-block(int);
+    callback block-text-edited(int, string);
+    callback block-toggle-check(int);
+    callback block-enter(int);
+    callback add-block(int); // 0=text, 1=heading, 3=bullet, 4=check
+    callback move-block(int, int); // (idx, delta)
+    callback remove-block(int);
+    callback cycle-font();
+    callback step-size(int);
+    callback toggle-fmt(string); // "b", "i", "u", "s"
+    callback set-align(int); // 0, 1, 2
+    callback add-image();
+    callback paste-image();
+    callback add-file();
+    callback preview-att(int);
+    callback open-att(int);
+    callback copy-att-image(int);
+    callback save-att-as(int);
+
+    property <bool> compact: root.width < 760px;
+
+    x: 0px; y: 0px; width: 100%; height: 100%;
+    background: C.dark ? #000000a6 : #12171a66;
+    TouchArea {}
+
+    Panel {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: min(860px, parent.width - 24px);
+        height: min(690px, parent.height - 24px);
+        border-radius: 11px;
+        clip: true;
+
+        VerticalLayout {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            padding: 16px; spacing: 9px;
+
+            // Header: title + Vault lock toggle + close
+            HorizontalLayout {
+                height: 32px; spacing: 8px; cross-axis-alignment: center;
+                T {
+                    font-size: 17px; font-weight: 650; horizontal-stretch: 1;
+                    text: root.is-new ? "Catatan baru" : "Ubah catatan";
+                }
+                Rectangle {
+                    height: 28px;
+                    width: vt-row.preferred-width + 16px;
+                    border-radius: 6px;
+                    border-width: 1px;
+                    border-color: root.draft-vaulted ? C.amber : C.line;
+                    background: root.draft-vaulted ? C.amber-bg : (vt-t.has-hover ? C.hover : C.subtle);
+                    vt-row := HorizontalLayout {
+                        x: 0px; y: 0px; width: parent.width; height: parent.height;
+                        spacing: 5px; cross-axis-alignment: center; alignment: center;
+                        Image {
+                            width: 13px; height: 13px;
+                            source: @image-url("icons/lock.svg");
+                            colorize: root.draft-vaulted ? C.amber-fg : C.muted;
+                        }
+                        T {
+                            text: root.draft-vaulted ? "Di dalam Vault" : "Simpan ke Vault";
+                            font-size: 11px; font-weight: 600;
+                            color: root.draft-vaulted ? C.amber-fg : C.muted;
+                        }
+                    }
+                    vt-t := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.toggle-vault(); }
+                    }
+                }
+                Btn {
+                    quiet: true; width: 28px; height: 28px;
+                    glyph: @image-url("icons/close.svg");
+                    accessible-label: "Tutup";
+                    clicked => { root.close-attempt(); }
+                }
+            }
+
+            if root.confirm-discard : Rectangle {
+                height: 34px; border-radius: 7px; background: C.danger-bg;
+                HorizontalLayout {
+                    padding-left: 12px; padding-right: 8px; spacing: 8px; cross-axis-alignment: center;
+                    T { text: "Perubahan belum disimpan."; color: C.coral; font-size: 12px; horizontal-stretch: 1; }
+                    Btn { height: 24px; label: "Lanjut"; quiet: true; clicked => { root.discard-cancel(); } }
+                    Btn { height: 24px; label: "Buang"; danger: true; clicked => { root.discard-confirm(); } }
+                }
+            }
+
+            // Editorial title input
+            Rectangle {
+                height: 34px;
+                if t-in.text == "" : T {
+                    x: 2px; y: 0px; width: parent.width - 4px; height: parent.height - 2px;
+                    text: "Judul catatan…"; color: C.muted; font-size: 17px; font-weight: 600;
+                    vertical-alignment: center;
+                }
+                t-in := TextInput {
+                    x: 2px; y: 0px; width: parent.width - 4px; height: parent.height - 2px;
+                    text <=> root.draft-title; color: C.ink; font-size: 17px; font-weight: 650;
+                    single-line: true; vertical-alignment: center;
+                    init => { self.focus(); }
+                    edited => { root.edited(); }
+                }
+                Rectangle {
+                    x: 0px; y: parent.height - 1px; width: parent.width;
+                    height: t-in.has-focus ? 1.5px : 1px;
+                    background: t-in.has-focus ? C.teal : C.line;
+                }
+            }
+
+            // Word-like Rich Editor Container (no Pratinjau tab!)
+            Rectangle {
+                vertical-stretch: 1;
+                border-radius: 9px;
+                border-width: 1px; border-color: C.line;
+                background: C.subtle; clip: true;
+
+                VerticalLayout {
+                    x: 0px; y: 0px; width: parent.width; height: parent.height;
+                    spacing: 0px;
+
+                    // Ribbon Row 1: Font, Size, B / I / U / S, Alignment, Block Order
+                    Rectangle {
+                        height: 36px; background: C.soft;
+                        HorizontalLayout {
+                            x: 8px; y: 0px; width: parent.width - 16px; height: parent.height;
+                            spacing: 4px; cross-axis-alignment: center;
+                            ToolBtn {
+                                label: root.active-font-label;
+                                glyph: @image-url("icons/chevron-down.svg");
+                                min-w: 84px;
+                                clicked => { root.cycle-font(); }
+                            }
+                            ToolBtn { label: "−"; min-w: 24px; clicked => { root.step-size(-1); } }
+                            Rectangle {
+                                height: 26px; width: 32px; border-radius: 5px;
+                                background: C.surface; border-width: 1px; border-color: C.line;
+                                Mono {
+                                    x: 0px; y: 0px; width: parent.width; height: parent.height;
+                                    text: root.active-font-size; font-size: 10.5px; font-weight: 650;
+                                    color: C.ink; horizontal-alignment: center; vertical-alignment: center;
+                                }
+                            }
+                            ToolBtn { label: "+"; min-w: 24px; clicked => { root.step-size(1); } }
+                            Rectangle { width: 1px; height: 18px; background: C.line; }
+                            ToolBtn { label: "B"; bold: true; active: root.active-bold; clicked => { root.toggle-fmt("b"); } }
+                            ToolBtn { label: "I"; italic: true; active: root.active-italic; clicked => { root.toggle-fmt("i"); } }
+                            ToolBtn { label: "U"; underline: true; active: root.active-underline; clicked => { root.toggle-fmt("u"); } }
+                            ToolBtn { label: "S"; strike: true; active: root.active-strike; clicked => { root.toggle-fmt("s"); } }
+                            Rectangle { width: 1px; height: 18px; background: C.line; }
+                            ToolBtn { label: "Kiri"; active: root.active-align == 0; clicked => { root.set-align(0); } }
+                            ToolBtn { label: "Tengah"; active: root.active-align == 1; clicked => { root.set-align(1); } }
+                            ToolBtn { label: "Kanan"; active: root.active-align == 2; clicked => { root.set-align(2); } }
+                            Rectangle { horizontal-stretch: 1; }
+                            ToolBtn {
+                                label: "↑"; min-w: 24px; enabled: root.active-block > 0;
+                                clicked => { root.move-block(root.active-block, -1); }
+                            }
+                            ToolBtn {
+                                label: "↓"; min-w: 24px; enabled: root.active-block < root.blocks.length - 1;
+                                clicked => { root.move-block(root.active-block, 1); }
+                            }
+                            ToolBtn {
+                                label: "×"; min-w: 24px; enabled: root.blocks.length > 1;
+                                clicked => { root.remove-block(root.active-block); }
+                            }
+                        }
+                    }
+                    Rectangle { height: 1px; background: C.line; }
+
+                    // Ribbon Row 2: Insert Blocks, Images, Paste Image, File (<=100 MB) + Counts
+                    Rectangle {
+                        height: 36px; background: C.soft;
+                        HorizontalLayout {
+                            x: 8px; y: 0px; width: parent.width - 16px; height: parent.height;
+                            spacing: 4px; cross-axis-alignment: center;
+                            ToolBtn { label: "+ Teks"; clicked => { root.add-block(0); } }
+                            ToolBtn { label: "+ Judul"; clicked => { root.add-block(1); } }
+                            ToolBtn { label: "+ Poin"; clicked => { root.add-block(3); } }
+                            ToolBtn { label: "+ Tugas"; glyph: @image-url("icons/check.svg"); clicked => { root.add-block(4); } }
+                            Rectangle { width: 1px; height: 18px; background: C.line; }
+                            ToolBtn { label: "Gambar"; glyph: @image-url("icons/plus.svg"); clicked => { root.add-image(); } }
+                            ToolBtn { label: "Tempel"; glyph: @image-url("icons/copy.svg"); clicked => { root.paste-image(); } }
+                            ToolBtn { label: "File ≤100MB"; glyph: @image-url("icons/folder.svg"); clicked => { root.add-file(); } }
+                            Rectangle { horizontal-stretch: 1; }
+                            if root.att-count > 0 : Mono {
+                                text: root.att-count + " file · ";
+                                font-size: 10.5px; color: C.teal;
+                            }
+                            if root.check-total > 0 : Mono {
+                                text: root.check-done + "/" + root.check-total + " · ";
+                                font-size: 10.5px;
+                                color: root.check-done == root.check-total ? C.teal : C.amber-fg;
+                            }
+                            Mono {
+                                text: root.word-count + " kata" + (root.draft-dirty ? " *" : "");
+                                font-size: 10.5px;
+                                color: root.draft-dirty ? C.amber-fg : C.muted;
+                            }
+                        }
+                    }
+                    Rectangle { height: 1px; background: C.line; }
+
+                    // Scrollable Direct WYSIWYG Document Canvas
+                    ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            padding: 12px; spacing: 6px; alignment: start;
+
+                            for blk in root.blocks : Rectangle {
+                                property <bool> is-active: blk.index == root.active-block;
+                                property <bool> is-media: blk.kind == 5 || blk.kind == 6;
+                                border-radius: 7px;
+                                background: self.is-active ? (C.dark ? #16201f : #f3f9f7) : transparent;
+                                border-width: 1px;
+                                border-color: self.is-active ? (C.dark ? #2d5952 : #b6dbd1) : transparent;
+                                height: self.is-media ? media-col.preferred-height + 16px : max(blk.font-size * 1px + 16px, txt-row.preferred-height + 10px);
+
+                                TouchArea {
+                                    clicked => { root.select-block(blk.index); }
+                                }
+
+                                // Left active-block indicator
+                                if self.is-active : Rectangle {
+                                    x: 0px; y: 6px; width: 2.5px; height: parent.height - 12px;
+                                    border-radius: 1.5px; background: C.teal;
+                                }
+
+                                // TEXT / HEADING / BULLET / CHECKLIST BLOCK
+                                txt-row := HorizontalLayout {
+                                    visible: !parent.is-media;
+                                    x: 10px; y: 5px; width: parent.width - 20px;
+                                    spacing: 8px; cross-axis-alignment: center;
+
+                                    if blk.kind == 3 : T {
+                                        text: "•"; font-size: max(14px, blk.font-size * 1px);
+                                        font-weight: 700; color: C.teal; width: 14px;
+                                        horizontal-alignment: center; vertical-alignment: top;
+                                    }
+                                    if blk.kind == 4 : Rectangle {
+                                        width: 16px; height: 16px; border-radius: 4px;
+                                        border-width: 1.5px;
+                                        border-color: blk.checked ? C.teal : (C.dark ? #4c5753 : #94a3b8);
+                                        background: blk.checked ? C.teal-btn : transparent;
+                                        if blk.checked : Image {
+                                            width: 10px; height: 10px; source: @image-url("icons/check.svg");
+                                            colorize: #ffffff;
+                                        }
+                                        TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.block-toggle-check(blk.index); }
+                                        }
+                                    }
+                                    Rectangle {
+                                        horizontal-stretch: 1;
+                                        height: max(blk.font-size * 1px + 8px, ti.preferred-height);
+                                        property <length> line-w: min(self.width, measure.preferred-width);
+                                        property <length> line-x: blk.align == 1 ? (self.width - self.line-w) / 2 : (blk.align == 2 ? self.width - self.line-w : 0px);
+                                        measure := Text {
+                                            visible: false;
+                                            text: ti.text;
+                                            font-family: blk.font-family;
+                                            font-size: blk.font-size * 1px;
+                                            font-weight: blk.bold ? 700 : 400;
+                                            font-italic: blk.italic;
+                                        }
+                                        if ti.text == "" : Text {
+                                            x: 0px; y: 0px; width: parent.width; height: parent.height;
+                                            text: blk.index == 0 ? "Mulai menulis di sini… (gunakan toolbar seperti Word di atas)" :
+                                                (blk.kind == 1 ? "Judul bagian…" : (blk.kind == 4 ? "Tulis tugas…" : "Tulis paragraf…"));
+                                            font-family: blk.font-family;
+                                            font-size: blk.font-size * 1px;
+                                            font-weight: blk.bold ? 700 : 400;
+                                            font-italic: blk.italic;
+                                            color: C.muted;
+                                            horizontal-alignment: blk.align == 1 ? center : (blk.align == 2 ? right : left);
+                                            vertical-alignment: center;
+                                        }
+                                        ti := TextInput {
+                                            x: 0px; y: 0px; width: parent.width; height: parent.height;
+                                            text: blk.text;
+                                            font-family: blk.font-family;
+                                            font-size: blk.font-size * 1px;
+                                            font-weight: blk.bold ? 700 : 400;
+                                            font-italic: blk.italic;
+                                            color: blk.kind == 4 && blk.checked ? C.muted : C.ink;
+                                            horizontal-alignment: blk.align == 1 ? center : (blk.align == 2 ? right : left);
+                                            single-line: false; wrap: word-wrap;
+                                            edited => { root.select-block(blk.index); root.block-text-edited(blk.index, self.text); }
+                                            accepted => { root.block-enter(blk.index); }
+                                            key-pressed(ev) => {
+                                                if (ev.text == Key.Return && !ev.modifiers.shift) {
+                                                    root.block-enter(blk.index);
+                                                    return accept;
+                                                }
+                                                return reject;
+                                            }
+                                        }
+                                        if blk.underline && ti.text != "" : Rectangle {
+                                            x: parent.line-x; y: parent.height - 3px;
+                                            width: parent.line-w; height: 1.2px;
+                                            background: C.teal; opacity: 0.85;
+                                        }
+                                        if (blk.strike || (blk.kind == 4 && blk.checked)) && ti.text != "" : Rectangle {
+                                            x: parent.line-x; y: parent.height / 2;
+                                            width: parent.line-w; height: 1.2px;
+                                            background: C.muted; opacity: 0.9;
+                                        }
+                                    }
+                                }
+
+                                // IMAGE OR FILE ATTACHMENT BLOCK
+                                media-col := VerticalLayout {
+                                    visible: parent.is-media;
+                                    x: 10px; y: 8px; width: parent.width - 20px;
+                                    spacing: 8px;
+
+                                    if blk.kind == 5 : Rectangle {
+                                        height: blk.thumb.height > 0 ? min(220px, max(96px, blk.thumb.height * 1px)) : 72px;
+                                        border-radius: 8px; background: C.surface;
+                                        border-width: 1px; border-color: C.line; clip: true;
+                                        if blk.thumb.width > 0 : Image {
+                                            x: 6px; y: 6px; width: parent.width - 12px; height: parent.height - 12px;
+                                            source: blk.thumb; image-fit: contain;
+                                        }
+                                        if blk.thumb.width == 0 : T {
+                                            x: 0px; y: 0px; width: parent.width; height: parent.height;
+                                            text: "Memuat pratinjau gambar…"; font-size: 11.5px; color: C.muted;
+                                            horizontal-alignment: center; vertical-alignment: center;
+                                        }
+                                        TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.select-block(blk.index); root.preview-att(blk.att-id); }
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 8px; cross-axis-alignment: center;
+                                        Rectangle {
+                                            height: 24px; width: max(42px, ext-t.preferred-width + 12px);
+                                            border-radius: 5px;
+                                            background: blk.kind == 5 ? C.pale : (C.dark ? #1f2a33 : #e6eff7);
+                                            border-width: 1px;
+                                            border-color: blk.kind == 5 ? C.teal : (C.dark ? #355166 : #bfd4e8);
+                                            ext-t := Mono {
+                                                x: 0px; y: 0px; width: parent.width; height: parent.height;
+                                                text: blk.ext-badge; font-size: 9.5px; font-weight: 700;
+                                                color: blk.kind == 5 ? C.teal : (C.dark ? #8ac4f4 : #1d4ed8);
+                                                horizontal-alignment: center; vertical-alignment: center;
+                                            }
+                                        }
+                                        VerticalLayout {
+                                            horizontal-stretch: 1; spacing: 1px;
+                                            T { text: blk.caption; font-size: 12px; font-weight: 600; color: C.ink; overflow: elide; }
+                                            Mono {
+                                                text: blk.size-label + (blk.encrypted ? " · Terenkripsi di Vault" : "");
+                                                font-size: 9.5px; color: blk.encrypted ? C.amber-fg : C.muted;
+                                            }
+                                        }
+                                        Btn {
+                                            height: 26px; label: blk.kind == 5 ? "Lihat" : "Pratinjau";
+                                            clicked => { root.preview-att(blk.att-id); }
+                                        }
+                                        if blk.kind == 5 : Btn {
+                                            height: 26px; label: "Salin Gambar";
+                                            clicked => { root.copy-att-image(blk.att-id); }
+                                        }
+                                        if blk.kind == 6 : Btn {
+                                            height: 26px; label: "Buka";
+                                            clicked => { root.open-att(blk.att-id); }
+                                        }
+                                        Btn {
+                                            height: 26px; quiet: true; label: "Simpan…";
+                                            clicked => { root.save-att-as(blk.att-id); }
+                                        }
+                                        Btn {
+                                            height: 26px; width: 26px; danger: true;
+                                            glyph: @image-url("icons/delete.svg");
+                                            clicked => { root.remove-block(blk.index); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Compact bottom options panel (Task checkable, Reminder, Label)
+            Rectangle {
+                border-radius: 9px; background: C.subtle;
+                border-width: 1px; border-color: C.line;
+                height: opt-col.preferred-height;
+                opt-col := VerticalLayout {
+                    x: 0px; y: 0px; width: parent.width;
+                    padding-left: 12px; padding-right: 12px; padding-top: 8px; padding-bottom: 8px;
+                    spacing: 6px;
+                    HorizontalLayout {
+                        height: 26px; spacing: 8px; cross-axis-alignment: center;
+                        T { text: "Sebagai tugas"; font-size: 11.5px; font-weight: 600; }
+                        Toggle { on: root.draft-checkable; toggle => { root.draft-checkable = !root.draft-checkable; root.edited(); } }
+                        Rectangle { width: 1px; height: 16px; background: C.line; }
+                        T { text: "Pengingat"; font-size: 11.5px; font-weight: 600; }
+                        Toggle { on: root.draft-remind; toggle => { root.draft-remind = !root.draft-remind; root.edited(); } }
+                        if !root.draft-remind : Field {
+                            height: 24px; width: 92px; value <=> root.draft-due-text;
+                            hint: "Tgl"; edited => { root.edited(); }
+                        }
+                        if root.draft-remind : Field {
+                            height: 24px; width: 88px; value <=> root.draft-due-text;
+                            hint: "yyyy-mm-dd"; edited => { root.edited(); }
+                        }
+                        if root.draft-remind : Field {
+                            height: 24px; width: 58px; value <=> root.draft-time-text;
+                            hint: "HH:MM"; edited => { root.edited(); }
+                        }
+                        MiniOpt { label: "Tanpa"; active: root.draft-due-text == "" && !root.draft-remind; clicked => { root.set-due-preset("none"); } }
+                        MiniOpt { label: "Hari ini"; clicked => { root.set-due-preset("today"); } }
+                        MiniOpt { label: "Besok"; clicked => { root.set-due-preset("tomorrow"); } }
+                        MiniOpt { label: "+3 hr"; clicked => { root.set-due-preset("+3h"); } }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    HorizontalLayout {
+                        height: 26px; spacing: 6px; cross-axis-alignment: center;
+                        T { text: "Label"; font-size: 11.5px; font-weight: 600; width: 38px; }
+                        Field {
+                            height: 24px; width: 120px; value <=> root.draft-tag;
+                            hint: "Bebas…"; edited => { root.edited(); }
+                        }
+                        for tg in ["Kerja", "Pribadi", "Ide", "Rapat", "Belajar"] : MiniOpt {
+                            label: tg; active: root.draft-tag == tg;
+                            clicked => { root.set-tag-preset(tg); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        if root.draft-vaulted && !root.vault-configured : T {
+                            text: "Password Vault akan diminta saat menyimpan.";
+                            font-size: 10.5px; color: C.amber-fg;
+                        }
+                    }
+                }
+            }
+
+            if root.form-error != "" : T {
+                text: root.form-error; color: C.coral; font-size: 11.5px; wrap: word-wrap;
+            }
+
+            // Footer actions
+            HorizontalLayout {
+                height: 32px; spacing: 8px; cross-axis-alignment: center;
+                Btn { height: 28px; quiet: true; label: "Salin"; glyph: @image-url("icons/copy.svg"); clicked => { root.copy-note(); } }
+                Btn { height: 28px; quiet: true; label: "Ekspor .md"; clicked => { root.export-md(); } }
+                Rectangle { horizontal-stretch: 1; }
+                Btn { height: 30px; label: "Batal"; clicked => { root.close-attempt(); } }
+                Btn { height: 30px; primary: true; label: "Simpan"; clicked => { root.save(); } }
+            }
+        }
+    }
+}
+
+export component AttachmentPreviewModal inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <string> badge;
+    in property <bool> is-image: false;
+    in property <image> preview-image;
+    in property <string> preview-text;
+
+    callback copy-image();
+    callback open-external();
+    callback save-as();
+    callback close();
+
+    x: 0px; y: 0px; width: 100%; height: 100%;
+    background: C.dark ? #000000bd : #12171a80;
+    TouchArea { clicked => { root.close(); } }
+
+    Panel {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: min(820px, parent.width - 36px);
+        height: min(640px, parent.height - 36px);
+        border-radius: 11px; clip: true;
+        TouchArea {}
+
+        VerticalLayout {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            padding: 16px; spacing: 10px;
+            HorizontalLayout {
+                height: 34px; spacing: 10px; cross-axis-alignment: center;
+                Rectangle {
+                    height: 24px; width: max(46px, b-t.preferred-width + 14px);
+                    border-radius: 5px; background: C.pale;
+                    border-width: 1px; border-color: C.teal;
+                    b-t := Mono {
+                        x: 0px; y: 0px; width: parent.width; height: parent.height;
+                        text: root.badge; font-size: 9.5px; font-weight: 700; color: C.teal;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1; spacing: 1px;
+                    T { text: root.title; font-size: 14px; font-weight: 650; overflow: elide; }
+                    Mono { text: root.subtitle; font-size: 10px; color: C.muted; }
+                }
+                Btn { quiet: true; width: 28px; height: 28px; glyph: @image-url("icons/close.svg"); clicked => { root.close(); } }
+            }
+            Rectangle { height: 1px; background: C.line; }
+
+            // Visual preview image (for images, PDF thumbnails, PPTX/DOCX covers)
+            if root.preview-image.width > 0 : Rectangle {
+                vertical-stretch: root.preview-text == "" ? 1 : 0;
+                height: root.preview-text == "" ? self.preferred-height : 240px;
+                border-radius: 8px; background: C.subtle;
+                border-width: 1px; border-color: C.line; clip: true;
+                Image {
+                    x: 8px; y: 8px; width: parent.width - 16px; height: parent.height - 16px;
+                    source: root.preview-image; image-fit: contain;
+                }
+            }
+
+            // Text / slide / paragraph preview
+            if root.preview-text != "" : Rectangle {
+                vertical-stretch: 1;
+                border-radius: 8px; background: C.subtle;
+                border-width: 1px; border-color: C.line; clip: true;
+                ScrollView {
+                    x: 0px; y: 0px; width: parent.width; height: parent.height;
+                    VerticalLayout {
+                        padding: 14px; alignment: start;
+                        Text {
+                            text: root.preview-text;
+                            font-family: "Cascadia Mono"; font-size: 11.5px;
+                            color: C.ink; wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                height: 32px; spacing: 8px; cross-axis-alignment: center;
+                if root.is-image : Btn {
+                    height: 30px; label: "Salin Gambar";
+                    glyph: @image-url("icons/copy.svg");
+                    clicked => { root.copy-image(); }
+                }
+                Btn {
+                    height: 30px; label: "Simpan Salinan…";
+                    clicked => { root.save-as(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Btn {
+                    height: 30px; label: "Tutup";
+                    clicked => { root.close(); }
+                }
+                Btn {
+                    height: 30px; primary: true; label: "Buka di Aplikasi Default";
+                    glyph: @image-url("icons/launch.svg");
+                    clicked => { root.open-external(); }
+                }
+            }
+        }
+    }
+}
+
+export component VaultPasswordModal inherits Rectangle {
+    in property <int> mode: 1; // 1=Setup, 2=Unlock, 3=Change
+    in-out property <string> old-password;
+    in-out property <string> password;
+    in-out property <string> confirm-password;
+    in property <string> error-text;
+
+    callback submit();
+    callback cancel();
+
+    x: 0px; y: 0px; width: 100%; height: 100%;
+    background: C.dark ? #000000b5 : #12171a70;
+    TouchArea {}
+
+    Panel {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: min(410px, parent.width - 32px);
+        height: vm-col.preferred-height;
+        border-radius: 12px;
+
+        vm-col := VerticalLayout {
+            x: 0px; y: 0px; width: parent.width;
+            padding: 22px; spacing: 12px;
+
+            HorizontalLayout {
+                spacing: 10px; cross-axis-alignment: center;
+                Rectangle {
+                    width: 36px; height: 36px; border-radius: 10px;
+                    background: C.amber-bg; border-width: 1px; border-color: C.amber;
+                    Image { width: 17px; height: 17px; source: @image-url("icons/lock.svg"); colorize: C.amber-fg; }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1; spacing: 2px;
+                    T {
+                        font-size: 15.5px; font-weight: 700;
+                        text: root.mode == 1 ? "Atur Password Vault" : (root.mode == 2 ? "Buka Vault" : "Ganti Password Vault");
+                    }
+                    T {
+                        font-size: 11px; color: C.muted; wrap: word-wrap;
+                        text: root.mode == 1 ? "Wajib diatur sebelum menyimpan catatan terenkripsi ke Vault." :
+                            (root.mode == 2 ? "Masukkan password untuk mengakses catatan di dalam Vault." :
+                            "Masukkan password lama dan password baru (minimal 4 karakter).");
+                    }
+                }
+            }
+
+            if root.mode == 3 : VerticalLayout {
+                spacing: 4px;
+                T { text: "Password lama"; font-size: 11.5px; font-weight: 600; }
+                Rectangle {
+                    height: 34px; border-radius: 7px; background: C.subtle;
+                    border-width: 1px; border-color: old-pw.has-focus ? C.teal : C.line;
+                    old-pw := TextInput {
+                        x: 10px; y: 0px; width: parent.width - 20px; height: parent.height;
+                        text <=> root.old-password; font-size: 13px; color: C.ink;
+                        input-type: InputType.password; single-line: true; vertical-alignment: center;
+                    }
+                }
+            }
+
+            VerticalLayout {
+                spacing: 4px;
+                T { text: root.mode == 3 ? "Password baru" : "Password"; font-size: 11.5px; font-weight: 600; }
+                Rectangle {
+                    height: 34px; border-radius: 7px; background: C.subtle;
+                    border-width: 1px; border-color: pw-in.has-focus ? C.teal : C.line;
+                    pw-in := TextInput {
+                        x: 10px; y: 0px; width: parent.width - 20px; height: parent.height;
+                        text <=> root.password; font-size: 13px; color: C.ink;
+                        input-type: InputType.password; single-line: true; vertical-alignment: center;
+                        init => { self.focus(); }
+                        accepted => { if (root.mode == 2) { root.submit(); } }
+                    }
+                }
+            }
+
+            if root.mode == 1 || root.mode == 3 : VerticalLayout {
+                spacing: 4px;
+                T { text: "Konfirmasi password"; font-size: 11.5px; font-weight: 600; }
+                Rectangle {
+                    height: 34px; border-radius: 7px; background: C.subtle;
+                    border-width: 1px; border-color: pw2-in.has-focus ? C.teal : C.line;
+                    pw2-in := TextInput {
+                        x: 10px; y: 0px; width: parent.width - 20px; height: parent.height;
+                        text <=> root.confirm-password; font-size: 13px; color: C.ink;
+                        input-type: InputType.password; single-line: true; vertical-alignment: center;
+                        accepted => { root.submit(); }
+                    }
+                }
+            }
+
+            if root.error-text != "" : T {
+                text: root.error-text; color: C.coral; font-size: 11.5px; wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                height: 32px; spacing: 8px; alignment: end;
+                Btn { height: 30px; label: "Batal"; clicked => { root.cancel(); } }
+                Btn {
+                    height: 30px; primary: true;
+                    label: root.mode == 1 ? "Simpan Password" : (root.mode == 2 ? "Buka Vault" : "Ubah Password");
+                    clicked => { root.submit(); }
+                }
+            }
+        }
+    }
+}

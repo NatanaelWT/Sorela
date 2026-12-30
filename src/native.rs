@@ -948,6 +948,20 @@ pub fn pick_mft_save_path(default_name: &str) -> Result<Option<String>> {
     pick_file_save_ext(default_name, w!("MFT Dump (*.mft)\0*.mft\0Semua file (*.*)\0*.*\0"), w!("mft"))
 }
 
+pub fn pick_image_open_path() -> Result<Option<String>> {
+    pick_file_open_ext(w!("Gambar (*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp)\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp\0Semua file (*.*)\0*.*\0"))
+}
+
+pub fn pick_any_file_open_path() -> Result<Option<String>> {
+    pick_file_open_ext(w!("Semua file (*.*)\0*.*\0Dokumen (*.pdf;*.pptx;*.docx;*.xlsx;*.txt;*.md)\0*.pdf;*.pptx;*.docx;*.xlsx;*.txt;*.md\0"))
+}
+
+pub fn pick_any_file_save_path(default_name: &str, ext: &str) -> Result<Option<String>> {
+    let ext_w: Vec<u16> = ext.encode_utf16().chain(std::iter::once(0)).collect();
+    let def_ptr = if ext.is_empty() { std::ptr::null() } else { ext_w.as_ptr() };
+    pick_file_save_ext(default_name, w!("Semua file (*.*)\0*.*\0"), def_ptr)
+}
+
 pub fn save_note_file(title: &str, content: &str) -> Result<Option<String>> {
     let sanitized: String = title
         .chars()
