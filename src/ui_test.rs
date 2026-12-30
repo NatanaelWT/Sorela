@@ -743,6 +743,73 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
             73 => {
                 snapshot(&ui, "v29-rich-note-light");
                 ui.invoke_command("discard-note".into());
+                // v0.30.0 Jaringan: Light 1280x720 + Tools Hub card
+                ui.invoke_navigate(14);
+            }
+            74 => {
+                snapshot(&ui, "v30-tools-hub-light");
+                ui.invoke_navigate(16);
+                ui.set_net_tab(0);
+            }
+            75 => {
+                snapshot(&ui, "v30-net-summary-light");
+                ui.set_net_tab(1);
+            }
+            76 => {
+                snapshot(&ui, "v30-net-flows-light");
+                ui.set_net_tab(3);
+            }
+            77 => {
+                snapshot(&ui, "v30-net-devices-light");
+                ui.invoke_net_request_consent("conn-hpb-sim".into());
+            }
+            78 => {
+                snapshot(&ui, "v30-net-consent-modal");
+                ui.invoke_net_cancel_consent();
+                ui.set_net_tab(5);
+                let pkts = ui.get_net_packets();
+                assert!(pkts.row_count() >= 1);
+                let first_id = pkts.row_data(0).unwrap().id;
+                ui.invoke_net_select_packet(first_id);
+            }
+            79 => {
+                snapshot(&ui, "v30-net-packets-hex-light");
+                ui.set_net_tab(6);
+            }
+            80 => {
+                snapshot(&ui, "v30-net-history-light");
+                ui.window().set_size(slint::LogicalSize::new(940., 644.));
+                ui.invoke_set_theme_mode(1);
+                ui.set_net_tab(0);
+            }
+            81 => {
+                snapshot(&ui, "v30-net-summary-dark-940");
+                ui.set_net_tab(2);
+            }
+            82 => {
+                snapshot(&ui, "v30-net-hotspot-dark-940");
+                ui.set_net_tab(4);
+            }
+            83 => {
+                snapshot(&ui, "v30-net-domains-dark-940");
+                ui.set_net_disc_provider("OpenAI · gpt-4o-mini · https://api.openai.com/v1".into());
+                ui.set_net_disc_purpose("Menjelaskan nama tujuan pada koneksi HP A".into());
+                ui.set_net_disc_summary("HP A · UDP · Port 443".into());
+                ui.set_net_disc_snippet("media.example (sni)".into());
+                ui.set_net_disc_local("Nama asli HP, IP, MAC, isi HEX, dan arsip lainnya.".into());
+                ui.set_net_disclosure_open(true);
+            }
+            84 => {
+                snapshot(&ui, "v30-net-ai-disclosure-modal");
+                ui.set_net_disclosure_open(false);
+                // Test stop recording keeps hotspot ON!
+                ui.invoke_net_stop_recording();
+                assert_eq!(ui.get_net_active_count(), 0);
+                assert!(ui.get_net_hotspot_on());
+                ui.invoke_navigate(13);
+            }
+            85 => {
+                snapshot(&ui, "v30-ai-privacy-dark-940");
                 let a = state.borrow();
                 let saved = Settings::read(&a.dir).unwrap();
                 assert_eq!(saved.windows, a.prefs.windows);

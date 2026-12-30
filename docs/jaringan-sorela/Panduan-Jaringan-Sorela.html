@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Simulasi Jaringan Sorela (data rekaan)</title>
+<style>
+:root{--bg:#0b0f12;--panel:#12181d;--sub:#161d23;--line:#243038;--ink:#e8eef2;--muted:#8a99a4;--teal:#2dd4b4;--amber:#f5b45a;--red:#f87171;--blue:#60a5fa;--pink:#f472b6}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 "Segoe UI",system-ui,sans-serif}
+.wrap{max-width:1100px;margin:0 auto;padding:20px}
+h1{font-size:20px;margin:0 0 4px}
+.note{color:var(--muted);font-size:12.5px;margin-bottom:14px}
+.banner{background:#1d1708;border:1px solid #4a3a12;color:#f3d89a;padding:8px 12px;border-radius:8px;font-size:12.5px;margin-bottom:14px}
+.app{background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.head{display:flex;gap:10px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.pill{padding:3px 10px;border-radius:99px;font-size:12px;border:1px solid var(--line);background:var(--sub)}
+.pill.rec{border-color:var(--teal);color:var(--teal)}
+.pill.off{color:var(--muted)}
+.sp{flex:1}
+.tabs{display:flex;gap:4px;padding:8px 10px;border-bottom:1px solid var(--line);overflow:auto}
+.tab{background:none;border:1px solid transparent;color:var(--muted);padding:6px 12px;border-radius:7px;cursor:pointer;font:inherit;white-space:nowrap}
+.tab:hover{background:var(--sub)}
+.tab.on{background:#10302b;color:var(--teal);border-color:#1d5a50}
+.body{padding:16px;min-height:360px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
+.card{background:var(--sub);border:1px solid var(--line);border-radius:9px;padding:12px}
+.card h3{margin:0 0 6px;font-size:12px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.04em}
+.big{font-size:22px;font-weight:650}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line)}
+th{color:var(--muted);font-weight:600;font-size:12px}
+tr.sel{background:#10302b}
+tr.click{cursor:pointer}
+tr.click:hover{background:var(--sub)}
+button.b{background:var(--sub);color:var(--ink);border:1px solid var(--line);padding:6px 12px;border-radius:7px;cursor:pointer;font:inherit}
+button.b:hover{border-color:var(--teal)}
+button.b.p{background:#0f6f5f;border-color:#18907d}
+button.b.d{color:var(--red);border-color:#5b2626}
+button.b:disabled{opacity:.45;cursor:not-allowed}
+.tag{font-size:11.5px;padding:2px 8px;border-radius:5px;border:1px solid var(--line)}
+.tag.ok{color:var(--teal);border-color:#1d5a50}
+.tag.warn{color:var(--amber);border-color:#5a4513}
+.tag.no{color:var(--muted)}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+.hex{font:12px/1.55 Consolas,"Cascadia Mono",monospace;background:#0a0e11;border:1px solid var(--line);border-radius:8px;padding:10px;overflow:auto;white-space:pre}
+.bar{height:10px;border-radius:5px;background:var(--line);overflow:hidden}
+.bar i{display:block;height:100%;background:var(--teal)}
+.chart{display:flex;align-items:flex-end;gap:3px;height:90px;margin-top:8px}
+.chart b{flex:1;background:var(--teal);opacity:.85;border-radius:2px 2px 0 0;min-height:2px}
+.chart b.a{background:var(--blue)}
+.modal{position:fixed;inset:0;background:#000a;display:none;align-items:center;justify-content:center;padding:16px;z-index:9}
+.modal.on{display:flex}
+.dlg{background:var(--panel);border:1px solid var(--line);border-radius:12px;max-width:520px;width:100%;padding:18px}
+.dlg h2{margin:0 0 8px;font-size:16px}
+.quote{border-left:3px solid var(--amber);padding:6px 10px;background:#1d1708;border-radius:0 6px 6px 0;margin:10px 0;font-size:13px}
+.chat{background:var(--sub);border:1px solid var(--line);border-radius:9px;padding:12px;margin-top:10px}
+.chat p{margin:4px 0}
+.me{color:var(--muted)}
+.empty{color:var(--muted);padding:20px;text-align:center}
+.log{font:12px Consolas,monospace;color:var(--muted);max-height:110px;overflow:auto;border-top:1px solid var(--line);padding:8px 14px}
+label.sw{display:inline-flex;gap:8px;align-items:center;cursor:pointer}
+@media (max-width:640px){.body{padding:10px}}
+</style>
+</head>
+<body>
+<div class="wrap" id="simulasi">
+<h1>Simulasi panel Jaringan Sorela</h1>
+<div class="note">Pendamping <a style="color:var(--teal)" href="./RENCANA-IMPLEMENTASI.md">RENCANA-IMPLEMENTASI.md</a>. Warna dan tata letak final Slint tetap harus diperiksa setelah implementasi.</div>
+<div class="banner">Semua data di halaman ini rekaan dan hanya hidup di tab ini. Tidak ada koneksi jaringan, layanan perekam, berkas pribadi, atau penyedia AI. <code>media.example</code> dan <code>203.0.113.20</code> adalah alamat dokumentasi fiktif.</div>
+
+<div class="app">
+  <div class="head">
+    <b>Jaringan</b>
+    <span class="pill" id="pSvc"></span>
+    <span class="pill" id="pRec"></span>
+    <span class="pill" id="pHs"></span>
+    <span class="sp"></span>
+    <button class="b" id="btnStop">Hentikan perekaman</button>
+    <button class="b" id="btnReset">Atur ulang</button>
+  </div>
+  <div class="tabs" id="tabs"></div>
+  <div class="body" id="view"></div>
+  <div class="log" id="log"></div>
+</div>
+</div>
+
+<div class="modal" id="mPerm"><div class="dlg">
+  <h2>Konfirmasi izin perangkat</h2>
+  <div id="permWho" style="margin-bottom:8px"></div>
+  <div class="quote" id="permText"></div>
+  <div class="row" style="justify-content:flex-end;margin:12px 0 0">
+    <button class="b" id="permNo">Batal</button>
+    <button class="b p" id="permYes">Konfirmasi izin dan mulai</button>
+  </div>
+</div></div>
+
+<div class="modal" id="mAi"><div class="dlg">
+  <h2>Kirim cuplikan ke penyedia eksternal?</h2>
+  <table>
+    <tr><td>Penyedia dan model</td><td>Penyedia Demo · Model A · api.example</td></tr>
+    <tr><td>Tujuan</td><td>Menjelaskan nama tujuan pada koneksi HP A</td></tr>
+    <tr><td>Ringkasan</td><td>HP A · UDP · Port 443</td></tr>
+    <tr><td>Tambahan diminta</td><td><code>media.example</code></td></tr>
+    <tr><td>Tetap di laptop</td><td>Nama asli HP, IP, MAC, isi paket, arsip lainnya</td></tr>
+  </table>
+  <div class="row" style="justify-content:flex-end;margin:12px 0 0">
+    <button class="b" id="aiSummary">Gunakan ringkasan saja</button>
+    <button class="b p" id="aiOnce">Kirim cuplikan ini sekali</button>
+  </div>
+</div></div>
+
+<script>
+const $=s=>document.querySelector(s);
+const TABS=["Ringkasan","Koneksi","Hotspot","Perangkat","Aktivitas web","Packet Analyzer","Riwayat"];
+let S,tab=0,selDev="A",selPkt=0,aiMode="";
+function init(){
+  S={svc:true,hs:true,rec:true,laptop:true,
+    dev:{A:{name:"HP A",ip:"192.168.137.12",mac:"AA:BB:CC:00:00:0A",perm:true,rx:480,tx:36,since:"12 mnt"},
+         B:{name:"HP B",ip:"192.168.137.15",mac:"AA:BB:CC:00:00:0B",perm:false,rx:90,tx:8,since:"9 mnt"}},
+    quota:2.4,logs:[]};
+  tab=0;selDev="A";aiMode="";log("Simulasi dimulai. Layanan siap, laptop merekam, HP A berizin, HP B tamu.");
+}
+function log(m){S.logs.unshift(new Date().toLocaleTimeString("id-ID")+"  "+m);$("#log").innerHTML=S.logs.slice(0,30).map(x=>"<div>"+x+"</div>").join("")}
+function head(){
+  $("#pSvc").textContent="Layanan: "+(S.svc?"siap":"tidak terpasang");$("#pSvc").className="pill "+(S.svc?"":"off");
+  const n=(S.rec&&S.laptop?1:0)+Object.values(S.dev).filter(d=>d.perm&&S.hs&&S.rec).length;
+  $("#pRec").textContent=S.rec&&n?"Merekam · "+n+" sesi":"Tidak merekam";$("#pRec").className="pill "+(S.rec&&n?"rec":"off");
+  $("#pHs").textContent="Hotspot: "+(S.hs?"nyala":"mati");
+  $("#btnStop").disabled=!(S.rec&&n);
+}
+function tabs(){$("#tabs").innerHTML=TABS.map((t,i)=>`<button class="tab ${i==tab?"on":""}" data-i="${i}">${t}</button>`).join("");
+  document.querySelectorAll(".tab").forEach(b=>b.onclick=()=>{tab=+b.dataset.i;render()})}
+function chart(){let h="";for(let i=0;i<40;i++){const v=20+Math.round(55*Math.abs(Math.sin(i/3.1))+(i>22&&i<28?30:0));h+=`<b class="${i%7==0?"a":""}" style="height:${Math.min(v,100)}%"></b>`}return h}
+const V=[
+()=>{const d=S.dev,tot=(S.laptop?120:0)+(d.A.perm?d.A.rx:0);
+ return `<div class="grid">
+ <div class="card"><h3>Unduh</h3><div class="big">${S.rec?"48.2":"0.0"} Mbps</div></div>
+ <div class="card"><h3>Unggah</h3><div class="big">${S.rec?"6.1":"0.0"} Mbps</div></div>
+ <div class="card"><h3>Terukur (sesi ini)</h3><div class="big">${tot} MB</div><div class="note">Hanya sumber berizin. Trafik tamu tidak dihitung ke detail.</div></div>
+ <div class="card"><h3>Kuota paket</h3><div class="big">${S.quota.toFixed(1)} / 10 GB</div><div class="bar"><i style="width:${S.quota*10}%"></i></div></div></div>
+ <div class="card" style="margin-top:10px"><h3>Grafik langsung</h3><div class="chart">${chart()}</div>
+ <div class="note">Biru = unggah, hijau = unduh. Trafik hotspot yang sudah dihitung di adaptor internet tidak dijumlahkan ulang.</div></div>`},
+()=>`<div class="note">Laptop dikelompokkan per aplikasi bila dikenali. Perangkat hotspot hanya menampilkan nama perangkat, tanpa menebak aplikasi di HP.</div>
+ <table><tr><th>Sumber</th><th>Aplikasi</th><th>Tujuan</th><th>Proto</th><th>Volume</th></tr>
+ <tr><td>Laptop</td><td>browser.exe</td><td>203.0.113.20:443</td><td>TCP</td><td>74 MB</td></tr>
+ <tr><td>Laptop</td><td>sync.exe</td><td>203.0.113.44:443</td><td>TCP</td><td>31 MB</td></tr>
+ <tr><td>Laptop</td><td><span class="tag no">tidak dikenali</span></td><td>198.51.100.7:53</td><td>UDP</td><td>0.4 MB</td></tr>
+ ${S.dev.A.perm&&S.hs?`<tr><td>HP A</td><td><span class="tag no">tidak ditebak</span></td><td>203.0.113.20:443</td><td>UDP</td><td>${S.dev.A.rx} MB</td></tr>`:""}
+ ${S.dev.B.perm&&S.hs?`<tr><td>HP B</td><td><span class="tag no">tidak ditebak</span></td><td>203.0.113.20:443</td><td>UDP</td><td>${S.dev.B.rx} MB</td></tr>`:""}</table>
+ ${S.dev.B.perm?"":'<div class="note" style="margin-top:8px">HP B tidak berizin: tujuan dan paketnya tidak direkam.</div>'}`,
+()=>`<div class="row"><label class="sw"><input type="checkbox" id="hsT" ${S.hs?"checked":""}> Hotspot ${S.hs?"nyala":"mati"}</label>
+ <span class="tag ok">Status dari Windows</span></div>
+ <div class="grid"><div class="card"><h3>Klien</h3><div class="big">${S.hs?2:0}</div></div>
+ <div class="card"><h3>Menyalakan hotspot</h3>Tidak memberi izin merekam perangkat yang bergabung.</div>
+ <div class="card"><h3>Mematikan hotspot</h3>Mengakhiri semua sesi klien. Sesi laptop tetap sesuai pengaturannya.</div></div>
+ <div class="row" style="margin-top:10px"><label class="sw"><input type="checkbox" id="lapT" ${S.laptop?"checked":""}> Pantau laptop ini saat Sorela dibuka</label></div>
+ <div class="note">Tombol <b>Hentikan perekaman</b> tidak mematikan hotspot atau memutus internet.</div>`,
+()=>{const rows=Object.entries(S.dev).map(([k,d])=>`<tr class="click ${k==selDev?"sel":""}" data-k="${k}"><td>${d.name}</td><td>${d.ip}</td><td>${d.mac}</td><td>${S.hs?d.since:"-"}</td>
+ <td>${d.perm&&S.hs?'<span class="tag ok">Merekam</span>':'<span class="tag warn">Dasar</span>'}</td><td>${S.hs?d.rx+" / "+d.tx+" MB":"-"}</td></tr>`).join("");
+ const d=S.dev[selDev];
+ return `<table><tr><th>Nama</th><th>IP</th><th>MAC</th><th>Durasi</th><th>Status</th><th>Terima / Kirim</th></tr>${rows}</table>
+ <div class="row" style="margin-top:12px">${d.perm?`<button class="b d" id="revoke">Cabut izin ${d.name}</button>`:`<button class="b p" id="grant">Catat izin ${d.name}…</button>`}
+ <span class="note">Mencabut izin menghentikan perekaman perangkat itu tanpa memutus Wi-Fi.</span></div>`},
+()=>`<div class="note">Domain adalah pengamatan, bukan bukti kunjungan. Pramuat DNS dan layanan latar bisa ikut muncul.</div>
+ <table><tr><th>Waktu</th><th>Sumber</th><th>Nama</th><th>Jenis bukti</th><th>Kepastian</th></tr>
+ <tr><td>10:15:03</td><td>Laptop</td><td>api.example</td><td>DNS</td><td><span class="tag warn">perkiraan</span></td></tr>
+ ${S.dev.A.perm&&S.hs?`<tr><td>10:15:03</td><td>HP A</td><td>media.example</td><td>Nama server (SNI)</td><td><span class="tag ok">terlihat</span></td></tr>
+ <tr><td>10:16:40</td><td>HP A</td><td>203.0.113.77</td><td>Hanya IP</td><td><span class="tag no">domain tidak terlihat</span></td></tr>`:'<tr><td colspan=5 class="empty">Tidak ada data web perangkat hotspot berizin.</td></tr>'}</table>
+ <div class="note" style="margin-top:8px">HTTPS menyembunyikan isi dan jalur halaman. ECH dapat menyembunyikan nama server. Dicatat sebagai <b>Tidak terlihat</b> bila tidak ada bukti.</div>`,
+()=>{if(!(S.dev.A.perm&&S.hs&&S.rec))return '<div class="empty">Packet Analyzer kosong: tidak ada sesi perangkat berizin yang direkam.</div>';
+ const P=[{n:1041,t:"10:15:02.870",s:"192.168.137.12",d:"203.0.113.20",p:"UDP",l:1250,c:128,hx:"45 00 04 E2 8A 11 40 00 40 11 00 00 C0 A8 89 0C CB 00 71 14 C3 50 01 BB 04 CE 00 00"},
+ {n:1042,t:"10:15:03.011",s:"192.168.137.12",d:"203.0.113.20",p:"UDP",l:1250,c:128,hx:"45 00 04 E2 8A 12 40 00 40 11 00 00 C0 A8 89 0C CB 00 71 14 C3 50 01 BB 04 CE 00 00"},
+ {n:1043,t:"10:15:03.140",s:"203.0.113.20",d:"192.168.137.12",p:"UDP",l:60,c:60,hx:"45 00 00 3C 11 22 00 00 39 11 00 00 CB 00 71 14 C0 A8 89 0C 01 BB C3 50 00 28 00 00"}];
+ const p=P[selPkt],trunc=p.c<p.l;
+ return `<table><tr><th>#</th><th>Waktu</th><th>Sumber</th><th>Tujuan</th><th>Proto</th><th>Asli</th><th>Terekam</th></tr>
+ ${P.map((x,i)=>`<tr class="click ${i==selPkt?"sel":""}" data-i="${i}"><td>${x.n}</td><td>${x.t}</td><td>${x.s}</td><td>${x.d}</td><td>${x.p}</td><td>${x.l} B</td><td>${x.c} B ${x.c<x.l?'<span class="tag warn">Terpotong</span>':""}</td></tr>`).join("")}</table>
+ <div class="card" style="margin-top:10px"><h3>Paket ${p.n} · ${p.p} · port 443</h3>
+ <div class="note">Nomor port saja tidak memastikan protokol aplikasi. Isi terenkripsi, sehingga halaman atau video tidak bisa ditentukan.</div>
+ <div class="hex">${hex(p.hx)}</div>${trunc?'<div class="note" style="margin-top:6px">Terpotong: panjang asli '+p.l+' B, tersimpan '+p.c+' B (bawaan Packet Monitor 128 B).</div>':""}</div>`},
+()=>`<div class="row"><button class="b p" id="exp">Ekspor PCAPNG…</button><button class="b d" id="del">Hapus rekaman…</button>
+ <span class="note">Dampak ditampilkan sebelum memilih lokasi berkas.</span></div>
+ <table><tr><th>Sesi</th><th>Sumber</th><th>Mulai–akhir</th><th>Paket</th><th>Metadata</th></tr>
+ <tr><td>S-0007</td><td>Laptop</td><td>09:00–sekarang</td><td><span class="tag ok">tersedia (1 jam 7 mnt)</span></td><td>30 hari</td></tr>
+ <tr><td>S-0008</td><td>HP A</td><td>10:03–sekarang</td><td><span class="tag ok">tersedia</span></td><td>30 hari</td></tr>
+ <tr><td>S-0005</td><td>HP C (lama)</td><td>kemarin 14:00–15:10</td><td><span class="tag warn">sebagian tertimpa</span></td><td>30 hari</td></tr>
+ <tr><td>S-0001</td><td>HP A</td><td>3 hari lalu</td><td><span class="tag no">kedaluwarsa</span></td><td>30 hari</td></tr></table>
+ <div class="note" style="margin-top:8px">Setelah paket tertimpa atau kedaluwarsa, ringkasan koneksi tetap bisa dilihat tetapi paketnya tidak bisa dibuka ulang.</div>
+ <h3 style="margin:16px 0 4px;font-size:14px">Tanya AI</h3>
+ <div class="row"><button class="b" id="q1">Perangkat mana yang banyak memakai internet tadi?</button><button class="b" id="q2">Apa yang diakses HP A?</button></div>
+ <div id="ai"></div>`
+];
+function hex(h){const b=h.split(" ");let o="";for(let i=0;i<b.length;i+=16){const r=b.slice(i,i+16);o+=String(i.toString(16)).padStart(4,"0")+"  "+r.join(" ").padEnd(48)+"  "+r.map(x=>{const c=parseInt(x,16);return c>31&&c<127?String.fromCharCode(c):"."}).join("")+"\n"}return o}
+function aiAns(q){
+ if(q==1)return `<div class="chat"><p class="me">Pengguna: Kenapa internet melambat sekitar 10.15? Perangkat mana yang paling banyak mengunduh?</p>
+ <p>Asisten: Antara 10.10 dan 10.20, HP A menerima 480 MB dan laptop 120 MB. HP A memakai 80% dari 600 MB yang terukur. Puncak terjadi 10.15. Data belum cukup memastikan penyebab lambat karena kapasitas koneksi dan pemakaian tamu tidak terukur.</p>
+ <div class="row"><span class="tag ok">Buka bukti</span><span class="note">2 sesi · grafik 10.10–10.20 · daftar koneksi HP A. 80% hanya untuk dua sumber terukur.</span></div></div>`;
+ return `<div class="chat"><p class="me">Pengguna: Apa yang diakses HP A? Bisa jelaskan paketnya?</p>
+ <p>Asisten: Paket dari HP A menuju port 443 melalui UDP. Port saja belum memastikan protokol aplikasi. Isinya terenkripsi, jadi video atau halaman yang dibuka tidak bisa ditentukan.</p>
+ ${aiMode=="once"?'<p>Dengan cuplikan yang Anda setujui: tujuan <code>media.example</code>. Ini nama server yang terlihat, bukan bukti halaman yang dibuka.</p>':aiMode=="sum"?'<p class="note">Dijawab dari ringkasan saja. Nama domain tetap di laptop.</p>':'<div class="row"><button class="b" id="more">Jelaskan tujuan koneksinya</button></div>'}</div>`}
+function render(){head();tabs();$("#view").innerHTML=V[tab]();bind()}
+function bind(){
+ const g=s=>document.querySelector(s);
+ if(g("#hsT"))g("#hsT").onchange=e=>{S.hs=e.target.checked;log(S.hs?"Hotspot dinyalakan. Klien baru mulai pada status Dasar.":"Hotspot dimatikan. Semua sesi klien berakhir, sesi laptop berlanjut.");render()};
+ if(g("#lapT"))g("#lapT").onchange=e=>{S.laptop=e.target.checked;log(S.laptop?"Pemantauan laptop aktif untuk setiap peluncuran Sorela.":"Pemantauan laptop dimatikan, sesi laptop berhenti.");render()};
+ document.querySelectorAll("tr.click[data-k]").forEach(r=>r.onclick=()=>{selDev=r.dataset.k;render()});
+ document.querySelectorAll("tr.click[data-i]").forEach(r=>r.onclick=()=>{selPkt=+r.dataset.i;render()});
+ if(g("#grant"))g("#grant").onclick=()=>openPerm(selDev);
+ if(g("#revoke"))g("#revoke").onclick=()=>{S.dev[selDev].perm=false;log("Izin "+S.dev[selDev].name+" dicabut. Kembali ke status Dasar, Wi-Fi tetap tersambung.");render()};
+ if(g("#exp"))g("#exp").onclick=()=>log("Ekspor PCAPNG: S-0007 + S-0008, rentang aktual 09:00 sampai sekarang. Paket tertimpa tidak ikut.");
+ if(g("#del"))g("#del").onclick=()=>log("Hapus rekaman: dampak ditampilkan, minta konfirmasi sebelum penghapusan permanen.");
+ if(g("#q1"))g("#q1").onclick=()=>{aiMode="";g("#ai").innerHTML=aiAns(1);log("Tanya AI: ringkasan tersamarkan dikirim otomatis (alias HP A, interval relatif, volume).")};
+ if(g("#q2"))g("#q2").onclick=()=>{aiMode="";g("#ai").innerHTML=aiAns(2);bind2()};
+}
+function bind2(){const m=document.querySelector("#more");if(m)m.onclick=()=>{$("#mAi").classList.add("on")}}
+function openPerm(k){const d=S.dev[k];$("#permWho").innerHTML=`<b>${d.name}</b> · ${d.ip} · ${d.mac}`;
+ $("#permText").textContent=`Saya sudah mendapat izin pemilik ${d.name} untuk merekam koneksi, domain yang terlihat, dan paket utuh selama sambungan ini. Informasi yang dikirim tanpa enkripsi bisa ikut tersimpan. Riwayat disimpan 30 hari. Paket yang belum tertimpa disimpan hingga 48 jam setelah sesi berakhir.`;
+ $("#mPerm").dataset.k=k;$("#mPerm").classList.add("on")}
+$("#permNo").onclick=()=>{$("#mPerm").classList.remove("on");log("Dialog izin dibatalkan. Tidak ada data terperinci yang disimpan.")};
+$("#permYes").onclick=()=>{const k=$("#mPerm").dataset.k;S.dev[k].perm=true;$("#mPerm").classList.remove("on");log("Identitas diperiksa ulang. Sesi "+S.dev[k].name+" dimulai otomatis.");render()};
+$("#aiSummary").onclick=()=>{aiMode="sum";$("#mAi").classList.remove("on");log("Pratinjau ditolak. Jawaban memakai ringkasan saja.");$("#ai").innerHTML=aiAns(2)};
+$("#aiOnce").onclick=()=>{aiMode="once";$("#mAi").classList.remove("on");log("Cuplikan disetujui untuk satu kali pengiriman. Persetujuan tidak dipakai ulang.");$("#ai").innerHTML=aiAns(2)};
+$("#btnStop").onclick=()=>{S.rec=false;log("Perekaman dihentikan. Internet dan hotspot tetap aktif. Membuka jendela tidak memulai ulang.");render()};
+$("#btnReset").onclick=()=>{init();render()};
+init();render();
+</script>
+</body>
+</html>

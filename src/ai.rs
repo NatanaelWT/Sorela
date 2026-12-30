@@ -27,6 +27,7 @@ pub struct AiOptions {
     pub system_prompt: String,
     pub allow_notes: bool,
     pub allow_keylogs: bool,
+    pub allow_network: bool,
     pub confirm_destructive: bool,
     /// 0 = auto-detect from model name
     pub context_window: u32,
@@ -44,6 +45,7 @@ impl Default for AiOptions {
             system_prompt: String::new(),
             allow_notes: true,
             allow_keylogs: false,
+            allow_network: true,
             confirm_destructive: true,
             context_window: 0,
             temperature: 0.4,
@@ -512,9 +514,63 @@ pub fn sorela_tools() -> Vec<ToolSpec> {
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "open_page": { "type": "string", "enum": ["ringkasan", "agenda", "ruang_kerja", "jendela", "audio", "disk", "ketikan", "pengaturan", "ai"] },
+                    "open_page": { "type": "string", "enum": ["ringkasan", "agenda", "ruang_kerja", "jendela", "audio", "disk", "ketikan", "jaringan", "pengaturan", "ai"] },
                     "island_enabled": { "type": "boolean" },
                     "tray": { "type": "boolean" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "network_overview",
+            read_only: true,
+            description: "Baca status layanan jaringan, hotspot Windows, perangkat terhubung, mutu rekaman, dan kapasitas arsip 10 GB (mode baca saja, tersamarkan).",
+            parameters: json!({ "type": "object", "properties": {} }),
+        },
+        ToolSpec {
+            name: "network_usage",
+            read_only: true,
+            description: "Hitung total pemakaian, peringkat, dan persentase trafik antar sumber berizin pada rentang waktu tertentu (dihitung lokal, membedakan sumber tamu tak terukur).",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "minutes": { "type": "integer", "minimum": 1, "maximum": 43200 }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "network_search",
+            read_only: true,
+            description: "Cari sesi, aliran koneksi, atau bukti domain tersamarkan yang masih tersedia dan diizinkan (mode baca saja).",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "kind": { "type": "string", "enum": ["sessions", "flows", "domains"] },
+                    "query": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "network_packet",
+            read_only: true,
+            description: "Periksa ringkasan protokol satu paket terizin secara lokal (menandai terpotong/tertimpa/terenkripsi tanpa membocorkan HEX mentah keluar laptop).",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "packet_id": { "type": "integer" }
+                },
+                "required": ["packet_id"]
+            }),
+        },
+        ToolSpec {
+            name: "network_evidence",
+            read_only: true,
+            description: "Verifikasi referensi bukti lokal agar pengguna dapat membuka sumber sesi/koneksi/paket terkait di panel Jaringan.",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "session_id": { "type": "string" },
+                    "packet_id": { "type": "integer" }
                 }
             }),
         },
@@ -548,7 +604,12 @@ pub fn is_read_only_tool(name: &str, args: &Value) -> bool {
         | "list_agenda"
         | "get_audio_state"
         | "list_workspaces_and_windows"
-        | "get_keylogs" => true,
+        | "get_keylogs"
+        | "network_overview"
+        | "network_usage"
+        | "network_search"
+        | "network_packet"
+        | "network_evidence" => true,
         "control_disk" => args.get("action").and_then(|v| v.as_str()) == Some("summary"),
         _ => false,
     }
@@ -1808,9 +1869,14 @@ mod tests {
         assert_eq!(format_tokens(128_000), "128k");
         assert_eq!(format_tokens(1_048_576), "1.0M");
 
-        assert_eq!(sorela_tools_for_mode(MODE_AGENT).len(), 14);
-        assert_eq!(sorela_tools_for_mode(MODE_PLAN).len(), 6);
-        assert_eq!(sorela_tools_for_mode(MODE_ASK).len(), 6);
+        assert_eq!(sorela_tools_for_mode(MODE_AGENT).len(), 19);
+        assert_eq!(sorela_tools_for_mode(MODE_PLAN).len(), 11);
+        assert_eq!(sorela_tools_for_mode(MODE_ASK).len(), 11);
+        assert!(is_read_only_tool("network_overview", &json!({})));
+        assert!(is_read_only_tool("network_usage", &json!({})));
+        assert!(is_read_only_tool("network_search", &json!({})));
+        assert!(is_read_only_tool("network_packet", &json!({"packet_id": 1})));
+        assert!(is_read_only_tool("network_evidence", &json!({})));
         assert!(is_read_only_tool("list_agenda", &json!({})));
         assert!(is_read_only_tool("control_disk", &json!({"action": "summary"})));
         assert!(!is_read_only_tool("control_disk", &json!({"action": "scan"})));

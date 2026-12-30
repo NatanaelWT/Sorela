@@ -1,6 +1,6 @@
-# Sorela 0.26.0
+# Sorela 0.30.0
 
-*Sela tenang untuk fokus, jendela, dan suara.*
+*Sela tenang untuk fokus, jendela, suara, dan jaringan.*
 
 Aplikasi produktivitas lokal untuk Windows x64 (sebelumnya **RuangKerja**), ditulis dalam Rust dengan antarmuka Slint dan SQLite.
 
@@ -14,6 +14,7 @@ Pasang ke `%LOCALAPPDATA%\Programs\Sorela\Sorela.exe` dan buat shortcut Start Me
 - Di **Pengaturan**, tersedia sakelar **Mulai bersama Windows**, **Tema** (*Terang*, *Gelap*, atau *Otomatis sore 17:30–05:30*), **Jam tenang**, **Sorela Island** (bilah atas penuh `28 px` di Monitor 1 dengan timer kerja, hingga 3 ruang kerja cepat, telemetri `CPU`/`RAM`/`DSK`/`NET`/`GPU`, media SMTC/slot kontekstual pintar, dan shortcut **`Alt + Q`** untuk Chat AI Cepat), **Pembaruan (GitHub Releases)** dengan pengecekan otomatis dan verifikasi SHA-256 sebelum memasang, fitur latar belakang, serta **Keluar dari aplikasi**.
 
 - Di **Ruang Disk** (gaya WizTree, tanpa UAC/Admin), pindai drive (`C:\`, `D:\`, dll.) atau folder pilihan secara paralel memakai Win32 `FindFirstFileExW`. Tersedia tab **Pohon & Peta** (tabel folder + *squarified treemap* berwarna per kategori file dengan hover tooltip & klik ganda untuk *zoom*), **File Terbesar** (500 file terbesar dengan filter ekstensi), **Tipe File** (ringkasan per ekstensi — klik untuk memfilter), **Ekspor CSV**, buka di Explorer, salin path, dan hapus aman ke **Recycle Bin** dengan konfirmasi.
+- Di **Jaringan** (Alat Desktop → **Jaringan**), tersedia 7 tab (**Ringkasan, Koneksi, Hotspot, Perangkat, Aktivitas web, Packet Analyzer, Riwayat**), kontrol/status aktual **Mobile Hotspot Windows**, pemetaan koneksi TCP/UDP laptop (`GetExtendedTcpTable`), izin manual per sambungan klien hotspot, database `network.sqlite3` terpisah dengan arsip paket bergulir **10 GB** (48 jam pascasesi / metadata 30 hari), **HEX viewer**, ekspor **PCAPNG** untuk Wireshark, layanan pendamping terpisah `sorela-network-service.exe` (`scripts/network-service.ps1`), serta 5 alat baca **Asisten AI** dengan penyamaran otomatis dan persetujuan pengiriman satu kali. Lihat `docs/jaringan-sorela/LAPORAN-IMPLEMENTASI.md` untuk matriks kemampuan dan status validasi perangkat fisik.
 
 ## Jendela
 

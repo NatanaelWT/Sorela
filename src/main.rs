@@ -12,6 +12,7 @@ mod island;
 mod layout;
 mod media;
 mod native;
+mod network;
 mod store;
 mod sysmon;
 mod updater;
@@ -469,6 +470,9 @@ struct App {
     note_pending_atts: Vec<i32>,
     note_thumb_cache: HashMap<i32, Option<slint::Image>>,
     att_preview_id: Option<i32>,
+    net: network::NetworkManager,
+    last_net_poll: Instant,
+    net_pending_ai_prompt: String,
 }
 impl App {
     fn info(&mut self, ui: &MainWindow, msg: &str, error: bool) {
@@ -2127,6 +2131,9 @@ impl App {
             self.sync_ai_settings(ui);
             self.sync_ai_view(ui)?;
         }
+        if page == 16 {
+            self.sync_network_ui(ui);
+        }
         self.sync_island_lists();
         Ok(())
     }
@@ -3508,6 +3515,292 @@ impl App {
             ui.set_ai_slash_open(false);
         }
     }
+    fn sync_network_ui(&self, ui: &MainWindow) {
+        let caps = &self.net.caps;
+        let active_cnt = self.net.sessions.active_count() as i32;
+        self.native.set_network_indicator(active_cnt.max(0) as u32);
+        ui.set_net_service_connected(caps.service_connected);
+        ui.set_net_service_label(
+            if caps.service_connected {
+                format!("Layanan: v{}", caps.service_version)
+            } else {
+                "Layanan: belum terpasang".into()
+            }
+            .into(),
+        );
+        ui.set_net_recording_label(
+            if active_cnt > 0 {
+                let any_limited = self
+                    .net
+                    .sessions
+                    .active_sessions
+                    .values()
+                    .any(|s| s.state == network::core::SessionStateKind::Limited);
+                if any_limited {
+                    format!("Terbatas · {active_cnt} sesi")
+                } else {
+                    format!("Merekam · {active_cnt} sesi")
+                }
+            } else {
+                "Tidak merekam".into()
+            }
+            .into(),
+        );
+        ui.set_net_active_count(active_cnt);
+        let hs_on = self.net.hotspot.state == Some(network::core::HotspotState::On);
+        let hs_lbl = self
+            .net
+            .hotspot
+            .state
+            .map(|s| s.label_id())
+            .unwrap_or("Belum terverifikasi");
+        ui.set_net_hotspot_on(hs_on);
+        ui.set_net_hotspot_label(format!("Hotspot: {hs_lbl}").into());
+        ui.set_net_hotspot_supported(self.net.hotspot.control_supported);
+        ui.set_net_hotspot_reason(self.net.hotspot.reason.as_str().into());
+        ui.set_net_hotspot_clients(self.net.hotspot.client_count.unwrap_or(0) as i32);
+        ui.set_net_hotspot_max(self.net.hotspot.max_clients.unwrap_or(8) as i32);
+        ui.set_net_laptop_monitor(self.prefs.network_monitor_enabled);
+
+        let last_rate = self.net.rates.back();
+        ui.set_net_rx_label(
+            last_rate
+                .map(|r| network::core::format_rate_mbps(r.rx_mbps))
+                .unwrap_or_else(|| "—".into())
+                .into(),
+        );
+        ui.set_net_tx_label(
+            last_rate
+                .map(|r| network::core::format_rate_mbps(r.tx_mbps))
+                .unwrap_or_else(|| "—".into())
+                .into(),
+        );
+        let now = chrono::Utc::now().timestamp();
+        let usage = self.net.usage_summary(now - 30 * 24 * 3600, now + 60);
+        ui.set_net_measured_label(network::core::format_bytes_dec(usage.measured_rx_total).into());
+        let st = self.net.storage_state();
+        let q_frac = if st.quota_bytes > 0 {
+            (st.used_bytes as f64 / st.quota_bytes as f64).clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        };
+        ui.set_net_quota_label(
+            format!(
+                "{} / {}",
+                network::core::format_bytes_dec(st.used_bytes),
+                network::core::format_bytes_dec(st.quota_bytes)
+            )
+            .into(),
+        );
+        ui.set_net_quota_fraction(q_frac);
+        ui.set_net_status_note(self.net.last_status_msg.as_str().into());
+        ui.set_net_limitations(caps.limitations.join(" ").into());
+
+        let max_r = self
+            .net
+            .rates
+            .iter()
+            .map(|r| r.rx_mbps.max(r.tx_mbps))
+            .fold(10.0f64, f64::max);
+        let bars: Vec<NetRateBar> = self
+            .net
+            .rates
+            .iter()
+            .map(|r| NetRateBar {
+                rx_frac: (r.rx_mbps / max_r).clamp(0.0, 1.0) as f32,
+                tx_frac: (r.tx_mbps / max_r).clamp(0.0, 1.0) as f32,
+            })
+            .collect();
+        ui.set_net_rate_bars(model(bars));
+
+        let q = ui.get_net_query().to_string();
+        let pr = ui.get_net_proto().to_string();
+        let flows: Vec<NetFlowItem> = self
+            .net
+            .list_flows_combined(None, &q)
+            .into_iter()
+            .take(120)
+            .map(|f| NetFlowItem {
+                flow_id: f.flow_id.into(),
+                session_id: f.session_id.into(),
+                source_label: f.source_label.into(),
+                app_label: f
+                    .app_name
+                    .unwrap_or_else(|| {
+                        if f.source_kind == "hotspot_client" {
+                            "Tidak ditebak".into()
+                        } else {
+                            "Tidak dikenali".into()
+                        }
+                    })
+                    .into(),
+                remote_label: format!("{}:{}", f.remote_ip, f.remote_port).into(),
+                proto: f.proto.into(),
+                volume_label: match (f.rx_bytes, f.tx_bytes) {
+                    (Some(rx), Some(tx)) => format!(
+                        "{} / {}",
+                        network::core::format_bytes_dec(rx),
+                        network::core::format_bytes_dec(tx)
+                    ),
+                    _ => "Belum terukur".into(),
+                }
+                .into(),
+                quality: f.quality.into(),
+            })
+            .collect();
+        ui.set_net_flows(model(flows));
+
+        let clients: Vec<NetClientItem> = self
+            .net
+            .clients
+            .iter()
+            .map(|c| {
+                let dur = network::core::format_duration_id((now - c.connected_since).max(0));
+                let vol = match (c.rx_bytes, c.tx_bytes) {
+                    (Some(rx), Some(tx)) => format!(
+                        "Terima {} · Kirim {}",
+                        network::core::format_bytes_dec(rx),
+                        network::core::format_bytes_dec(tx)
+                    ),
+                    _ => "Volume belum terukur (Dasar)".into(),
+                };
+                NetClientItem {
+                    connection_id: c.connection_id.as_str().into(),
+                    display_name: c.display_name.as_str().into(),
+                    ip_label: c.ip.as_deref().unwrap_or("IP tidak tersedia").into(),
+                    mac_label: c.mac.as_deref().unwrap_or("MAC tidak tersedia").into(),
+                    duration_label: dur.into(),
+                    volume_label: vol.into(),
+                    authorized: c.authorized,
+                    needs_reconfirm: c.needs_reconfirm,
+                }
+            })
+            .collect();
+        ui.set_net_clients(model(clients));
+
+        let domains: Vec<NetDomainItem> = self
+            .net
+            .list_domains(None, &q)
+            .into_iter()
+            .map(|d| NetDomainItem {
+                id: d.id as i32,
+                session_id: d.session_id.into(),
+                source_label: d.source_label.into(),
+                time_label: store::local_time(d.observed_at, "%H:%M:%S").into(),
+                domain: d.domain.into(),
+                evidence_label: match d.evidence_kind.as_str() {
+                    "dns" => "DNS (perkiraan)",
+                    "sni" => "Nama server (SNI)",
+                    _ => "Hanya IP",
+                }
+                .into(),
+                confidence: d.confidence.into(),
+            })
+            .collect();
+        ui.set_net_domains(model(domains));
+
+        let packets: Vec<NetPacketItem> = self
+            .net
+            .list_packets(None, &q, &pr)
+            .into_iter()
+            .map(|p| NetPacketItem {
+                id: p.id as i32,
+                session_id: p.session_id.into(),
+                pkt_no: p.pkt_no as i32,
+                time_label: store::local_time(p.ts_us / 1_000_000, "%H:%M:%S").into(),
+                src_label: format!("{}:{}", p.src_ip, p.src_port).into(),
+                dst_label: format!("{}:{}", p.dst_ip, p.dst_port).into(),
+                proto: p.proto.into(),
+                orig_len: p.orig_len as i32,
+                cap_len: p.cap_len as i32,
+                truncated: p.truncated,
+                encrypted: p.encrypted,
+            })
+            .collect();
+        ui.set_net_packets(model(packets));
+
+        let history: Vec<NetSessionItem> = self
+            .net
+            .list_history()
+            .into_iter()
+            .map(|s| {
+                let t0 = store::local_time(s.started_at, "%d/%m %H:%M");
+                let t1 = s
+                    .ended_at
+                    .map(|e| store::local_time(e, "%H:%M"))
+                    .unwrap_or_else(|| "sekarang".into());
+                let vol = match (s.rx_bytes, s.tx_bytes) {
+                    (Some(rx), Some(tx)) => format!(
+                        "{} / {}",
+                        network::core::format_bytes_dec(rx),
+                        network::core::format_bytes_dec(tx)
+                    ),
+                    _ => "—".into(),
+                };
+                NetSessionItem {
+                    session_id: s.session_id.into(),
+                    source_label: s.display_label.into(),
+                    time_label: format!("{t0}–{t1}").into(),
+                    state_label: s.state.label_id().into(),
+                    packet_status: s.packet_status.into(),
+                    volume_label: vol.into(),
+                    read_revoked: s.read_revoked,
+                }
+            })
+            .collect();
+        ui.set_net_history(model(history));
+    }
+    fn open_net_ai_disclosure(&mut self, ui: &MainWindow, prompt: &str) {
+        let snippet_raw = if let Some(pkt_id) = Some(ui.get_net_selected_pkt_id()).filter(|&x| x > 0 && prompt.contains("paket #")) {
+            if let Some(detail) = self.net.packet_detail(pkt_id as i64) {
+                format!(
+                    "Paket #{} · {} {}:{} -> {}:{} ({}/{}) · {}",
+                    detail.summary.pkt_no,
+                    detail.summary.proto,
+                    detail.summary.src_ip,
+                    detail.summary.src_port,
+                    detail.summary.dst_ip,
+                    detail.summary.dst_port,
+                    detail.summary.cap_len,
+                    detail.summary.orig_len,
+                    detail.protocol_notes.join(" ")
+                )
+            } else {
+                String::new()
+            }
+        } else {
+            let doms = self.net.list_domains(None, "");
+            doms.iter()
+                .take(3)
+                .map(|d| format!("{} ({})", d.domain, d.evidence_kind))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        if snippet_raw.is_empty() || self.prefs.ai.is_localhost() {
+            let _ = self.start_ai_turn(ui, prompt, false);
+            ui.invoke_navigate(13);
+            return;
+        }
+        let disc = network::disclosure::PendingDisclosure::new(
+            self.prefs.ai.provider_label(),
+            &self.prefs.ai.model,
+            &self.prefs.ai.endpoint,
+            "Menjawab pertanyaan tentang rincian jaringan dengan konteks tambahan yang Anda pilih.",
+            "Alias sumber (Laptop / HP A), interval relatif, protokol, port, dan volume agregat.",
+            &snippet_raw,
+            "Nama asli perangkat, MAC, isi HEX mentah, dan seluruh arsip lainnya.",
+            "",
+            self.net.access_gen,
+        );
+        ui.set_net_disc_provider(format!("{} · {} · {}", disc.provider, disc.model, disc.endpoint).into());
+        ui.set_net_disc_purpose(disc.purpose.as_str().into());
+        ui.set_net_disc_summary(disc.summary_line.as_str().into());
+        ui.set_net_disc_snippet(disc.requested_snippet.as_str().into());
+        ui.set_net_disc_local(disc.stays_local.as_str().into());
+        self.net.pending_disclosure = Some(disc);
+        self.net_pending_ai_prompt = prompt.to_string();
+        ui.set_net_disclosure_open(true);
+    }
     fn sync_ai_settings(&self, ui: &MainWindow) {
         ui.set_ai_provider_label(self.prefs.ai.provider_label().into());
         ui.set_ai_needs_key(self.prefs.ai.api_key.is_empty() && !self.prefs.ai.is_localhost());
@@ -3524,6 +3817,7 @@ impl App {
             ui.set_ai_cfg_max_steps(self.prefs.ai.max_steps.to_string().into());
             ui.set_ai_allow_notes(self.prefs.ai.allow_notes);
             ui.set_ai_allow_keylogs(self.prefs.ai.allow_keylogs);
+            ui.set_ai_allow_network(self.prefs.ai.allow_network);
             ui.set_ai_confirm_destructive(self.prefs.ai.confirm_destructive);
         }
     }
@@ -3956,6 +4250,12 @@ impl App {
 
         let all_msgs = self.db.ai_messages(sid)?;
         let ctx_budget = ((self.prefs.ai.effective_context_window() as f64) * 0.65) as i64;
+        let is_ext = !self.prefs.ai.is_localhost();
+        let known_aliases = if is_ext {
+            self.net.known_device_aliases()
+        } else {
+            Vec::new()
+        };
         let mut selected: Vec<ai::HistoryTurn> = Vec::new();
         let mut used_budget = 0i64;
         for m in all_msgs.iter().rev() {
@@ -3963,7 +4263,7 @@ impl App {
                 break;
             }
             // Keep tool execution history embedded so the model never doubts prior completed actions!
-            let content = if m.role == "assistant" && !m.actions.trim().is_empty() {
+            let raw_content = if m.role == "assistant" && !m.actions.trim().is_empty() {
                 format!(
                     "{}\n[Riwayat tool dijalankan: {}]",
                     m.content,
@@ -3971,6 +4271,12 @@ impl App {
                 )
             } else {
                 m.content.clone()
+            };
+            // K11: Redact sensitive network fields before sending to external providers!
+            let content = if is_ext && !raw_content.contains("[CUPLIKAN_DISETUJUI_SEKALI]") {
+                network::disclosure::redact_sensitive_text(&raw_content, &known_aliases).0
+            } else {
+                raw_content
             };
             let t = ai::estimate_tokens(&content) + 8;
             if !selected.is_empty() && (used_budget + t > ctx_budget || selected.len() >= 40) {
@@ -4906,6 +5212,7 @@ impl App {
                             let top_files: Vec<_> = s
                                 .all_files
                                 .iter()
+                                .filter(|&&i_u32| !network::disclosure::is_network_archive_path(&s.node_path(i_u32 as usize)))
                                 .take(8)
                                 .map(|&i_u32| {
                                     let i = i_u32 as usize;
@@ -5019,6 +5326,7 @@ impl App {
                         "audio" => Some(10),
                         "disk" => Some(11),
                         "ketikan" => Some(12),
+                        "jaringan" => Some(16),
                         "pengaturan" => Some(8),
                         "ai" => Some(13),
                         _ => None,
@@ -5058,6 +5366,176 @@ impl App {
                 };
                 (json!({ "ok": true, "notes": notes }).to_string(), pill)
             }
+            "network_overview" => {
+                if !self.prefs.ai.allow_network {
+                    return (
+                        json!({ "blocked": true, "error": "Akses Jaringan sedang dimatikan di Privasi AI." }).to_string(),
+                        Some("✗ Diblokir izin privasi Jaringan".into()),
+                    );
+                }
+                let st = self.net.storage_state();
+                let active_s: Vec<_> = self
+                    .net
+                    .sessions
+                    .active_sessions
+                    .values()
+                    .map(|s| json!({
+                        "session_id": s.session_id,
+                        "source": if s.source_kind == network::core::SourceKind::Laptop { "Laptop".into() } else { self.net.aliases.alias_for(&s.display_label, false) },
+                        "state": s.state.label_id(),
+                        "quality": s.quality,
+                        "pkts_captured": s.pkts_captured,
+                        "pkts_truncated": s.pkts_truncated
+                    }))
+                    .collect();
+                (
+                    json!({
+                        "service_connected": self.net.caps.service_connected,
+                        "hotspot_state": self.net.hotspot.state.map(|s| s.label_id()).unwrap_or("Belum terverifikasi"),
+                        "hotspot_clients_count": self.net.hotspot.client_count,
+                        "guest_count_unmeasured": self.net.guest_count(),
+                        "active_sessions": active_s,
+                        "storage_used": network::core::format_bytes_dec(st.used_bytes),
+                        "storage_quota": network::core::format_bytes_dec(st.quota_bytes),
+                        "overwritten_segments": st.overwritten_count,
+                        "expired_segments": st.expired_count,
+                        "limitations": self.net.caps.limitations,
+                    }).to_string(),
+                    Some("✓ Baca status Jaringan (tersamarkan)".into()),
+                )
+            }
+            "network_usage" => {
+                if !self.prefs.ai.allow_network {
+                    return (
+                        json!({ "blocked": true, "error": "Akses Jaringan sedang dimatikan di Privasi AI." }).to_string(),
+                        Some("✗ Diblokir izin privasi Jaringan".into()),
+                    );
+                }
+                let mins = args.get("minutes").and_then(|v| v.as_i64()).unwrap_or(1440).clamp(1, 43_200);
+                let now = chrono::Utc::now().timestamp();
+                let u = self.net.usage_summary(now - mins * 60, now + 60);
+                let items: Vec<_> = u.items.into_iter().map(|it| {
+                    let alias = if it.source_kind == "laptop" { "Laptop".into() } else { self.net.aliases.alias_for(&it.label, false) };
+                    json!({
+                        "session_id": it.session_id,
+                        "alias": alias,
+                        "rx_bytes": it.rx_bytes,
+                        "tx_bytes": it.tx_bytes,
+                        "share_pct_of_measured": it.share_pct.map(|p| (p * 10.0).round() / 10.0),
+                    })
+                }).collect();
+                (
+                    json!({
+                        "window_minutes": mins,
+                        "measured_rx_total_bytes": u.measured_rx_total,
+                        "measured_rx_total_label": network::core::format_bytes_dec(u.measured_rx_total),
+                        "unmeasured_guests": u.unmeasured_sources,
+                        "note": u.guest_unmeasured_note,
+                        "items": items
+                    }).to_string(),
+                    Some("✓ Hitung pemakaian Jaringan lokal".into()),
+                )
+            }
+            "network_search" => {
+                if !self.prefs.ai.allow_network {
+                    return (
+                        json!({ "blocked": true, "error": "Akses Jaringan sedang dimatikan di Privasi AI." }).to_string(),
+                        Some("✗ Diblokir izin privasi Jaringan".into()),
+                    );
+                }
+                let kind = args.get("kind").and_then(|v| v.as_str()).unwrap_or("flows");
+                let q = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+                let lim = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20).clamp(1, 50) as usize;
+                let res = match kind {
+                    "sessions" => {
+                        let list: Vec<_> = self.net.list_history().into_iter().take(lim).map(|s| {
+                            let alias = if s.source_kind == network::core::SourceKind::Laptop { "Laptop".into() } else { self.net.aliases.alias_for(&s.display_label, false) };
+                            json!({ "session_id": s.session_id, "alias": alias, "state": s.state.label_id(), "packet_status": s.packet_status, "rx_bytes": s.rx_bytes, "tx_bytes": s.tx_bytes })
+                        }).collect();
+                        json!({ "kind": "sessions", "count": list.len(), "items": list })
+                    }
+                    "domains" => {
+                        let list: Vec<_> = self.net.list_domains(None, q).into_iter().take(lim).map(|d| {
+                            let alias = if d.source_label.eq_ignore_ascii_case("laptop") { "Laptop".into() } else { self.net.aliases.alias_for(&d.source_label, false) };
+                            // Redact exact domain name before sending externally; user can inspect locally via evidence link!
+                            json!({
+                                "session_id": d.session_id,
+                                "alias": alias,
+                                "evidence_kind": d.evidence_kind,
+                                "confidence": d.confidence,
+                                "domain": if self.prefs.ai.is_localhost() { network::disclosure::wrap_untrusted_evidence("domain", &d.domain) } else { "[DOMAIN_TERSAMARKAN — minta pratinjau satu kali]".into() }
+                            })
+                        }).collect();
+                        json!({ "kind": "domains", "count": list.len(), "items": list })
+                    }
+                    _ => {
+                        let list: Vec<_> = self.net.list_flows_combined(None, q).into_iter().take(lim).map(|f| {
+                            let alias = if f.source_kind == "laptop" { "Laptop".into() } else { self.net.aliases.alias_for(&f.source_label, false) };
+                            json!({
+                                "session_id": f.session_id,
+                                "alias": alias,
+                                "proto": f.proto,
+                                "remote_port": f.remote_port,
+                                "rx_bytes": f.rx_bytes,
+                                "tx_bytes": f.tx_bytes,
+                                "app": f.app_name,
+                                "remote_ip": if self.prefs.ai.is_localhost() { f.remote_ip } else { "[IP_TERSAMARKAN]".into() }
+                            })
+                        }).collect();
+                        json!({ "kind": "flows", "count": list.len(), "items": list })
+                    }
+                };
+                (res.to_string(), Some("✓ Cari bukti Jaringan (tersamarkan)".into()))
+            }
+            "network_packet" => {
+                if !self.prefs.ai.allow_network {
+                    return (
+                        json!({ "blocked": true, "error": "Akses Jaringan sedang dimatikan di Privasi AI." }).to_string(),
+                        Some("✗ Diblokir izin privasi Jaringan".into()),
+                    );
+                }
+                let pkt_id = args.get("packet_id").and_then(|v| v.as_i64()).unwrap_or(0);
+                match self.net.packet_detail(pkt_id) {
+                    Some(d) => {
+                        let alias = if d.summary.source_label.eq_ignore_ascii_case("laptop") { "Laptop".into() } else { self.net.aliases.alias_for(&d.summary.source_label, false) };
+                        let safe_notes = network::disclosure::wrap_untrusted_evidence("packet_notes", &d.protocol_notes.join(" | "));
+                        (
+                            json!({
+                                "packet_id": d.summary.id,
+                                "session_id": d.summary.session_id,
+                                "alias": alias,
+                                "proto": d.summary.proto,
+                                "dst_port": d.summary.dst_port,
+                                "cap_len": d.summary.cap_len,
+                                "orig_len": d.summary.orig_len,
+                                "truncated": d.summary.truncated,
+                                "encrypted": d.summary.encrypted,
+                                "status": d.status,
+                                "notes": safe_notes,
+                                "raw_hex": "disimpan lokal (buka Packet Analyzer untuk inspeksi HEX)",
+                            }).to_string(),
+                            Some("✓ Baca metadata paket lokal".into()),
+                        )
+                    }
+                    None => (json!({ "error": "Paket tidak ditemukan, tertimpa, kedaluwarsa, atau hak baca dicabut." }).to_string(), None),
+                }
+            }
+            "network_evidence" => {
+                if !self.prefs.ai.allow_network {
+                    return (
+                        json!({ "blocked": true, "error": "Akses Jaringan sedang dimatikan di Privasi AI." }).to_string(),
+                        Some("✗ Diblokir izin privasi Jaringan".into()),
+                    );
+                }
+                let sid = args.get("session_id").and_then(|v| v.as_str()).unwrap_or("");
+                let pid = args.get("packet_id").and_then(|v| v.as_i64()).unwrap_or(0);
+                let ses_ok = sid.is_empty() || self.net.list_history().iter().any(|s| s.session_id == sid && !s.read_revoked);
+                let pkt_ok = pid <= 0 || self.net.packet_detail(pid).is_some();
+                (
+                    json!({ "valid": ses_ok && pkt_ok, "session_accessible": ses_ok, "packet_accessible": pkt_ok, "panel": "Alat -> Jaringan" }).to_string(),
+                    Some("✓ Verifikasi rujukan bukti Jaringan".into()),
+                )
+            }
             _ => (json!({ "error": format!("Tool '{name}' tidak dikenal.") }).to_string(), None),
         }
     }
@@ -5077,6 +5555,17 @@ impl App {
         if flags & native::EXIT != 0 {
             slint::quit_event_loop()?;
             return Ok(());
+        }
+        if flags & native::OPEN_NETWORK != 0 {
+            ui.invoke_navigate(16);
+            ui.show()?;
+            ui.window().set_minimized(false);
+            native::front();
+        }
+        if flags & native::STOP_NET != 0 {
+            self.net.stop_all_recording("tray_stop");
+            self.sync_network_ui(ui);
+            self.info(ui, "Perekaman jaringan dihentikan. Internet & hotspot tetap aktif.", false);
         }
         if flags & native::RESTORE != 0 {
             island::reset_appbar_cache();
@@ -5150,6 +5639,20 @@ impl App {
         }
         self.poll_ai(ui)?;
         self.poll_bg_apps(ui);
+        // K06: Network heartbeat & live polling do NOT depend on UI visibility or Sorela Island!
+        if self.last_net_poll.elapsed() >= Duration::from_secs(if ui.get_page() == 16 && ui.window().is_visible() { 2 } else { 3 })
+            && (self.net.sessions.active_count() > 0 || self.prefs.network_monitor_enabled || (ui.get_page() == 16 && ui.window().is_visible()))
+        {
+            self.last_net_poll = now;
+            let sys = self.sysmon.snapshot();
+            let net_mbps = sys.net_speed.split_whitespace().next().and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+            self.net.refresh_live(self.prefs.network_monitor_enabled, net_mbps, net_mbps * 0.15);
+            if ui.get_page() == 16 && ui.window().is_visible() {
+                self.sync_network_ui(ui);
+            } else {
+                self.native.set_network_indicator(self.net.sessions.active_count() as u32);
+            }
+        }
         if ui.get_page() == 11 {
             self.sync_disk_ram(ui);
             let (wc, wn) = self.disk_watcher.snapshot();
@@ -5418,6 +5921,7 @@ fn start() -> Result<()> {
     ui.set_disk_tree_rows(ModelRc::from(Rc::new(disk_tree_model.clone())));
     ui.set_disk_file_rows(ModelRc::from(Rc::new(disk_file_model.clone())));
     ui.set_disk_ext_rows(ModelRc::from(Rc::new(disk_ext_model.clone())));
+    let net_mgr = network::NetworkManager::new(&dir, cfg!(feature = "ui-test"));
     let mut app = App {
         db,
         dir,
@@ -5529,6 +6033,9 @@ fn start() -> Result<()> {
         note_pending_atts: Vec::new(),
         note_thumb_cache: HashMap::new(),
         att_preview_id: None,
+        net: net_mgr,
+        last_net_poll: Instant::now(),
+        net_pending_ai_prompt: String::new(),
     };
     ui.set_app_version(updater::APP_VERSION.into());
     ui.set_update_status(format!("Versi terpasang: v{}", updater::APP_VERSION).into());
@@ -5539,6 +6046,9 @@ fn start() -> Result<()> {
     app.date(&ui);
     app.sync_suasana(&ui);
     app.sync_ambient();
+    if app.prefs.network_monitor_enabled {
+        app.net.set_laptop_monitor(true);
+    }
     app.refresh(&ui)?;
     app.render_clock(&ui);
     #[cfg(not(feature = "ui-test"))]
@@ -6938,6 +7448,7 @@ fn start() -> Result<()> {
             system_prompt: ui.get_ai_system_prompt().to_string(),
             allow_notes: ui.get_ai_allow_notes(),
             allow_keylogs: ui.get_ai_allow_keylogs(),
+            allow_network: ui.get_ai_allow_network(),
             confirm_destructive: ui.get_ai_confirm_destructive(),
             context_window: ui.get_ai_cfg_context_window().trim().parse::<u32>().unwrap_or(0),
             temperature: ui.get_ai_cfg_temperature().trim().parse::<f32>().unwrap_or(0.4),
@@ -6968,6 +7479,7 @@ fn start() -> Result<()> {
             system_prompt: ui.get_ai_system_prompt().to_string(),
             allow_notes: ui.get_ai_allow_notes(),
             allow_keylogs: ui.get_ai_allow_keylogs(),
+            allow_network: ui.get_ai_allow_network(),
             confirm_destructive: ui.get_ai_confirm_destructive(),
             context_window: ui.get_ai_cfg_context_window().trim().parse::<u32>().unwrap_or(0),
             temperature: ui.get_ai_cfg_temperature().trim().parse::<f32>().unwrap_or(0.4),
@@ -6990,12 +7502,214 @@ fn start() -> Result<()> {
         match which.as_str() {
             "notes" => prefs.ai.allow_notes = !prefs.ai.allow_notes,
             "keylogs" => prefs.ai.allow_keylogs = !prefs.ai.allow_keylogs,
+            "network" => {
+                prefs.ai.allow_network = !prefs.ai.allow_network;
+                app.net.access_gen = app.net.access_gen.wrapping_add(1);
+                app.net.pending_disclosure = None;
+            }
             "confirm" => prefs.ai.confirm_destructive = !prefs.ai.confirm_destructive,
             _ => {}
         }
         prefs.write(&app.dir)?;
         app.prefs = prefs;
         app.sync_ai_settings(ui);
+        Ok(())
+    });
+    // Network & Hotspot callbacks (Page 16)
+    bind!(on_net_refresh, || |app, ui| {
+        let sys = app.sysmon.snapshot();
+        let net_mbps = sys.net_speed.split_whitespace().next().and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+        app.net.refresh_live(app.prefs.network_monitor_enabled, net_mbps, net_mbps * 0.15);
+        app.sync_network_ui(ui);
+        Ok(())
+    });
+    bind!(on_net_toggle_laptop, || |app, ui| {
+        let mut prefs = app.prefs.clone();
+        prefs.network_monitor_enabled = !prefs.network_monitor_enabled;
+        prefs.write(&app.dir)?;
+        app.prefs = prefs;
+        app.net.set_laptop_monitor(app.prefs.network_monitor_enabled);
+        app.sync_network_ui(ui);
+        app.info(ui, &app.net.last_status_msg.clone(), false);
+        Ok(())
+    });
+    bind!(on_net_toggle_hotspot, || |app, ui| {
+        let target = app.net.hotspot.state != Some(network::core::HotspotState::On);
+        match app.net.toggle_hotspot(target) {
+            Ok(()) => {
+                app.sync_network_ui(ui);
+                app.info(ui, &app.net.last_status_msg.clone(), false);
+            }
+            Err(e) => {
+                app.sync_network_ui(ui);
+                app.info(ui, &e, true);
+            }
+        }
+        Ok(())
+    });
+    bind!(on_net_open_win_hotspot, || |_app, _ui| {
+        network::windows_net::open_windows_hotspot_settings();
+        Ok(())
+    });
+    bind!(on_net_stop_recording, || |app, ui| {
+        app.net.stop_all_recording("user_stop");
+        app.sync_network_ui(ui);
+        app.info(ui, "Perekaman dihentikan. Internet dan hotspot tetap aktif.", false);
+        Ok(())
+    });
+    bind!(on_net_request_consent, |cid| |app, ui| {
+        match app.net.open_consent_for_client(cid.as_str()) {
+            Ok(pend) => {
+                ui.set_net_consent_name(pend.display_name.into());
+                ui.set_net_consent_meta(
+                    format!(
+                        "{} · {}",
+                        pend.ip.as_deref().unwrap_or("IP tidak tersedia"),
+                        pend.mac.as_deref().unwrap_or("MAC tidak tersedia")
+                    )
+                    .into(),
+                );
+                ui.set_net_consent_open(true);
+            }
+            Err(e) => app.info(ui, &e, true),
+        }
+        Ok(())
+    });
+    bind!(on_net_confirm_consent, || |app, ui| {
+        ui.set_net_consent_open(false);
+        match app.net.confirm_pending_consent() {
+            Ok(_) => {
+                app.sync_network_ui(ui);
+                app.info(ui, &app.net.last_status_msg.clone(), false);
+            }
+            Err(e) => app.info(ui, &e, true),
+        }
+        Ok(())
+    });
+    bind!(on_net_cancel_consent, || |app, ui| {
+        app.net.pending_consent = None;
+        ui.set_net_consent_open(false);
+        app.info(ui, "Izin dibatalkan. Tidak ada data terperinci yang direkam.", false);
+        Ok(())
+    });
+    bind!(on_net_revoke_client, |cid| |app, ui| {
+        app.net.revoke_client_consent(cid.as_str());
+        app.sync_network_ui(ui);
+        app.info(ui, &app.net.last_status_msg.clone(), false);
+        Ok(())
+    });
+    bind!(on_net_select_packet, |pkt_id| |app, ui| {
+        if let Some(d) = app.net.packet_detail(pkt_id as i64) {
+            ui.set_net_selected_pkt_id(pkt_id);
+            ui.set_net_selected_pkt_title(
+                format!(
+                    "Paket #{} · {} · {}:{} → {}:{}",
+                    d.summary.pkt_no,
+                    d.summary.proto,
+                    d.summary.src_ip,
+                    d.summary.src_port,
+                    d.summary.dst_ip,
+                    d.summary.dst_port
+                )
+                .into(),
+            );
+            ui.set_net_selected_pkt_notes(d.protocol_notes.join(" ").into());
+            ui.set_net_selected_pkt_hex(d.hex_dump.into());
+            ui.set_net_selected_pkt_trunc(d.summary.truncated);
+        } else {
+            ui.set_net_selected_pkt_id(-1);
+            ui.set_net_selected_pkt_title("Paket sudah tertimpa, kedaluwarsa, atau hak baca dicabut.".into());
+            ui.set_net_selected_pkt_notes("".into());
+            ui.set_net_selected_pkt_hex("".into());
+            ui.set_net_selected_pkt_trunc(false);
+        }
+        Ok(())
+    });
+    bind!(on_net_revoke_read, |sid| |app, ui| {
+        app.net.revoke_session_read_access(sid.as_str());
+        app.sync_network_ui(ui);
+        app.info(ui, "Hak baca sesi dicabut.", false);
+        Ok(())
+    });
+    bind!(on_net_export_pcapng, || |app, ui| {
+        let name = format!("sorela-capture-{}.pcapng", Local::now().format("%Y%m%d-%H%M%S"));
+        if let Some(dest) = native::pick_any_file_save_path(&name, "pcapng")? {
+            match app.net.export_pcapng(&[], std::path::Path::new(&dest)) {
+                Ok(rep) => {
+                    let msg = if rep.warning.is_empty() {
+                        format!("Diekspor {} paket ke {dest}", rep.packet_count)
+                    } else {
+                        format!("Diekspor {} paket ({})", rep.packet_count, rep.warning)
+                    };
+                    app.info(ui, &msg, false);
+                }
+                Err(e) => app.info(ui, &e, true),
+            }
+        }
+        Ok(())
+    });
+    bind!(on_net_open_delete, || |_app, ui| {
+        ui.set_net_delete_open(true);
+        Ok(())
+    });
+    bind!(on_net_delete_exec, |pkts, meta| |app, ui| {
+        ui.set_net_delete_open(false);
+        match app.net.delete_data(None, pkts, meta) {
+            Ok(rep) => {
+                ui.set_net_selected_pkt_id(-1);
+                ui.set_net_selected_pkt_hex("".into());
+                app.sync_network_ui(ui);
+                app.info(
+                    ui,
+                    &format!("Dihapus: {} file paket, {} sesi.", rep.files_removed, rep.sessions_affected),
+                    false,
+                );
+            }
+            Err(e) => app.info(ui, &e, true),
+        }
+        Ok(())
+    });
+    bind!(on_net_delete_cancel, || |_app, ui| {
+        ui.set_net_delete_open(false);
+        Ok(())
+    });
+    bind!(on_net_filter_changed, || |app, ui| {
+        app.net.last_search_query = ui.get_net_query().to_string();
+        app.sync_network_ui(ui);
+        Ok(())
+    });
+    bind!(on_net_ask_ai, |prompt| |app, ui| {
+        app.open_net_ai_disclosure(ui, prompt.as_str());
+        Ok(())
+    });
+    bind!(on_net_disc_summary_only, || |app, ui| {
+        app.net.pending_disclosure = None;
+        ui.set_net_disclosure_open(false);
+        let p = std::mem::take(&mut app.net_pending_ai_prompt);
+        if !p.is_empty() {
+            ui.invoke_navigate(13);
+            let _ = app.start_ai_turn(ui, &p, false);
+        }
+        Ok(())
+    });
+    bind!(on_net_disc_send_once, || |app, ui| {
+        ui.set_net_disclosure_open(false);
+        let base_p = std::mem::take(&mut app.net_pending_ai_prompt);
+        if let Some(mut disc) = app.net.pending_disclosure.take() {
+            match disc.consume_once(
+                app.prefs.ai.provider_label(),
+                &app.prefs.ai.model,
+                &app.prefs.ai.endpoint,
+                app.net.access_gen,
+            ) {
+                Ok(snippet) => {
+                    let combined = format!("{base_p}\n[CUPLIKAN_DISETUJUI_SEKALI]: {snippet}");
+                    ui.invoke_navigate(13);
+                    let _ = app.start_ai_turn(ui, &combined, false);
+                }
+                Err(e) => app.info(ui, &e, true),
+            }
+        }
         Ok(())
     });
     bind!(on_keylog_copy_text, |txt| |app, ui| {
@@ -8066,6 +8780,7 @@ fn start() -> Result<()> {
     let result = slint::run_event_loop_until_quit();
     {
         let mut a = state.borrow_mut();
+        a.net.stop_all_recording("app_exit");
         let pending = a.keylogger.drain_pending();
         let _ = a.db.insert_keylogs(&pending);
         a.keylogger.stop();

@@ -7,6 +7,7 @@ import { AiPanel, AiChatSession, AiChatMessage, AiSlashCmd } from "ai.slint";
 import { ToolsHubPanel } from "tools_hub.slint";
 import { AboutPanel } from "about.slint";
 import { RichNoteModal, AttachmentPreviewModal, VaultPasswordModal, DocBlockItem } from "note_editor.slint";
+import { NetworkPanel, NetworkConsentModal, NetworkDisclosureModal, NetworkDeleteModal, NetRateBar, NetFlowItem, NetClientItem, NetDomainItem, NetPacketItem, NetSessionItem } from "network.slint";
 import { IslandWindow, IslandTask } from "island.slint";
 import { ComboBox, TextEdit, ListView, ScrollView, Palette } from "std-widgets.slint";
 import { C, Item, DayBar, NoteLine, Chip, T, Mono, Panel, Btn, Nav, Field, SwitchRow, Toggle, SegTrack, SegBtn, Stepper, Keycap, WeekChart, Row, Empty } from "parts.slint";
@@ -14,7 +15,7 @@ export struct AppPick { name: string, target: string, icon: image }
 export struct MonitorChoice { index: int, label: string }
 export struct ChromeProfileChoice { dir: string, label: string }
 export struct GroupLaunch { name: string, count: int }
-export { Item, DayBar, NoteLine, AudioOutput, AudioPresetItem, AppSessionItem, PinnedItem, PresetItem, IslandWindow, IslandTask, WsItem, WsMonitorItem, WsZone, RackApp, DiskTreeRow, DiskTmLabel, DiskExtRow, DiskFileRow, KeylogAppRow, KeylogSessionItem, KeylogRawItem, AiChatSession, AiChatMessage, AiSlashCmd, DocBlockItem }
+export { Item, DayBar, NoteLine, AudioOutput, AudioPresetItem, AppSessionItem, PinnedItem, PresetItem, IslandWindow, IslandTask, WsItem, WsMonitorItem, WsZone, RackApp, DiskTreeRow, DiskTmLabel, DiskExtRow, DiskFileRow, KeylogAppRow, KeylogSessionItem, KeylogRawItem, AiChatSession, AiChatMessage, AiSlashCmd, DocBlockItem, NetRateBar, NetFlowItem, NetClientItem, NetDomainItem, NetPacketItem, NetSessionItem }
 
 component MiniPill inherits Rectangle {
     in property <string> label;
@@ -343,6 +344,50 @@ export component MainWindow inherits Window {
     in-out property <bool> att-preview-is-image: false;
     in-out property <image> att-preview-image;
     in-out property <string> att-preview-text: "";
+    // Network & Hotspot (Page 16) properties
+    in-out property <bool> ai-allow-network: true;
+    in-out property <int> net-tab: 0;
+    in-out property <bool> net-service-connected: false;
+    in-out property <string> net-service-label: "Layanan: belum terpasang";
+    in-out property <string> net-recording-label: "Tidak merekam";
+    in-out property <int> net-active-count: 0;
+    in-out property <string> net-hotspot-label: "Hotspot: mati";
+    in-out property <bool> net-hotspot-on: false;
+    in-out property <bool> net-hotspot-supported: true;
+    in-out property <string> net-hotspot-reason: "";
+    in-out property <int> net-hotspot-clients: 0;
+    in-out property <int> net-hotspot-max: 8;
+    in-out property <bool> net-laptop-monitor: false;
+    in-out property <string> net-rx-label: "0.0 Mbps";
+    in-out property <string> net-tx-label: "0.0 Mbps";
+    in-out property <string> net-measured-label: "0 B";
+    in-out property <string> net-quota-label: "0 B / 10.00 GB";
+    in-out property <float> net-quota-fraction: 0.0;
+    in-out property <string> net-status-note: "";
+    in-out property <string> net-limitations: "";
+    in-out property <[NetRateBar]> net-rate-bars;
+    in-out property <[NetFlowItem]> net-flows;
+    in-out property <[NetClientItem]> net-clients;
+    in-out property <[NetDomainItem]> net-domains;
+    in-out property <[NetPacketItem]> net-packets;
+    in-out property <int> net-selected-pkt-id: -1;
+    in-out property <string> net-selected-pkt-title: "";
+    in-out property <string> net-selected-pkt-notes: "";
+    in-out property <string> net-selected-pkt-hex: "";
+    in-out property <bool> net-selected-pkt-trunc: false;
+    in-out property <[NetSessionItem]> net-history;
+    in-out property <string> net-query: "";
+    in-out property <string> net-proto: "";
+    in-out property <bool> net-consent-open: false;
+    in-out property <string> net-consent-name: "";
+    in-out property <string> net-consent-meta: "";
+    in-out property <bool> net-disclosure-open: false;
+    in-out property <string> net-disc-provider: "";
+    in-out property <string> net-disc-purpose: "";
+    in-out property <string> net-disc-summary: "";
+    in-out property <string> net-disc-snippet: "";
+    in-out property <string> net-disc-local: "";
+    in-out property <bool> net-delete-open: false;
     in-out property <string> quick;
     in-out property <string> warning;
     in-out property <bool> pin-on;
@@ -730,15 +775,35 @@ export component MainWindow inherits Window {
     callback cancel-vault-modal();
     callback lock-vault();
     callback toggle-draft-vault();
+    // Network & Hotspot callbacks
+    callback net-refresh();
+    callback net-toggle-laptop();
+    callback net-toggle-hotspot();
+    callback net-open-win-hotspot();
+    callback net-stop-recording();
+    callback net-request-consent(string);
+    callback net-confirm-consent();
+    callback net-cancel-consent();
+    callback net-revoke-client(string);
+    callback net-select-packet(int);
+    callback net-revoke-read(string);
+    callback net-export-pcapng();
+    callback net-open-delete();
+    callback net-delete-exec(bool, bool);
+    callback net-delete-cancel();
+    callback net-ask-ai(string);
+    callback net-filter-changed();
+    callback net-disc-summary-only();
+    callback net-disc-send-once();
 
-    property <[string]> names: ["Ringkasan", "Tugas", "Fokus", "Catatan", "Pengingat", "Ruang Kerja", "", "", "Pengaturan", "Ruang Kerja", "Audio", "Ruang Disk", "Ketikan", "Asisten AI", "Alat", "Tentang & Donasi"];
+    property <[string]> names: ["Ringkasan", "Tugas", "Fokus", "Catatan", "Pengingat", "Ruang Kerja", "", "", "Pengaturan", "Ruang Kerja", "Audio", "Ruang Disk", "Ketikan", "Asisten AI", "Alat", "Tentang & Donasi", "Jaringan"];
     property <[image]> icons: [
         @image-url("icons/home.svg"), @image-url("icons/tasks.svg"), @image-url("icons/focus.svg"),
         @image-url("icons/note.svg"), @image-url("icons/bell.svg"), @image-url("icons/windows.svg"),
         @image-url("icons/settings.svg"), @image-url("icons/settings.svg"), @image-url("icons/settings.svg"),
         @image-url("icons/windows.svg"), @image-url("icons/audio.svg"), @image-url("icons/disk.svg"),
         @image-url("icons/keyboard.svg"), @image-url("icons/spark.svg"), @image-url("icons/windows.svg"),
-        @image-url("icons/star.svg")
+        @image-url("icons/star.svg"), @image-url("icons/network.svg")
     ];
     property <[string]> singular: ["", "tugas", "", "catatan", "pengingat", "pintasan"];
     property <[string]> hints: [
@@ -756,12 +821,13 @@ export component MainWindow inherits Window {
         "Analisa ruang penyimpanan cepat dengan pohon folder & peta blok (treemap).",
         "Catatan ketikan real-time per aplikasi, kecepatan WPM, dan log tombol di SQLite.",
         "Kelola data, tugas, audio, jendela, dan pengaturan Sorela lewat chat.",
-        "Ruang Kerja, Audio, Ruang Disk, dan Ketikan dalam satu tempat.",
-        "Pembuat aplikasi dan dukungan sukarela via BCA atau QRIS."
+        "Ruang Kerja, Audio, Ruang Disk, Ketikan, dan Jaringan dalam satu tempat.",
+        "Pembuat aplikasi dan dukungan sukarela via BCA atau QRIS.",
+        "Hotspot, koneksi laptop, izin perangkat, Packet Analyzer, dan ekspor PCAPNG."
     ];
     property <bool> list-page: page == 1 || page == 3 || page == 4 || (page == 5 && ws-tab == 1);
     property <bool> agenda-page: page == 1 || page == 3 || page == 4;
-    property <bool> tool-page: page == 5 || page == 10 || page == 11 || page == 12 || page == 14;
+    property <bool> tool-page: page == 5 || page == 10 || page == 11 || page == 12 || page == 14 || page == 16;
     property <bool> agenda-edit: edit-kind == 1 || edit-kind == 3 || edit-kind == 4;
     public function navigate(n: int) {
         let target = n == 2 ? 0 : (n == 3 || n == 4) ? 1 : n == 9 ? 5 : n;
@@ -1593,6 +1659,7 @@ export component MainWindow inherits Window {
                 cfg-max-steps <=> root.ai-cfg-max-steps;
                 cfg-allow-notes <=> root.ai-allow-notes;
                 cfg-allow-keylogs <=> root.ai-allow-keylogs;
+                cfg-allow-network <=> root.ai-allow-network;
                 cfg-confirm-destructive <=> root.ai-confirm-destructive;
                 cfg-busy: root.ai-cfg-busy;
                 cfg-test-status: root.ai-cfg-status;
@@ -1633,6 +1700,55 @@ export component MainWindow inherits Window {
                 app-version: root.app-version;
                 copy-bca => { root.command("copy-bca"); }
                 open-github => { root.command("open-github"); }
+            }
+
+            if root.page == 16 : NetworkPanel {
+                vertical-stretch: 1;
+                active-tab <=> root.net-tab;
+                service-connected: root.net-service-connected;
+                service-label: root.net-service-label;
+                recording-label: root.net-recording-label;
+                active-session-count: root.net-active-count;
+                hotspot-label: root.net-hotspot-label;
+                hotspot-on: root.net-hotspot-on;
+                hotspot-supported: root.net-hotspot-supported;
+                hotspot-reason: root.net-hotspot-reason;
+                hotspot-clients-count: root.net-hotspot-clients;
+                hotspot-max-clients: root.net-hotspot-max;
+                laptop-monitor-on <=> root.net-laptop-monitor;
+                rx-rate-label: root.net-rx-label;
+                tx-rate-label: root.net-tx-label;
+                measured-total-label: root.net-measured-label;
+                quota-label: root.net-quota-label;
+                quota-fraction: root.net-quota-fraction;
+                status-note: root.net-status-note;
+                limitations-text: root.net-limitations;
+                rate-bars: root.net-rate-bars;
+                flows: root.net-flows;
+                clients: root.net-clients;
+                domains: root.net-domains;
+                packets: root.net-packets;
+                selected-packet-id: root.net-selected-pkt-id;
+                selected-packet-title: root.net-selected-pkt-title;
+                selected-packet-notes: root.net-selected-pkt-notes;
+                selected-packet-hex: root.net-selected-pkt-hex;
+                selected-packet-truncated: root.net-selected-pkt-trunc;
+                history: root.net-history;
+                search-query <=> root.net-query;
+                proto-filter <=> root.net-proto;
+                refresh => { root.net-refresh(); }
+                toggle-laptop-monitor => { root.net-toggle-laptop(); }
+                toggle-hotspot => { root.net-toggle-hotspot(); }
+                open-windows-hotspot => { root.net-open-win-hotspot(); }
+                stop-recording => { root.net-stop-recording(); }
+                request-client-consent(id) => { root.net-request-consent(id); }
+                revoke-client-consent(id) => { root.net-revoke-client(id); }
+                select-packet(id) => { root.net-select-packet(id); }
+                revoke-session-read(id) => { root.net-revoke-read(id); }
+                export-pcapng => { root.net-export-pcapng(); }
+                open-delete-modal => { root.net-open-delete(); }
+                ask-ai(q) => { root.net-ask-ai(q); }
+                filter-changed => { root.net-filter-changed(); }
             }
 
             // PAGE 8: PENGATURAN (Balanced 2-column grid — fits cleanly above the fold with no empty void)
@@ -2296,10 +2412,32 @@ export component MainWindow inherits Window {
         cancel => { root.cancel-vault-modal(); }
     }
 
+    // NETWORK CONSENT, AI DISCLOSURE & DELETE MODALS
+    if root.net-consent-open : NetworkConsentModal {
+        device-name: root.net-consent-name;
+        device-meta: root.net-consent-meta;
+        confirm => { root.net-confirm-consent(); }
+        cancel => { root.net-cancel-consent(); }
+    }
+    if root.net-disclosure-open : NetworkDisclosureModal {
+        provider-label: root.net-disc-provider;
+        purpose: root.net-disc-purpose;
+        summary-line: root.net-disc-summary;
+        snippet: root.net-disc-snippet;
+        stays-local: root.net-disc-local;
+        use-summary-only => { root.net-disc-summary-only(); }
+        send-once => { root.net-disc-send-once(); }
+    }
+    if root.net-delete-open : NetworkDeleteModal {
+        delete-packets-only => { root.net-delete-exec(true, false); }
+        delete-all => { root.net-delete-exec(true, true); }
+        cancel => { root.net-delete-cancel(); }
+    }
+
     // TOAST
     if root.toast != "" : Rectangle {
         x: max(16px, parent.width - self.width - 20px);
-        y: parent.height - self.height - ((root.page == 11 && root.disk-selected-path != "") || root.page == 13 ? 124px : 38px);
+        y: parent.height - self.height - ((root.page == 11 && root.disk-selected-path != "") || root.page == 13 ? 124px : (root.page == 16 ? 56px : 38px));
         width: min(parent.width - 32px, max(240px, toast-row.preferred-width + 26px));
         height: 36px;
         border-radius: 18px;

@@ -16,6 +16,13 @@ try {
     Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR 'release\sorela.exe') -Destination $target -Force
     $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $target).Hash.ToLower()
     Set-Content -LiteralPath "$target.sha256" -Value "$hash  Sorela.exe" -Encoding Ascii -NoNewline
+    $svcSrc = Join-Path $env:CARGO_TARGET_DIR 'release\sorela-network-service.exe'
+    if (Test-Path -LiteralPath $svcSrc) {
+        $svcDst = Join-Path $PSScriptRoot 'sorela-network-service.exe'
+        Copy-Item -LiteralPath $svcSrc -Destination $svcDst -Force
+        $svcHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $svcDst).Hash.ToLower()
+        Set-Content -LiteralPath "$svcDst.sha256" -Value "$svcHash  sorela-network-service.exe" -Encoding Ascii -NoNewline
+    }
     Write-Output "Selesai. Buka $target (SHA-256: $hash)"
 } finally {
     $env:CARGO_TARGET_DIR = $previousTarget

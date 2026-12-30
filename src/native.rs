@@ -26,7 +26,10 @@ pub const SHOW: u32 = 1;
 pub const EXIT: u32 = 2;
 pub const RESTORE: u32 = 8;
 pub const AI_CHAT: u32 = 16;
+pub const OPEN_NETWORK: u32 = 32;
+pub const STOP_NET: u32 = 64;
 const AI_HOTKEY_ID: i32 = 87;
+static NET_ACTIVE_SESSIONS: AtomicU32 = AtomicU32::new(0);
 #[cfg(not(feature = "ui-test"))]
 const CLASS: *const u16 = w!("SorelaNativeWindow.1");
 #[cfg(feature = "ui-test")]
@@ -63,7 +66,15 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 WM_RBUTTONUP => {
                     let menu = CreatePopupMenu();
                     if !menu.is_null() {
+                        let active = NET_ACTIVE_SESSIONS.load(Ordering::Relaxed);
                         AppendMenuW(menu, MF_STRING, 1, w!("Buka Sorela"));
+                        AppendMenuW(menu, MF_STRING, 3, w!("Buka Jaringan"));
+                        if active > 0 {
+                            let lbl = wide(&format!("Hentikan perekaman ({active} sesi)"));
+                            AppendMenuW(menu, MF_STRING, 4, lbl.as_ptr());
+                        } else {
+                            AppendMenuW(menu, MF_STRING | MF_GRAYED, 4, w!("Hentikan perekaman"));
+                        }
                         AppendMenuW(menu, MF_SEPARATOR, 0, null());
                         AppendMenuW(menu, MF_STRING, 2, w!("Keluar"));
                         let mut p = POINT::default();
@@ -83,6 +94,8 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                         match id {
                             1 => signal(SHOW),
                             2 => signal(EXIT),
+                            3 => signal(OPEN_NETWORK),
+                            4 => signal(STOP_NET),
                             _ => {}
                         }
                     }
@@ -187,6 +200,23 @@ impl Native {
             }
             fill(&mut d.szTip, "Sorela • Klik untuk membuka");
             self.tray_ok = Shell_NotifyIconW(NIM_ADD, &d) != 0;
+        }
+    }
+    pub fn set_network_indicator(&self, active_sessions: u32) {
+        NET_ACTIVE_SESSIONS.store(active_sessions, Ordering::Relaxed);
+        if !self.tray_ok {
+            return;
+        }
+        let mut d = self.nid();
+        d.uFlags = NIF_TIP;
+        let tip = if active_sessions > 0 {
+            format!("Sorela • Merekam {active_sessions} sesi jaringan")
+        } else {
+            "Sorela • Klik untuk membuka".to_string()
+        };
+        fill(&mut d.szTip, &tip);
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
         }
     }
     pub fn notify(&self, title: &str, text: &str) -> bool {
