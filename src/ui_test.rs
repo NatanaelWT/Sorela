@@ -79,12 +79,12 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
             }
             1 => {
                 snapshot(&ui, "home");
-                click(&ui, 90., 133.);
+                click(&ui, 90., 117.);
                 assert_eq!(ui.get_page(), 1);
                 assert_eq!(ui.get_items().row_count(), 6);
                 let row = ui.get_items().row_data(0).unwrap();
                 assert!(row.star && row.checkable);
-                click(&ui, 253., 257.);
+                click(&ui, 225., 208.);
                 assert_eq!(ui.get_completed(), 1);
             }
             2 => {
@@ -172,7 +172,7 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                 ui.set_update_busy(false);
                 ui.set_update_installing(false);
                 ui.set_update_progress(0.0);
-                ui.set_update_status("Versi terpasang: v0.18.2".into());
+                ui.set_update_status(format!("Versi terpasang: v{}", updater::APP_VERSION).into());
                 ui.window().set_size(slint::LogicalSize::new(940., 644.));
                 ui.invoke_navigate(0);
             }
@@ -525,12 +525,56 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                 snapshot(&ui, "ai-slash");
                 ui.invoke_ai_run_slash("/compact".into());
                 let _ = state.borrow_mut().poll_ai(&ui);
+                ui.invoke_navigate(0);
+                ui.invoke_set_theme_mode(1);
+                ui.set_toast("".into());
+                state.borrow_mut().sync_island(&ui, true);
+            }
+            49 => {
+                snapshot(&ui, "v21-home-dark");
+                ui.invoke_toggle_sidebar();
+            }
+            50 => {
+                snapshot(&ui, "v21-home-collapsed");
+                ui.invoke_toggle_sidebar();
+                ui.invoke_set_theme_mode(0);
+            }
+            51 => {
+                snapshot(&ui, "v21-home-light");
+                ui.invoke_set_theme_mode(1);
+                ui.invoke_navigate(8);
+            }
+            52 => {
+                snapshot(&ui, "v21-settings-dark");
+                ui.invoke_navigate(13);
+                ui.set_ai_inspector_open(true);
+                island_ui.set_mode(1);
+                island_ui.set_alert_active(true);
+                island_ui.set_alert_kind(3);
+                island_ui.set_alert_text("Sematan jendela dilepas".into());
+                island_ui.set_alert_progress(0.68);
+                state.borrow_mut().sync_island(&ui, true);
+            }
+            53 => {
+                snapshot(&ui, "v21-ai-dark");
+                state.borrow_mut().sync_island(&ui, true);
+            }
+            54 => {
+                snapshot_win(island_ui.window(), "v21-hud-pin");
+                island_ui.set_alert_kind(1);
+                island_ui.set_alert_text("Kirim ringkasan rapat tim".into());
+                island_ui.set_alert_progress(0.45);
+                state.borrow_mut().sync_island(&ui, true);
+            }
+            55 => {
+                snapshot_win(island_ui.window(), "v21-hud-reminder");
                 let a = state.borrow();
                 let saved = Settings::read(&a.dir).unwrap();
                 assert_eq!(saved.windows, a.prefs.windows);
                 assert_eq!(saved.audio, a.prefs.audio);
                 assert!(saved.audio.enabled);
                 assert!(saved.autostart_asked);
+                assert!(!saved.sidebar_collapsed);
                 assert_eq!(saved.audio.presets.len(), 1);
                 std::fs::write(
                     a.dir.join("windows-test.txt"),

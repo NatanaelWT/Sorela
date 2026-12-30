@@ -270,12 +270,12 @@ export component IslandWindow inherits Window {
     background: #070809;
     width: root.edge-w;
     height: root.mode == 2 ? 292px :
-        root.mode == 1 ? (root.alert-active ? 54px : 28px) :
-        (root.alert-active ? (root.bar-mode == 1 ? 54px : 28px) : root.bar-h);
+        root.mode == 1 ? (root.alert-active ? (root.alert-kind == 3 ? 36px : 44px) : 28px) :
+        (root.alert-active ? (root.bar-mode == 1 ? (root.alert-kind == 3 ? 36px : 44px) : 28px) : root.bar-h);
     property <length> bar-h: root.bar-mode == 1 ? 28px : 6px;
     property <length> pill-w: root.mode == 2 ? 468px :
-        root.mode == 1 ? (root.alert-active ? 428px : 468px) :
-        (root.alert-active ? (root.bar-mode == 1 ? 428px : 276px) : 468px);
+        root.mode == 1 ? (root.alert-active ? (root.alert-kind == 3 ? 332px : 416px) : 468px) :
+        (root.alert-active ? (root.bar-mode == 1 ? (root.alert-kind == 3 ? 332px : 416px) : 276px) : 468px);
 
     in-out property <length> edge-w: 1280px;
     in-out property <int> bar-mode: 0;  // 0=Tipis (6px), 1=Lengkap (28px)
@@ -303,6 +303,7 @@ export component IslandWindow inherits Window {
     in-out property <bool> alert-active;
     in-out property <string> alert-text;
     in-out property <int> alert-kind;   // 0=none, 1=reminder, 2=update, 3=flash
+    in-out property <float> alert-progress: 1.0;
     in-out property <bool> show-media: true;
     in-out property <bool> media-has-session;
     in-out property <bool> media-playing;
@@ -631,9 +632,9 @@ export component IslandWindow inherits Window {
     if root.mode > 0 || root.alert-active : Rectangle {
         x: (parent.width - self.width) / 2; y: 0px;
         width: root.pill-w; height: parent.height;
-        background: #070809;
-        border-bottom-left-radius: 10px;
-        border-bottom-right-radius: 10px;
+        background: root.alert-active && root.mode == 1 ? #0c0f12 : #070809;
+        border-bottom-left-radius: root.mode == 1 && root.alert-active ? (root.alert-kind == 3 ? 18px : 14px) : 10px;
+        border-bottom-right-radius: root.mode == 1 && root.alert-active ? (root.alert-kind == 3 ? 18px : 14px) : 10px;
         clip: true;
 
         // Subtle side/bottom border tucked above y=0 so top merges seamlessly into the 6px black bar
@@ -641,9 +642,10 @@ export component IslandWindow inherits Window {
             x: 0px; y: -1px; width: parent.width; height: parent.height + 1px;
             background: transparent;
             border-width: 1px;
-            border-color: root.alert-active ? #7c582b : #262928;
-            border-bottom-left-radius: 10px;
-            border-bottom-right-radius: 10px;
+            border-color: root.alert-active ?
+                (root.alert-kind == 3 ? #2dd4b466 : (root.alert-kind == 2 ? #60a5fa66 : #f5a54a78)) : #262928;
+            border-bottom-left-radius: root.mode == 1 && root.alert-active ? (root.alert-kind == 3 ? 18px : 14px) : 10px;
+            border-bottom-right-radius: root.mode == 1 && root.alert-active ? (root.alert-kind == 3 ? 18px : 14px) : 10px;
         }
 
         // Soft contextual top sheen that smoothly shifts with active state
@@ -652,9 +654,10 @@ export component IslandWindow inherits Window {
             height: root.mode == 2 ? 56px : parent.height;
             background: @linear-gradient(
                 180deg,
+                root.alert-active ?
+                    (root.alert-kind == 3 ? #2dd4b414 : (root.alert-kind == 2 ? #60a5fa14 : #f5a54a18)) :
                 root.focus-running && !root.focus-target-reached ? #f0b36a14 :
-                (root.show-media && root.media-playing) ? #61c9b214 :
-                root.alert-active ? #f0b36a18 : #ffffff08 0%,
+                (root.show-media && root.media-playing) ? #61c9b214 : #ffffff08 0%,
                 #00000000 100%
             );
             animate background { duration: 400ms; easing: ease-in-out; }
@@ -702,92 +705,75 @@ export component IslandWindow inherits Window {
             MiniMetric { label: "GPU"; value: root.gpu-pct + "%"; ratio: root.gpu-pct / 100.0; pct: root.gpu-pct; accent: #f472b6; }
         }
 
-        // MODE 1B: PEEK (Reminder / Update / Pin Flash)
-        if root.mode == 1 && root.alert-active : HorizontalLayout {
-            x: 12px; y: 0px; width: parent.width - 24px; height: parent.height;
-            spacing: 10px; cross-axis-alignment: center;
-            opacity: root.mode == 1 ? 1.0 : 0.0;
-            animate opacity { duration: 200ms; easing: ease-out; }
+        // MODE 1B: SLEEK ADAPTIVE PILL HUD NOTIFICATION (Reminder / Update / Pin Flash)
+        if root.mode == 1 && root.alert-active : hud-box := Rectangle {
+            width: parent.width; height: parent.height;
+            property <color> hud-accent: root.alert-kind == 3 ? #2dd4b4 : (root.alert-kind == 2 ? #60a5fa : #f5a54a);
 
+            HorizontalLayout {
+                x: 13px; y: 0px; width: parent.width - 26px; height: parent.height - 2px;
+                spacing: 8px; cross-axis-alignment: center;
+
+                // Subtle live accent dot
+                Rectangle {
+                    width: 6.5px; height: 6.5px; border-radius: 3.25px;
+                    background: hud-box.hud-accent;
+                }
+
+                Image {
+                    width: 13px; height: 13px;
+                    source: root.alert-kind == 3 ? @image-url("icons/pin.svg") :
+                        (root.alert-kind == 2 ? @image-url("icons/spark.svg") : @image-url("icons/bell.svg"));
+                    colorize: hud-box.hud-accent;
+                }
+
+                if root.alert-kind == 3 : Text {
+                    text: root.alert-text;
+                    font-size: 11.5px; font-weight: 560; color: #f3f6f8;
+                    horizontal-stretch: 1; overflow: elide; vertical-alignment: center;
+                }
+
+                if root.alert-kind == 3 : Rectangle {
+                    height: 19px; width: hud-kb.preferred-width + 10px;
+                    border-radius: 5px; background: #ffffff12;
+                    border-width: 1px; border-color: #ffffff14;
+                    hud-kb := Text {
+                        x: 5px; y: 0px; height: parent.height;
+                        text: "Win+T"; font-family: "Cascadia Mono";
+                        font-size: 9.5px; font-weight: 600; color: #b4bec9;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if root.alert-kind != 3 : VerticalLayout {
+                    horizontal-stretch: 1; alignment: center; spacing: 0.5px;
+                    Text {
+                        text: root.alert-text;
+                        font-size: 11.5px; font-weight: 600; color: #f3f6f8;
+                        overflow: elide; vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.alert-kind == 2 ? "Pembaruan tersedia" : "Pengingat jatuh tempo";
+                        font-size: 9.5px; color: #8b95a2;
+                        overflow: elide; vertical-alignment: center;
+                    }
+                }
+
+                if root.alert-kind == 1 : SoftBtn {
+                    label: "+5m"; accent: true; clicked => { root.alert-action("snooze"); }
+                }
+                if root.alert-kind != 3 : SoftBtn {
+                    label: "OK"; clicked => { root.alert-action("dismiss"); }
+                }
+            }
+
+            // Razor-thin 2px bottom auto-dismiss progress rail
             Rectangle {
-                width: 32px; height: 32px; border-radius: 9px;
-                background: root.alert-active ? (root.alert-kind == 3 ? #142723 : #2b2012) :
-                    root.focus-running ? (root.focus-target-reached ? #142723 : #2b2012) :
-                    (root.show-media && root.media-has-session) ? #142723 : #141819;
-
-                if root.alert-active && root.alert-kind == 3 : Image {
-                    width: 14px; height: 14px; source: @image-url("icons/windows.svg");
-                    colorize: #61c9b2;
-                }
-                if root.alert-active && root.alert-kind != 3 : Image {
-                    width: 14px; height: 14px; source: @image-url("icons/bell.svg");
-                    colorize: #f0b36a;
-                }
-                if !root.alert-active && root.focus-running : Image {
-                    width: 14px; height: 14px; source: @image-url("icons/focus.svg");
-                    colorize: root.focus-target-reached ? #61c9b2 : #f0b36a;
-                }
-                if !root.alert-active && !root.focus-running && root.show-media && root.media-playing : EqBars {
-                    b0: root.eq-0; b1: root.eq-1; b2: root.eq-2; b3: root.eq-3;
-                    bar-color: #61c9b2; max-h: 13px; bar-w: 2.2px;
-                }
-                if !root.alert-active && !root.focus-running && root.show-media && root.media-has-session && !root.media-playing : Image {
-                    width: 14px; height: 14px; source: @image-url("icons/music.svg");
-                    colorize: #9ea5a3;
-                }
-                if !root.alert-active && !root.focus-running && !(root.show-media && root.media-has-session) : Image {
-                    width: 14px; height: 14px; source: @image-url("icons/home.svg");
-                    colorize: #61c9b2;
-                }
-            }
-
-            VerticalLayout {
-                horizontal-stretch: 1; alignment: center; spacing: 1px;
-                Text {
-                    text: root.alert-active ? root.alert-text :
-                        root.focus-running ? (root.timer + "  ·  Kerja") :
-                        (root.show-media && root.media-has-session) ? root.media-title :
-                        ("CPU " + root.cpu-pct + "% · RAM " + root.ram-pct + "% · GPU " + root.gpu-pct + "%");
-                    font-size: 12px; font-weight: 600; color: #ffffff;
-                    overflow: elide; vertical-alignment: center;
-                }
-                Text {
-                    text: root.alert-active ? (root.alert-kind == 3 ? "Status jendela Sorela" : "Pengingat jatuh tempo") :
-                        root.focus-running ? "Klik untuk membuka panel" :
-                        (root.show-media && root.media-has-session) ? (root.media-artist == "" ? root.media-source : (root.media-artist + " · " + root.media-source)) :
-                        ("Disk " + root.disk-pct + "% · " + root.net-label + " " + root.net-speed);
-                    font-size: 10px; color: #8c9390; overflow: elide; vertical-alignment: center;
-                }
-            }
-
-            if root.alert-active && root.alert-kind == 1 : SoftBtn {
-                label: "+5m"; accent: true; clicked => { root.alert-action("snooze"); }
-            }
-            if root.alert-active && root.alert-kind != 3 : SoftBtn {
-                label: "OK"; clicked => { root.alert-action("dismiss"); }
-            }
-
-            if !root.alert-active && root.focus-running : SoftBtn {
-                glyph: @image-url("icons/pause.svg"); accent: true; icon-size: 11px;
-                clicked => { root.focus-cmd("play"); }
-            }
-            if !root.alert-active && !root.focus-running && root.show-media && root.media-has-session : HorizontalLayout {
-                spacing: 4px; cross-axis-alignment: center;
-                GhostIcon { glyph: @image-url("icons/prev.svg"); icon-size: 11px; clicked => { root.media-cmd("prev"); } }
-                SoftBtn {
-                    glyph: root.media-playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
-                    white-fill: true; icon-size: 11px; height: 26px;
-                    clicked => { root.media-cmd("toggle"); }
-                }
-                GhostIcon { glyph: @image-url("icons/next.svg"); icon-size: 11px; clicked => { root.media-cmd("next"); } }
-            }
-            if !root.alert-active && !root.focus-running && !(root.show-media && root.media-has-session) : SoftBtn {
-                label: "Fokus"; glyph: @image-url("icons/play.svg"); accent: true; icon-size: 10px;
-                clicked => { root.focus-cmd("play"); }
-            }
-            if !root.alert-active : GhostIcon {
-                glyph: @image-url("icons/arrow.svg"); icon-size: 11px;
-                clicked => { root.set-mode(2); }
+                x: 0px; y: parent.height - 2px;
+                height: 2px;
+                width: parent.width * max(0.0, min(1.0, root.alert-progress));
+                background: hud-box.hud-accent;
+                opacity: 0.9;
             }
         }
 

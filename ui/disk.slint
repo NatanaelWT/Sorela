@@ -212,7 +212,7 @@ export component DiskPanel inherits VerticalLayout {
                         vertical-stretch: 1;
                         for row[ri] in root.tree-rows : Rectangle {
                             height: 19px;
-                            background: row.path == root.selected-path ? C.pale : (rt.has-hover ? C.hover : (Math.mod(ri, 2) == 1 ? (C.dark ? #1f242244 : #ece7de66) : transparent));
+                            background: row.path == root.selected-path ? C.pale : (rt.has-hover ? C.hover : (Math.mod(ri, 2) == 1 ? (C.dark ? #1c212844 : #e6eaf066) : transparent));
                             rt := TouchArea {
                                 mouse-cursor: pointer;
                                 clicked => {
@@ -302,7 +302,7 @@ export component DiskPanel inherits VerticalLayout {
                         vertical-stretch: 1;
                         for ex[ei] in root.ext-rows : Rectangle {
                             height: 18px;
-                            background: exs-t.has-hover ? C.hover : (Math.mod(ei, 2) == 1 ? (C.dark ? #1f242244 : #ece7de66) : transparent);
+                            background: exs-t.has-hover ? C.hover : (Math.mod(ei, 2) == 1 ? (C.dark ? #1c212844 : #e6eaf066) : transparent);
                             exs-t := TouchArea {
                                 mouse-cursor: pointer;
                                 clicked => { root.pick-ext(ex.ext); }
@@ -331,7 +331,7 @@ export component DiskPanel inherits VerticalLayout {
             border-radius: 6px;
             border-width: 1px;
             border-color: C.line;
-            background: C.dark ? #0b0e0d : #e6e2da;
+            background: C.dark ? #090b0e : #e5e8ed;
             clip: true;
 
             Rectangle {
@@ -344,7 +344,7 @@ export component DiskPanel inherits VerticalLayout {
                     width: max(1px, r.nw * parent.width);
                     height: max(1px, r.nh * parent.height);
                     border-radius: 0px;
-                    background: r.is-frame ? (C.dark ? #171c1b : #d8d3ca) : r.accent;
+                    background: r.is-frame ? (C.dark ? #151920 : #d4d9e1) : r.accent;
                     opacity: r.is-frame ? 1.0 : (r.path == root.selected-path ? 1.0 : (tm.has-hover ? 0.99 : 0.94));
                     border-width: r.is-frame ? (r.path == root.selected-path ? 1.5px : 1px) :
                         ((r.path == root.selected-path || tm.has-hover) ? 1.5px : 0.5px);

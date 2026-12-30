@@ -16,33 +16,32 @@ export struct NoteLine {
 
 export global C {
     in-out property <bool> dark: false;
-    // Warm Alabaster Linen (light) / Smoked Pine Charcoal (dark)
-    out property <color> paper: dark ? #121514 : #f6f3ee;
-    out property <color> sidebar: dark ? #0e1110 : #ede8df;
-    out property <color> surface: dark ? #1a1f1d : #fffefb;
-    out property <color> soft: dark ? #222826 : #ebe5db;
-    out property <color> subtle: dark ? #171c1a : #f2eee7;
-    out property <color> hover: dark ? #242b29 : #ece7de;
-    out property <color> nav-active: dark ? #1f2624 : #e2dcd1;
-    out property <color> track: dark ? #272e2b : #e6e0d5;
-    out property <color> line: dark ? #2a312f : #dfd8cb;
-    out property <color> key-lip: dark ? #111514 : #cbc3b5;
-    out property <color> ink: dark ? #edeae3 : #1e2321;
-    out property <color> muted: dark ? #939991 : #6c675f;
-    // Deep verdigris pine primary + Sorela golden dusk amber accent
-    out property <color> teal: dark ? #61bba7 : #1b5e54;
-    out property <color> teal-btn: dark ? #1f6f62 : #1b5e54;
-    out property <color> teal-hover: dark ? #258374 : #144941;
-    out property <color> pale: dark ? #1c342f : #e0ece7;
-    out property <color> amber: dark ? #f0b36a : #d4832c;
-    out property <color> amber-bg: dark ? #322619 : #f5e6d1;
-    out property <color> amber-fg: dark ? #f0b36a : #995216;
-    out property <color> coral: dark ? #ee886f : #b3422b;
-    out property <color> danger-bg: dark ? #39211c : #f7e6e1;
-    out property <color> danger-hover: dark ? #492a23 : #f2d5cd;
-    // Restrained warm stone for secondary badges (no pastel lavender!)
-    out property <color> purple-bg: dark ? #252927 : #e8e2d8;
-    out property <color> purple-fg: dark ? #c3c6be : #524e47;
+    // Obsidian Carbon (dark) / Quartz Alabaster (light) — Native Precision desktop palette
+    out property <color> paper: dark ? #0b0d10 : #f3f4f6;
+    out property <color> sidebar: dark ? #0d1014 : #e9ecf0;
+    out property <color> surface: dark ? #12161b : #ffffff;
+    out property <color> soft: dark ? #171c22 : #eceef2;
+    out property <color> subtle: dark ? #151920 : #f7f8fa;
+    out property <color> hover: dark ? #1e242c : #e6e9ef;
+    out property <color> nav-active: dark ? #2dd4b41c : #0f8a7318;
+    out property <color> track: dark ? #1e242c : #e2e5ea;
+    out property <color> line: dark ? #ffffff14 : #0f172a18;
+    out property <color> key-lip: dark ? #080a0c : #cbd1da;
+    out property <color> ink: dark ? #eef1f4 : #111827;
+    out property <color> muted: dark ? #8b95a2 : #596373;
+    // Electric Verdigris primary + Dusk Amber focus/reminder accent
+    out property <color> teal: dark ? #2dd4b4 : #0f8a73;
+    out property <color> teal-btn: dark ? #16806e : #0f8a73;
+    out property <color> teal-hover: dark ? #1a9782 : #0c715e;
+    out property <color> pale: dark ? #112925 : #e4f4f0;
+    out property <color> amber: dark ? #f5a54a : #d97706;
+    out property <color> amber-bg: dark ? #f5a54a1f : #fef3c7;
+    out property <color> amber-fg: dark ? #f5a54a : #b45309;
+    out property <color> coral: dark ? #f87171 : #c6362b;
+    out property <color> danger-bg: dark ? #f871711f : #fee2e2;
+    out property <color> danger-hover: dark ? #f8717133 : #fecaca;
+    out property <color> purple-bg: dark ? #1b2028 : #e9edf2;
+    out property <color> purple-fg: dark ? #b8c1cc : #475569;
 }
 
 export component T inherits Text {
@@ -62,7 +61,7 @@ export component Mono inherits Text {
 
 export component Panel inherits Rectangle {
     background: C.surface;
-    border-radius: 12px;
+    border-radius: 8px;
     border-color: C.line;
     border-width: 1px;
 }
@@ -128,7 +127,7 @@ export component SegTrack inherits Rectangle {
     height: 30px;
     width: seg-inner.preferred-width + 6px;
     horizontal-stretch: 0;
-    border-radius: 8px;
+    border-radius: 6px;
     background: C.soft;
     border-width: 1px;
     border-color: C.line;
@@ -244,10 +243,10 @@ export component Btn inherits Rectangle {
     out property <bool> hovering: touch.has-hover;
     callback clicked();
     property <color> fg: inverse ? #fffefb : danger ? C.coral : primary ? #fffefb : accent ? #1d1912 : active ? C.teal : quiet ? C.muted : C.ink;
-    height: 34px;
-    width: label == "" ? 32px : content.preferred-width + 22px;
+    height: 30px;
+    width: label == "" ? 30px : content.preferred-width + 20px;
     horizontal-stretch: 0;
-    border-radius: 7px;
+    border-radius: 6px;
     opacity: enabled ? 1 : 0.45;
     background: primary ? (touch.has-hover ? C.teal-hover : C.teal-btn) :
         accent ? (touch.has-hover ? #f4bc76 : #eaa552) :
@@ -277,32 +276,53 @@ export component Nav inherits Rectangle {
     in property <image> glyph;
     in property <int> count;
     in property <bool> compact;
+    in property <bool> collapsed;
     callback clicked(int);
-    height: compact ? 33px : 35px;
+    height: collapsed ? 32px : (compact ? 28px : 30px);
     property <bool> chosen: page == selected;
     background: chosen ? C.nav-active : (tap.has-hover ? C.hover : transparent);
-    border-radius: 7px;
+    border-radius: 6px;
+    accessible-role: button;
+    accessible-label: label;
     if chosen : Rectangle {
-        x: 0px; y: (parent.height - 16px) / 2;
-        width: 3px; height: 16px; border-radius: 1.5px;
+        x: 0px; y: (parent.height - 15px) / 2;
+        width: 2.5px; height: 15px; border-radius: 1.25px;
+        background: C.teal;
+    }
+    if root.collapsed : Image {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        source: root.glyph; width: 15px; height: 15px;
+        colorize: root.chosen ? C.teal : C.muted;
+    }
+    if root.collapsed && root.count > 0 : Rectangle {
+        x: parent.width - 10px; y: 5px;
+        width: 6px; height: 6px; border-radius: 3px;
         background: C.amber;
     }
-    HorizontalLayout {
+    if !root.collapsed : HorizontalLayout {
         cross-axis-alignment: center;
-        padding-left: 12px; padding-right: 10px; spacing: 10px;
+        padding-left: 10px; padding-right: 8px; spacing: 9px;
         Image {
-            source: root.glyph; width: 16px; height: 16px;
-            colorize: root.chosen ? C.ink : C.muted;
+            source: root.glyph; width: 14.5px; height: 14.5px;
+            colorize: root.chosen ? C.teal : C.muted;
         }
         T {
-            text: root.label; font-size: 13px;
-            color: root.chosen ? C.ink : C.muted;
-            font-weight: root.chosen ? 600 : 450;
+            text: root.label; font-size: 12.2px;
+            color: root.chosen ? C.teal : C.muted;
+            font-weight: root.chosen ? 600 : 480;
+            horizontal-stretch: 1;
         }
-        if root.count > 0 : Mono {
-            text: root.count; font-size: 11px; font-weight: 600;
-            color: root.chosen ? C.amber-fg : C.muted;
-            horizontal-alignment: right; width: 22px;
+        if root.count > 0 : Rectangle {
+            height: 17px; width: nav-cnt.preferred-width + 9px;
+            border-radius: 4px; background: C.soft;
+            border-width: 1px; border-color: C.line;
+            nav-cnt := Mono {
+                x: 4.5px; y: 0px; height: parent.height;
+                text: root.count; font-size: 9.5px; font-weight: 600;
+                color: root.chosen ? C.teal : C.muted;
+                vertical-alignment: center;
+            }
         }
     }
     tap := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(root.page); } }
@@ -316,16 +336,16 @@ export component Field inherits Rectangle {
     callback accepted();
     callback edited();
     forward-focus: entry;
-    height: 36px;
-    border-radius: 7px; border-width: 1px;
+    height: 32px;
+    border-radius: 6px; border-width: 1px;
     border-color: entry.has-focus ? C.teal : C.line;
-    background: C.surface;
-    if root.search : Image { x: 11px; y: (parent.height - 15px) / 2; source: @image-url("icons/search.svg"); width: 15px; height: 15px; colorize: C.muted; }
-    if entry.text == "" : T { x: entry.x; width: entry.width; height: parent.height; text: root.hint; color: C.muted; font-size: 13px; }
+    background: C.subtle;
+    if root.search : Image { x: 10px; y: (parent.height - 14px) / 2; source: @image-url("icons/search.svg"); width: 14px; height: 14px; colorize: C.muted; }
+    if entry.text == "" : T { x: entry.x; width: entry.width; height: parent.height; text: root.hint; color: C.muted; font-size: 12.2px; }
     entry := TextInput {
-        x: root.search ? 34px : 11px;
-        width: parent.width - self.x - 11px; height: parent.height;
-        color: C.ink; font-size: 13px; single-line: true; vertical-alignment: center;
+        x: root.search ? 31px : 10px;
+        width: parent.width - self.x - 10px; height: parent.height;
+        color: C.ink; font-size: 12.2px; single-line: true; vertical-alignment: center;
         input-type: root.secret ? InputType.password : InputType.text;
         accepted => { root.accepted(); } edited => { root.edited(); }
     }
@@ -416,10 +436,10 @@ export component Row inherits Rectangle {
     in property <bool> select-mode;
     callback act(string, Item);
     property <bool> hovered: hit.has-hover || check-area.has-hover || btn-sn5.hovering || btn-sn15.hovering || btn-act.hovering || btn-edit.hovering || btn-del.hovering;
-    height: compact ? 44px : 56px;
+    height: compact ? 39px : 49px;
     background: root.select-mode && root.item.selected ? C.pale : (root.hovered ? C.hover : transparent);
-    border-radius: 7px;
-    Rectangle { height: 1px; y: parent.height - 1px; x: 4px; width: parent.width - 8px; background: C.line; opacity: 0.7; }
+    border-radius: 5px;
+    Rectangle { height: 1px; y: parent.height - 1px; x: 6px; width: parent.width - 12px; background: C.line; opacity: 0.7; }
     hit := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.act(root.select-mode && root.item.kind == 5 ? "select" : root.item.kind == 5 ? "open" : "edit", root.item); }

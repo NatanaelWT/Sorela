@@ -91,7 +91,7 @@ component OutputRow inherits Rectangle {
         Rectangle {
             width: 18px; height: 18px; border-radius: 5px;
             opacity: dev.is-source || !dev.connected ? 0.35 : 1;
-            border-color: dev.is-source ? C.line : (dev.enabled ? C.teal : (C.dark ? #4c5753 : #b8b0a1));
+            border-color: dev.is-source ? C.line : (dev.enabled ? C.teal : (C.dark ? #454f5d : #b6bec9));
             border-width: 1.5px;
             background: dev.enabled && !dev.is-source ? C.teal-btn : transparent;
             if dev.enabled && !dev.is-source : Image {

@@ -625,7 +625,7 @@ mod win {
             let scale = (dpi / 96.0).clamp(0.75, 4.0);
             let (pw, ph) = match mode {
                 2 => (super::EXPANDED_W, super::EXPANDED_H),
-                1 if alert_active => (428.0, 54.0),
+                1 if alert_active => (416.0, 44.0),
                 1 => (468.0, 28.0),
                 _ => (276.0, 28.0),
             };

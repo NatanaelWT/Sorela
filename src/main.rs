@@ -345,6 +345,8 @@ struct App {
     island_enter_at: Option<Instant>,
     island_leave_at: Option<Instant>,
     island_alert_until: Option<Instant>,
+    island_alert_started: Option<Instant>,
+    island_alert_total_secs: f32,
     island_alert_alarm_id: Option<i32>,
     island_alert_kind: i32,
     island_eq_step: u32,
@@ -462,6 +464,7 @@ impl App {
         ui.set_island_monitor(self.prefs.island_monitor);
         ui.set_island_bar_mode(self.prefs.island_bar_mode);
         ui.set_keylog_enabled(self.prefs.keylogger_enabled);
+        ui.set_sidebar_collapsed(self.prefs.sidebar_collapsed);
         self.sync_ai_settings(ui);
         if ui.get_page() == 8 && ui.get_monitor_choices().row_count() == 0 {
             let mons: Vec<MonitorChoice> = windows::list_monitors()
@@ -475,13 +478,17 @@ impl App {
         }
     }
     fn set_island_alert(&mut self, kind: i32, text: &str, alarm_id: Option<i32>, secs: u64) {
+        let now = Instant::now();
         self.island_alert_kind = kind;
         self.island_alert_alarm_id = alarm_id;
-        self.island_alert_until = Some(Instant::now() + Duration::from_secs(secs));
+        self.island_alert_started = Some(now);
+        self.island_alert_total_secs = secs.max(1) as f32;
+        self.island_alert_until = Some(now + Duration::from_secs(secs));
         if let Some(isl) = self.island_ui.upgrade() {
             isl.set_alert_active(true);
             isl.set_alert_kind(kind);
             isl.set_alert_text(text.into());
+            isl.set_alert_progress(1.0);
             if self.prefs.island_enabled && isl.get_mode() == 0 {
                 isl.set_mode(1);
             }
@@ -490,11 +497,14 @@ impl App {
     fn clear_island_alert(&mut self) {
         self.island_alert_kind = 0;
         self.island_alert_alarm_id = None;
+        self.island_alert_started = None;
+        self.island_alert_total_secs = 1.0;
         self.island_alert_until = None;
         if let Some(isl) = self.island_ui.upgrade() {
             isl.set_alert_active(false);
             isl.set_alert_kind(0);
             isl.set_alert_text("".into());
+            isl.set_alert_progress(0.0);
             if isl.get_mode() == 1
                 && !island::is_cursor_inside_island(
                     0,
@@ -514,6 +524,10 @@ impl App {
         let now = Instant::now();
         if self.island_alert_until.is_some_and(|t| now >= t) {
             self.clear_island_alert();
+        } else if let Some(until) = self.island_alert_until {
+            let rem = until.saturating_duration_since(now).as_secs_f32();
+            let total = self.island_alert_total_secs.max(1.0);
+            isl.set_alert_progress((rem / total).clamp(0.0, 1.0));
         }
         let alert_active = isl.get_alert_active();
         let focus_running = self.focus.running();
@@ -558,6 +572,10 @@ impl App {
         isl.set_net_speed(sys.net_speed.as_str().into());
         isl.set_net_kbps(sys.net_kbps);
         isl.set_net_ratio(sysmon::net_bar_ratio(sys.net_kbps));
+        ui.set_pc_cpu(sys.cpu_pct);
+        ui.set_pc_ram(sys.ram_pct);
+        ui.set_pc_gpu(sys.gpu_pct);
+        ui.set_pc_net(sys.net_speed.as_str().into());
         isl.set_show_media(self.prefs.island_show_media);
         isl.set_media_has_session(media_snap.has_session);
         isl.set_media_playing(media_snap.playing);
@@ -4240,6 +4258,8 @@ fn start() -> Result<()> {
         island_enter_at: None,
         island_leave_at: None,
         island_alert_until: None,
+        island_alert_started: None,
+        island_alert_total_secs: 1.0,
         island_alert_alarm_id: None,
         island_alert_kind: 0,
         island_eq_step: 0,
@@ -4811,6 +4831,14 @@ fn start() -> Result<()> {
         app.save_audio(ui, next)
     });
     bind!(on_command, |cmd| |app, ui| app.command(ui, &cmd));
+    bind!(on_toggle_sidebar, || |app, ui| {
+        let mut prefs = app.prefs.clone();
+        prefs.sidebar_collapsed = !prefs.sidebar_collapsed;
+        prefs.write(&app.dir)?;
+        app.prefs = prefs;
+        ui.set_sidebar_collapsed(app.prefs.sidebar_collapsed);
+        Ok(())
+    });
     bind!(on_action, |act, row| |app, ui| app.action(ui, &act, row));
     {
         let state = state.clone();
