@@ -31,7 +31,7 @@ component StatTile inherits Panel {
     in property <string> detail;
     in property <bool> accent-teal: false;
     in property <bool> active-dot: false;
-    height: max(68px, kl-st.preferred-height + 16px);
+    height: 74px;
     horizontal-stretch: 1;
     kl-st := VerticalLayout {
         x: 0px; y: 0px; width: parent.width;
@@ -88,7 +88,7 @@ export component KeylogPanel inherits VerticalLayout {
 
     // Row 1: 4 balanced KPI summary tiles
     HorizontalLayout {
-        height: 62px; spacing: 12px;
+        height: 74px; spacing: 12px;
         StatTile {
             label: "HARI INI";
             value: root.today-count + " tombol";

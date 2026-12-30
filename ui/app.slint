@@ -267,7 +267,7 @@ export component MainWindow inherits Window {
     in-out property <int> ambient-volume: 45;
     in-out property <bool> ambient-follow: true;
     in-out property <bool> autostart: false;
-    in-out property <string> app-version: "0.26.0";
+    in-out property <string> app-version: "0.27.0";
     in-out property <bool> auto-check-updates: true;
     in-out property <string> update-repo: "NatanaelWT/Sorela";
     in-out property <string> update-status: "";
@@ -913,23 +913,6 @@ export component MainWindow inherits Window {
                 horizontal-stretch: 1;
                 padding: root.page == 0 ? 0px : 12px;
                 spacing: root.page == 0 ? 0px : 8px;
-
-            // Compact tool switcher bar when inside any desktop tool page
-            if root.page == 5 || root.page == 10 || root.page == 11 || root.page == 12 : HorizontalLayout {
-                height: 26px; spacing: 6px; cross-axis-alignment: center;
-                Btn {
-                    height: 24px; quiet: true; label: "← Alat";
-                    clicked => { root.navigate(14); }
-                }
-                SegTrack {
-                    height: 24px;
-                    SegBtn { height: 18px; label: "Ruang Kerja"; active: root.page == 5; clicked => { root.ws-tab = 0; root.navigate(5); } }
-                    SegBtn { height: 18px; label: "Audio"; active: root.page == 10; clicked => { root.navigate(10); } }
-                    SegBtn { height: 18px; label: "Ruang Disk"; active: root.page == 11; clicked => { root.navigate(11); } }
-                    SegBtn { height: 18px; label: "Ketikan"; active: root.page == 12; clicked => { root.navigate(12); } }
-                }
-                Rectangle { horizontal-stretch: 1; }
-            }
 
             // PAGE 0: NATIVE PRECISION SPLIT-PANE DASHBOARD
             if root.page == 0 : HorizontalLayout {
