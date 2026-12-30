@@ -2,6 +2,7 @@
 mod ambient;
 mod audio;
 mod disk;
+mod disk_models;
 mod focus;
 mod island;
 mod layout;
@@ -337,10 +338,20 @@ struct App {
     disk_scanner: disk::DiskScanner,
     disk_drives: Vec<disk::DriveInfo>,
     disk_custom_root: Option<String>,
-    disk_scan: Option<disk::ScanResult>,
+    disk_models: Rc<RefCell<disk_models::DiskModelState>>,
+    disk_tree_model: disk_models::DiskTreeModel,
+    disk_file_model: disk_models::DiskFileModel,
+    disk_ext_model: disk_models::DiskExtModel,
+    disk_tm_buf: Option<disk::TreemapBuffer>,
     disk_zoom_idx: usize,
+    disk_zoom_history: Vec<usize>,
     disk_tm_size: (f32, f32),
-    disk_expanded: std::collections::HashSet<usize>,
+    disk_sort_tree: (i32, bool),
+    disk_sort_file: (i32, bool),
+    disk_sort_ext: (i32, bool),
+    disk_max_files_mode: i32,
+    disk_selected_idx: Option<usize>,
+    disk_active_ext: String,
     island_ui: slint::Weak<IslandWindow>,
     island_enter_at: Option<Instant>,
     island_leave_at: Option<Instant>,
@@ -2097,15 +2108,20 @@ impl App {
                     Some(ConfirmAction::TrashDiskPath(target)) => {
                         ui.set_popup(0);
                         disk::move_to_recycle_bin(&target)?;
-                        if let Some(ref mut scan) = self.disk_scan {
-                            disk::remove_path_from_scan(scan, &target);
-                            if !scan.is_valid(self.disk_zoom_idx) {
-                                self.disk_zoom_idx = 0;
+                        {
+                            let mut st = self.disk_models.borrow_mut();
+                            let st_ref = &mut *st;
+                            if let Some(ref mut scan) = st_ref.scan {
+                                disk::remove_path_from_scan(scan, &target);
+                                if !scan.is_valid(self.disk_zoom_idx) {
+                                    self.disk_zoom_idx = 0;
+                                }
+                                st_ref.expanded.retain(|&i| scan.is_valid(i));
                             }
-                            self.disk_expanded.retain(|&idx| scan.is_valid(idx));
                         }
                         if ui.get_disk_selected_path().as_str().eq_ignore_ascii_case(&target) {
                             ui.set_disk_selected_path("".into());
+                            self.disk_selected_idx = None;
                         }
                         self.sync_disk_views(ui);
                         self.refresh_disk_drives(ui);
@@ -2220,9 +2236,23 @@ impl App {
     fn sync_disk_drive_header(&self, ui: &MainWindow, idx: i32) {
         if let Some(d) = self.disk_drives.get(idx.max(0) as usize) {
             ui.set_disk_drive_used_ratio(d.used_ratio());
+            let reserved = self
+                .disk_models
+                .borrow()
+                .scan
+                .as_ref()
+                .filter(|s| s.root_path.eq_ignore_ascii_case(&d.path))
+                .map(|s| s.reserved_bytes())
+                .unwrap_or(0);
+            let res_str = if reserved > 1024 * 1024 {
+                format!(" · Cadangan {}", disk::format_bytes(reserved))
+            } else {
+                String::new()
+            };
             ui.set_disk_drive_summary(
                 format!(
-                    "{} terpakai · {} bebas",
+                    "Total {} · Pakai {} · Bebas {}{res_str}",
+                    disk::format_bytes(d.total_bytes),
                     disk::format_bytes(d.used_bytes()),
                     disk::format_bytes(d.free_bytes)
                 )
@@ -2245,21 +2275,54 @@ impl App {
         let mb = disk::process_ram_mb();
         ui.set_disk_ram_label(format!("RAM {:.0} MB", mb).into());
     }
+    fn disk_max_files_cap(&self) -> usize {
+        match self.disk_max_files_mode {
+            0 => 100,
+            1 => 1000,
+            2 => 10_000,
+            _ => 0,
+        }
+    }
+    fn disk_global_filter(&self, ui: &MainWindow) -> disk::DiskFilter {
+        disk::DiskFilter::compile(
+            ui.get_disk_include_filter().as_str(),
+            ui.get_disk_exclude_filter().as_str(),
+            ui.get_disk_match_path(),
+        )
+    }
     fn clear_disk_memory(&mut self, ui: &MainWindow) {
         self.disk_scanner.cancel();
         ui.set_disk_scanning(false);
-        self.disk_scan = None;
+        {
+            let mut st = self.disk_models.borrow_mut();
+            st.scan = None;
+            st.tree_entries.clear();
+            st.file_indices.clear();
+            st.ext_rows.clear();
+            st.expanded.clear();
+        }
+        self.disk_tm_buf = None;
         self.disk_zoom_idx = 0;
-        self.disk_expanded.clear();
+        self.disk_zoom_history.clear();
+        self.disk_selected_idx = None;
+        self.disk_active_ext.clear();
         self.icon_cache.clear();
         self.pending_icon_keys.clear();
         self.rack_dirty = true;
         ui.set_disk_selected_path("".into());
+        ui.set_disk_selected_alloc("".into());
+        ui.set_disk_selected_ext("".into());
+        ui.set_disk_active_ext("".into());
         ui.set_disk_has_scan(false);
-        ui.set_disk_tree_rows(model(Vec::new()));
-        ui.set_disk_treemap_rects(model(Vec::new()));
-        ui.set_disk_ext_rows(model(Vec::new()));
-        ui.set_disk_file_rows(model(Vec::new()));
+        ui.set_disk_can_up(false);
+        ui.set_disk_can_child(false);
+        ui.set_disk_file_count_label("".into());
+        ui.set_disk_treemap_labels(model(Vec::new()));
+        ui.set_disk_treemap_tooltip("".into());
+        ui.set_disk_treemap_image(slint::Image::default());
+        self.disk_tree_model.reset();
+        self.disk_file_model.reset();
+        self.disk_ext_model.reset();
         let (before, after) = disk::trim_working_set();
         self.sync_disk_ram(ui);
         ui.set_disk_scan_status("Riwayat pindai & RAM dibersihkan.".into());
@@ -2269,88 +2332,103 @@ impl App {
             false,
         );
     }
-    fn sync_disk_views(&self, ui: &MainWindow) {
+    fn sync_disk_options_ui(&self, ui: &MainWindow) {
+        let opts = &self.disk_models.borrow().opts;
+        ui.set_disk_unit_mode(opts.unit as i32);
+        ui.set_disk_decimals(opts.decimals as i32);
+        ui.set_disk_palette_mode(opts.palette as i32);
+        ui.set_disk_classic_theme(opts.classic_theme);
+        ui.set_disk_use_allocated(opts.use_allocated);
+        ui.set_disk_show_free_space(opts.show_free_space);
+        ui.set_disk_show_tm_names(opts.show_treemap_names);
+        ui.set_disk_gradient(opts.gradient);
+        ui.set_disk_alt_rows(opts.alt_rows);
+        ui.set_disk_horz_lines(opts.horz_lines);
+        ui.set_disk_max_mod_date(opts.max_modified_date);
+        ui.set_disk_show_treemap(opts.show_treemap);
+        ui.set_disk_show_file_types(opts.show_file_types);
+        ui.set_disk_tree_sort_col(self.disk_sort_tree.0);
+        ui.set_disk_tree_sort_desc(self.disk_sort_tree.1);
+        ui.set_disk_file_sort_col(self.disk_sort_file.0);
+        ui.set_disk_file_sort_desc(self.disk_sort_file.1);
+        ui.set_disk_ext_sort_col(self.disk_sort_ext.0);
+        ui.set_disk_ext_sort_desc(self.disk_sort_ext.1);
+        ui.set_disk_max_files_mode(self.disk_max_files_mode);
+        ui.set_disk_active_ext(self.disk_active_ext.as_str().into());
+    }
+    fn sync_disk_views(&mut self, ui: &MainWindow) {
         self.sync_disk_ram(ui);
-        let Some(ref res) = self.disk_scan else {
-            ui.set_disk_has_scan(false);
-            ui.set_disk_tree_rows(model(Vec::new()));
-            ui.set_disk_treemap_rects(model(Vec::new()));
-            ui.set_disk_ext_rows(model(Vec::new()));
-            ui.set_disk_file_rows(model(Vec::new()));
-            return;
-        };
-        ui.set_disk_has_scan(true);
-        ui.set_disk_root_path(res.root_path.as_str().into());
-        let zoom_valid = res.is_valid(self.disk_zoom_idx);
-        let zoom_idx = if zoom_valid { self.disk_zoom_idx } else { 0 };
-        ui.set_disk_zoom_path(res.node_path(zoom_idx).into());
-        ui.set_disk_can_up(
-            zoom_idx > 0
+        self.sync_disk_options_ui(ui);
+        let filter = self.disk_global_filter(ui);
+        let (has, root_path, zoom_path, can_up, status, ext_total_files) = {
+            let mut st = self.disk_models.borrow_mut();
+            let Some(ref res) = st.scan else {
+                st.tree_entries.clear();
+                st.file_indices.clear();
+                st.ext_rows.clear();
+                drop(st);
+                self.disk_tree_model.reset();
+                self.disk_file_model.reset();
+                self.disk_ext_model.reset();
+                ui.set_disk_has_scan(false);
+                ui.set_disk_treemap_labels(model(Vec::new()));
+                ui.set_disk_treemap_image(slint::Image::default());
+                return;
+            };
+            let zoom_idx = if res.is_valid(self.disk_zoom_idx) {
+                self.disk_zoom_idx
+            } else {
+                0
+            };
+            let can_up = zoom_idx > 0
                 && res
                     .nodes
                     .get(zoom_idx)
-                    .is_some_and(|n| n.parent != disk::NONE_IDX),
-        );
-        let secs = res.elapsed_ms as f64 / 1000.0;
-        let tag = if res.cancelled { "Dibatalkan" } else { "Selesai" };
-        ui.set_disk_scan_status(
-            format!(
-                "{tag} · {} · {} file · {} folder · {:.1} dtk",
-                disk::format_bytes(res.root_size),
+                    .is_some_and(|n| n.parent != disk::NONE_IDX);
+            let secs = res.elapsed_ms as f64 / 1000.0;
+            let tag = if res.cancelled { "Dibatalkan" } else { "Selesai" };
+            let status = format!(
+                "{tag} · {} (alok {}) · {} file · {} folder · {:.2} dtk",
+                disk::format_size_unit(res.root_size, st.opts.unit, st.opts.decimals),
+                disk::format_size_unit(res.root_allocated, st.opts.unit, st.opts.decimals),
                 disk::format_count(res.total_files),
                 disk::format_count(res.total_folders),
                 secs
-            )
-            .into(),
-        );
-        let to_color = |(r, g, b): (u8, u8, u8)| slint::Color::from_rgb_u8(r, g, b);
-        let tree_rows: Vec<DiskTreeRow> =
-            disk::build_tree_rows(res, self.disk_zoom_idx, &self.disk_expanded, 600)
-                .into_iter()
-                .map(|r| DiskTreeRow {
-                    node_idx: r.node_idx as i32,
-                    depth: r.depth,
-                    name: r.name.into(),
-                    path: r.path.into(),
-                    size_label: r.size_label.into(),
-                    pct: r.pct_parent,
-                    pct_label: r.pct_label.into(),
-                    files_label: if r.is_dir {
-                        disk::format_count(r.files).into()
-                    } else {
-                        "1".into()
-                    },
-                    folders_label: if r.is_dir {
-                        disk::format_count(r.folders).into()
-                    } else {
-                        "-".into()
-                    },
-                    modified: r.modified_label.into(),
-                    is_dir: r.is_dir,
-                    expanded: r.expanded,
-                    has_children: r.has_children,
-                    accent: to_color(r.color_rgb),
-                })
-                .collect();
-        ui.set_disk_tree_rows(model(tree_rows));
-
+            );
+            let root_p = res.root_path.clone();
+            let zoom_p = res.node_path(zoom_idx);
+            let tree = disk::build_tree_index(
+                res,
+                zoom_idx,
+                &st.expanded,
+                self.disk_sort_tree.0,
+                self.disk_sort_tree.1,
+                &filter,
+                &st.opts,
+            );
+            let exts = res.ext_rows_sorted(
+                self.disk_sort_ext.0,
+                self.disk_sort_ext.1,
+                st.opts.use_allocated,
+                st.opts.palette,
+            );
+            let total_f = res.total_files;
+            st.tree_entries = tree;
+            st.ext_rows = exts;
+            (true, root_p, zoom_p, can_up, status, total_f)
+        };
+        ui.set_disk_has_scan(has);
+        ui.set_disk_root_path(root_path.into());
+        ui.set_disk_zoom_path(zoom_path.into());
+        ui.set_disk_can_up(can_up);
+        ui.set_disk_can_child(!self.disk_zoom_history.is_empty());
+        ui.set_disk_scan_status(status.into());
+        self.disk_tree_model.reset();
+        self.disk_ext_model.reset();
         self.sync_disk_treemap(ui);
-
-        let exts: Vec<DiskExtRow> = res
-            .exts
-            .iter()
-            .map(|e| DiskExtRow {
-                ext: e.ext.as_str().into(),
-                category: e.category.into(),
-                size_label: e.size_label.as_str().into(),
-                count_label: disk::format_count(e.count).into(),
-                pct: e.pct,
-                pct_label: e.pct_label.as_str().into(),
-                accent: to_color(e.color_rgb),
-            })
-            .collect();
-        ui.set_disk_ext_rows(model(exts));
         self.sync_disk_files(ui, ui.get_disk_file_filter().as_str());
+        self.sync_disk_drive_header(ui, ui.get_disk_drive_index());
+        let _ = ext_total_files;
     }
 
     fn poll_keylogger(&self, isl: &IslandWindow) {
@@ -2456,57 +2534,139 @@ impl App {
         ui.set_keylog_rows(model(raw_items));
         Ok(())
     }
-    fn sync_disk_treemap(&self, ui: &MainWindow) {
-        let Some(ref res) = self.disk_scan else {
-            ui.set_disk_treemap_rects(model(Vec::new()));
-            return;
-        };
-        let to_color = |(r, g, b): (u8, u8, u8)| slint::Color::from_rgb_u8(r, g, b);
+    fn sync_disk_treemap(&mut self, ui: &MainWindow) {
+        let sel_path = ui.get_disk_selected_path().to_string();
         let (pw, ph) = self.disk_tm_size;
-        let rects: Vec<DiskRectItem> =
-            disk::compute_treemap_sized(res, self.disk_zoom_idx, 1050, pw, ph)
-                .into_iter()
-                .map(|r| DiskRectItem {
-                    node_idx: r.node_idx as i32,
-                    nx: r.nx,
-                    ny: r.ny,
-                    nw: r.nw,
-                    nh: r.nh,
-                    name: r.name.into(),
-                    path: r.path.into(),
-                    size_label: r.size_label.into(),
-                    pct_label: r.pct_label.into(),
-                    is_dir: r.is_dir,
-                    is_frame: r.is_frame,
-                    light_text: r.light_text,
-                    show_label: r.show_label,
-                    accent: to_color(r.color_rgb),
-                })
-                .collect();
-        ui.set_disk_treemap_rects(model(rects));
-    }
-    fn sync_disk_files(&self, ui: &MainWindow, filter: &str) {
-        let Some(ref res) = self.disk_scan else {
-            ui.set_disk_file_rows(model(Vec::new()));
+        let w = (pw.round() as u32).clamp(240, 2200);
+        let h = (ph.round() as u32).clamp(140, 1200);
+        let buf_opt = {
+            let st = self.disk_models.borrow();
+            st.scan.as_ref().map(|res| {
+                let z = if res.is_valid(self.disk_zoom_idx) {
+                    self.disk_zoom_idx
+                } else {
+                    0
+                };
+                disk::render_treemap_rgba(
+                    res,
+                    z,
+                    w,
+                    h,
+                    &st.opts,
+                    &self.disk_active_ext,
+                    &sel_path,
+                )
+            })
+        };
+        let Some(buf) = buf_opt else {
+            self.disk_tm_buf = None;
+            ui.set_disk_treemap_labels(model(Vec::new()));
+            ui.set_disk_treemap_image(slint::Image::default());
             return;
         };
-        let to_color = |(r, g, b): (u8, u8, u8)| slint::Color::from_rgb_u8(r, g, b);
-        let rows: Vec<DiskFileRow> = disk::build_file_rows(res, filter, 500)
-            .into_iter()
-            .map(|f| DiskFileRow {
-                node_idx: f.node_idx as i32,
-                name: f.name.into(),
-                dir_path: f.dir_path.into(),
-                path: f.path.into(),
-                ext: f.ext.into(),
-                size_label: f.size_label.into(),
-                pct: f.pct,
-                pct_label: f.pct_label.into(),
-                modified: f.modified_label.into(),
-                accent: to_color(f.color_rgb),
+        let pb = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+            &buf.rgba,
+            buf.width,
+            buf.height,
+        );
+        ui.set_disk_treemap_image(slint::Image::from_rgba8(pb));
+        let labels: Vec<DiskTmLabel> = buf
+            .labels
+            .iter()
+            .map(|l| DiskTmLabel {
+                text: l.text.as_str().into(),
+                sub: l.sub.as_str().into(),
+                nx: l.nx,
+                ny: l.ny,
+                nw: l.nw,
+                nh: l.nh,
+                is_frame: l.is_frame,
+                light_text: l.light_text,
             })
             .collect();
-        ui.set_disk_file_rows(model(rows));
+        ui.set_disk_treemap_labels(model(labels));
+        self.disk_tm_buf = Some(buf);
+    }
+    fn sync_disk_files(&mut self, ui: &MainWindow, filter: &str) {
+        let gfilter = self.disk_global_filter(ui);
+        let max_cap = self.disk_max_files_cap();
+        let show_folders = ui.get_disk_show_folders();
+        let match_path = ui.get_disk_match_path();
+        let (count, capped) = {
+            let mut st = self.disk_models.borrow_mut();
+            let Some(ref res) = st.scan else {
+                st.file_indices.clear();
+                drop(st);
+                self.disk_file_model.reset();
+                ui.set_disk_file_count_label("".into());
+                return;
+            };
+            let idx = disk::build_file_index(
+                res,
+                filter,
+                match_path,
+                show_folders,
+                &gfilter,
+                self.disk_sort_file.0,
+                self.disk_sort_file.1,
+                max_cap,
+                &st.opts,
+            );
+            let n = idx.len();
+            let is_cap = max_cap > 0 && n == max_cap;
+            st.file_indices = idx;
+            (n, is_cap)
+        };
+        ui.set_disk_file_count_label(
+            if capped {
+                format!("{}+ item", disk::format_count(count as u64))
+            } else {
+                format!("{} item", disk::format_count(count as u64))
+            }
+            .into(),
+        );
+        self.disk_file_model.reset();
+    }
+    fn select_disk_node(&mut self, ui: &MainWindow, idx: usize, redraw_tm: bool) {
+        let info = {
+            let st = self.disk_models.borrow();
+            let Some(ref res) = st.scan else { return };
+            if !res.is_valid(idx) {
+                return;
+            }
+            let n = res.nodes[idx];
+            let name = res.node_name(idx);
+            let ext = if n.is_dir() {
+                String::new()
+            } else {
+                disk::ext_of_name(name)
+            };
+            let col = if n.is_dir() {
+                (97, 187, 167)
+            } else {
+                disk::ext_color_with_palette(&ext, st.opts.palette)
+            };
+            Some((
+                res.node_path(idx),
+                disk::format_size_unit(n.size, st.opts.unit, st.opts.decimals),
+                disk::format_size_unit(res.node_alloc(idx), st.opts.unit, st.opts.decimals),
+                col,
+                n.is_dir(),
+                ext,
+            ))
+        };
+        if let Some((path, sz, al, (r, g, b), is_dir, ext)) = info {
+            self.disk_selected_idx = Some(idx);
+            ui.set_disk_selected_path(path.into());
+            ui.set_disk_selected_size(sz.into());
+            ui.set_disk_selected_alloc(al.into());
+            ui.set_disk_selected_color(slint::Color::from_rgb_u8(r, g, b));
+            ui.set_disk_selected_is_dir(is_dir);
+            ui.set_disk_selected_ext(ext.into());
+            if redraw_tm {
+                self.sync_disk_treemap(ui);
+            }
+        }
     }
 
     fn ai_slash_catalog() -> &'static [(&'static str, &'static str, &'static str)] {
@@ -3782,7 +3942,7 @@ impl App {
                             .map(str::to_string)
                             .or_else(|| self.selected_disk_target(ui));
                         if let Some(p) = target {
-                            self.disk_scan = None;
+                            self.disk_models.borrow_mut().scan = None;
                             self.sync_disk_views(ui);
                             let _ = disk::trim_working_set();
                             self.disk_scanner.start(p.clone());
@@ -3804,12 +3964,13 @@ impl App {
                             .iter()
                             .map(|d| json!({ "path": d.path, "label": d.label, "free": disk::format_bytes(d.free_bytes), "total": disk::format_bytes(d.total_bytes) }))
                             .collect();
-                        let scan_summary = self.disk_scan.as_ref().map(|s| {
+                        let scan_summary = self.disk_models.borrow().scan.as_ref().map(|s| {
                             let top_files: Vec<_> = s
-                                .top_files
+                                .all_files
                                 .iter()
                                 .take(8)
-                                .map(|&i| {
+                                .map(|&i_u32| {
+                                    let i = i_u32 as usize;
                                     json!({
                                         "path": s.node_path(i),
                                         "size": disk::format_bytes(s.nodes[i].size)
@@ -4024,21 +4185,26 @@ impl App {
         if let Some(done) = self.disk_scanner.take_result() {
             ui.set_disk_scanning(false);
             self.disk_zoom_idx = 0;
-            self.disk_expanded.clear();
-            // Auto-expand the largest top folder + its largest child so subfolders/files show immediately.
-            if let Some(&first_u32) = done.node_children(0).first() {
-                let first = first_u32 as usize;
-                if done.nodes.get(first).is_some_and(|n| n.is_dir()) {
-                    self.disk_expanded.insert(first);
-                    if let Some(&sub_u32) = done.node_children(first).first() {
-                        let sub = sub_u32 as usize;
-                        if done.nodes.get(sub).is_some_and(|n| n.is_dir()) {
-                            self.disk_expanded.insert(sub);
+            self.disk_zoom_history.clear();
+            self.disk_selected_idx = None;
+            {
+                let mut st = self.disk_models.borrow_mut();
+                st.expanded.clear();
+                // Auto-expand largest top folder + largest child like WizTree initial tree.
+                if let Some(&first_u32) = done.node_children(0).first() {
+                    let first = first_u32 as usize;
+                    if done.nodes.get(first).is_some_and(|n| n.is_dir()) {
+                        st.expanded.insert(first);
+                        if let Some(&sub_u32) = done.node_children(first).first() {
+                            let sub = sub_u32 as usize;
+                            if done.nodes.get(sub).is_some_and(|n| n.is_dir()) {
+                                st.expanded.insert(sub);
+                            }
                         }
                     }
                 }
+                st.scan = Some(done);
             }
-            self.disk_scan = Some(done);
             let _ = disk::trim_working_set();
             ui.set_disk_selected_path("".into());
             self.sync_disk_views(ui);
@@ -4243,6 +4409,13 @@ fn start() -> Result<()> {
     let today_key = Local::now().date_naive().to_string();
     let initial_secs = db.focus_seconds(&today_key)?;
     let (bg_tx, bg_rx) = std::sync::mpsc::channel();
+    let disk_models_rc = Rc::new(RefCell::new(disk_models::DiskModelState::default()));
+    let disk_tree_model = disk_models::DiskTreeModel::new(Rc::clone(&disk_models_rc));
+    let disk_file_model = disk_models::DiskFileModel::new(Rc::clone(&disk_models_rc));
+    let disk_ext_model = disk_models::DiskExtModel::new(Rc::clone(&disk_models_rc));
+    ui.set_disk_tree_rows(ModelRc::from(Rc::new(disk_tree_model.clone())));
+    ui.set_disk_file_rows(ModelRc::from(Rc::new(disk_file_model.clone())));
+    ui.set_disk_ext_rows(ModelRc::from(Rc::new(disk_ext_model.clone())));
     let mut app = App {
         db,
         dir,
@@ -4255,10 +4428,20 @@ fn start() -> Result<()> {
         disk_drives: Vec::new(),
         keylogger: keylogger::Keylogger::new(),
         disk_custom_root: None,
-        disk_scan: None,
+        disk_models: disk_models_rc,
+        disk_tree_model,
+        disk_file_model,
+        disk_ext_model,
+        disk_tm_buf: None,
         disk_zoom_idx: 0,
-        disk_tm_size: (920.0, 380.0),
-        disk_expanded: std::collections::HashSet::new(),
+        disk_zoom_history: Vec::new(),
+        disk_tm_size: (920.0, 340.0),
+        disk_sort_tree: (3, true),
+        disk_sort_file: (4, true),
+        disk_sort_ext: (5, true),
+        disk_max_files_mode: 1,
+        disk_selected_idx: None,
+        disk_active_ext: String::new(),
         island_ui: island_ui.as_weak(),
         island_enter_at: None,
         island_leave_at: None,
@@ -4871,8 +5054,7 @@ fn start() -> Result<()> {
             let idx = app.disk_drives.len() as i32;
             ui.set_disk_drive_index(idx);
             app.sync_disk_drive_header(ui, idx);
-            // Drop previous scan first and trim OS working set so peak RAM never doubles.
-            app.disk_scan = None;
+            app.disk_models.borrow_mut().scan = None;
             app.sync_disk_views(ui);
             let _ = disk::trim_working_set();
             app.disk_scanner.start(folder);
@@ -4887,7 +5069,7 @@ fn start() -> Result<()> {
             app.refresh_disk_drives(ui);
         }
         if let Some(target) = app.selected_disk_target(ui) {
-            app.disk_scan = None;
+            app.disk_models.borrow_mut().scan = None;
             app.sync_disk_views(ui);
             let _ = disk::trim_working_set();
             app.disk_scanner.start(target);
@@ -4909,61 +5091,287 @@ fn start() -> Result<()> {
         Ok(())
     });
     bind!(on_disk_export_csv, || |app, ui| {
-        let Some(ref res) = app.disk_scan else {
-            return Ok(());
+        let default = {
+            let st = app.disk_models.borrow();
+            let Some(ref res) = st.scan else { return Ok(()) };
+            let label = res.root_path.replace(['\\', ':', '/'], "_").trim_matches('_').to_string();
+            format!("sorela-disk-{label}.csv")
         };
-        let label = res
-            .root_path
-            .replace(['\\', ':', '/'], "_")
-            .trim_matches('_')
-            .to_string();
-        let default = format!("sorela-disk-{label}.csv");
         if let Some(dest) = native::pick_csv_save_path(&default)? {
-            disk::export_csv(res, std::path::Path::new(&dest))?;
+            let st = app.disk_models.borrow();
+            if let Some(ref res) = st.scan {
+                disk::export_csv(res, std::path::Path::new(&dest))?;
+            }
+            drop(st);
             app.info(ui, "Laporan CSV berhasil disimpan.", false);
         }
         Ok(())
     });
     bind!(on_disk_toggle_dir, |idx| |app, ui| {
         let k = idx.max(0) as usize;
-        if !app.disk_expanded.insert(k) {
-            app.disk_expanded.remove(&k);
+        {
+            let mut st = app.disk_models.borrow_mut();
+            if !st.expanded.insert(k) {
+                st.expanded.remove(&k);
+            }
         }
         app.sync_disk_views(ui);
         Ok(())
     });
-    bind!(on_disk_zoom_dir, |idx| |app, ui| {
-        let k = idx.max(0) as usize;
-        if app
-            .disk_scan
-            .as_ref()
-            .is_some_and(|s| s.is_valid(k) && s.nodes[k].is_dir())
+    bind!(on_disk_expand_all, || |app, ui| {
         {
+            let mut st = app.disk_models.borrow_mut();
+            let mut to_add = Vec::new();
+            if let Some(ref res) = st.scan {
+                let z = if res.is_valid(app.disk_zoom_idx) { app.disk_zoom_idx } else { 0 };
+                let mut stack = vec![(z, 0u8)];
+                while let Some((cur, d)) = stack.pop() {
+                    if d >= 3 || to_add.len() >= 1500 {
+                        continue;
+                    }
+                    for &ch in res.node_children(cur).iter().take(60) {
+                        let ci = ch as usize;
+                        if res.is_valid(ci) && res.nodes[ci].is_dir() && res.has_live_children(ci) {
+                            to_add.push(ci);
+                            stack.push((ci, d + 1));
+                        }
+                    }
+                }
+            }
+            st.expanded.extend(to_add);
+        }
+        app.sync_disk_views(ui);
+        Ok(())
+    });
+    bind!(on_disk_collapse_all, || |app, ui| {
+        app.disk_models.borrow_mut().expanded.clear();
+        app.sync_disk_views(ui);
+        Ok(())
+    });
+    bind!(on_disk_zoom_dir, |idx| |app, ui| {
+        let k = if idx < 0 {
+            app.disk_selected_idx.unwrap_or(0)
+        } else {
+            idx as usize
+        };
+        let valid = app
+            .disk_models
+            .borrow()
+            .scan
+            .as_ref()
+            .is_some_and(|s| s.is_valid(k) && s.nodes[k].is_dir());
+        if valid && k != app.disk_zoom_idx {
+            app.disk_zoom_history.clear();
             app.disk_zoom_idx = k;
             app.sync_disk_views(ui);
         }
         Ok(())
     });
     bind!(on_disk_go_up, || |app, ui| {
-        if let Some(p) = app
-            .disk_scan
+        let parent = app
+            .disk_models
+            .borrow()
+            .scan
             .as_ref()
             .and_then(|s| s.nodes.get(app.disk_zoom_idx))
             .map(|n| n.parent)
-            .filter(|&p| p != disk::NONE_IDX)
-        {
+            .filter(|&p| p != disk::NONE_IDX);
+        if let Some(p) = parent {
+            app.disk_zoom_history.push(app.disk_zoom_idx);
             app.disk_zoom_idx = p as usize;
             app.sync_disk_views(ui);
         }
         Ok(())
     });
+    bind!(on_disk_go_child, || |app, ui| {
+        if let Some(c) = app.disk_zoom_history.pop() {
+            app.disk_zoom_idx = c;
+            app.sync_disk_views(ui);
+        }
+        Ok(())
+    });
+    bind!(on_disk_select_item, |idx, p, s, a, c, d, ext| |app, ui| {
+        app.disk_selected_idx = (idx >= 0).then_some(idx as usize);
+        ui.set_disk_selected_path(p);
+        ui.set_disk_selected_size(s);
+        ui.set_disk_selected_alloc(a);
+        ui.set_disk_selected_color(c);
+        ui.set_disk_selected_is_dir(d);
+        ui.set_disk_selected_ext(ext);
+        app.sync_disk_treemap(ui);
+        Ok(())
+    });
+    bind!(on_disk_sort_tree, |col| |app, ui| {
+        if app.disk_sort_tree.0 == col {
+            app.disk_sort_tree.1 = !app.disk_sort_tree.1;
+        } else {
+            app.disk_sort_tree = (col, col != 0 && col != 8);
+        }
+        app.sync_disk_views(ui);
+        Ok(())
+    });
+    bind!(on_disk_sort_file, |col| |app, ui| {
+        if app.disk_sort_file.0 == col {
+            app.disk_sort_file.1 = !app.disk_sort_file.1;
+        } else {
+            app.disk_sort_file = (col, col != 0 && col != 1 && col != 6);
+        }
+        app.sync_disk_options_ui(ui);
+        app.sync_disk_files(ui, ui.get_disk_file_filter().as_str());
+        Ok(())
+    });
+    bind!(on_disk_sort_ext, |col| |app, ui| {
+        if app.disk_sort_ext.0 == col {
+            app.disk_sort_ext.1 = !app.disk_sort_ext.1;
+        } else {
+            app.disk_sort_ext = (col, col != 1 && col != 2);
+        }
+        app.sync_disk_views(ui);
+        Ok(())
+    });
+    bind!(on_disk_apply_global_filter, || |app, ui| {
+        app.sync_disk_views(ui);
+        Ok(())
+    });
+    bind!(on_disk_clear_global_filter, || |app, ui| {
+        ui.set_disk_include_filter("".into());
+        ui.set_disk_exclude_filter("".into());
+        app.disk_active_ext.clear();
+        app.sync_disk_views(ui);
+        Ok(())
+    });
+    bind!(on_disk_toggle_match_path, || |app, ui| {
+        ui.set_disk_match_path(!ui.get_disk_match_path());
+        app.sync_disk_views(ui);
+        Ok(())
+    });
+    bind!(on_disk_toggle_show_folders, || |app, ui| {
+        ui.set_disk_show_folders(!ui.get_disk_show_folders());
+        app.sync_disk_files(ui, ui.get_disk_file_filter().as_str());
+        Ok(())
+    });
+    bind!(on_disk_set_max_files, |m| |app, ui| {
+        app.disk_max_files_mode = m.clamp(0, 3);
+        ui.set_disk_max_files_mode(app.disk_max_files_mode);
+        app.sync_disk_files(ui, ui.get_disk_file_filter().as_str());
+        Ok(())
+    });
+    bind!(on_disk_pick_ext, |ext, jump| |app, ui| {
+        let e = ext.to_string();
+        if jump {
+            let pat = if e == "(tanpa ekstensi)" { String::new() } else { format!("*{e}") };
+            ui.set_disk_file_filter(pat.as_str().into());
+            ui.set_disk_tab(1);
+            app.sync_disk_files(ui, &pat);
+        } else {
+            app.disk_active_ext = e;
+            ui.set_disk_active_ext(app.disk_active_ext.as_str().into());
+            app.sync_disk_treemap(ui);
+        }
+        Ok(())
+    });
+    bind!(on_disk_set_option, |k, v| |app, ui| {
+        {
+            let mut st = app.disk_models.borrow_mut();
+            match k.as_str() {
+                "unit" => st.opts.unit = disk::SizeUnit::from_i32(v),
+                "decimals" => st.opts.decimals = v.clamp(0, 3) as u8,
+                "palette" => st.opts.palette = disk::PaletteMode::from_i32(v),
+                "classic" => st.opts.classic_theme = v != 0,
+                "alloc" => st.opts.use_allocated = v != 0,
+                "free" => st.opts.show_free_space = v != 0,
+                "tmnames" => st.opts.show_treemap_names = v != 0,
+                "grad" => st.opts.gradient = v != 0,
+                "alt" => st.opts.alt_rows = v != 0,
+                "hlines" => st.opts.horz_lines = v != 0,
+                "maxmod" => st.opts.max_modified_date = v != 0,
+                "treemap" => st.opts.show_treemap = v != 0,
+                "filetypes" => st.opts.show_file_types = v != 0,
+                _ => {}
+            }
+        }
+        app.sync_disk_views(ui);
+        Ok(())
+    });
     bind!(on_disk_treemap_resized, |w, h| |app, ui| {
-        if w >= 200.0 && h >= 120.0 {
+        if w >= 200.0 && h >= 100.0 {
             let (lw, lh) = app.disk_tm_size;
-            if (w - lw).abs() >= 24.0 || (h - lh).abs() >= 20.0 {
+            if (w - lw).abs() >= 12.0 || (h - lh).abs() >= 12.0 {
                 app.disk_tm_size = (w, h);
                 app.sync_disk_treemap(ui);
             }
+        }
+        Ok(())
+    });
+    bind!(on_disk_treemap_hover, |nx, ny| |app, ui| {
+        let tip = app.disk_tm_buf.as_ref().and_then(|b| b.hit_test(nx, ny)).and_then(|h| {
+            let st = app.disk_models.borrow();
+            let res = st.scan.as_ref()?;
+            if h.is_free {
+                return Some(format!("Ruang Bebas · {}", disk::format_size_unit(res.drive_free, st.opts.unit, st.opts.decimals)));
+            }
+            let idx = h.node_idx as usize;
+            if !res.is_valid(idx) { return None; }
+            let n = res.nodes[idx];
+            Some(format!(
+                "{}  ·  {} (alok {})  ·  {}",
+                res.node_path(idx),
+                disk::format_size_unit(n.size, st.opts.unit, st.opts.decimals),
+                disk::format_size_unit(res.node_alloc(idx), st.opts.unit, st.opts.decimals),
+                disk::format_attrs(res.node_attrs(idx))
+            ))
+        });
+        ui.set_disk_treemap_tooltip(tip.unwrap_or_default().into());
+        Ok(())
+    });
+    bind!(on_disk_treemap_click, |nx, ny| |app, ui| {
+        let hit = app.disk_tm_buf.as_ref().and_then(|b| b.hit_test(nx, ny));
+        if let Some(h) = hit
+            && !h.is_free
+        {
+            let idx = h.node_idx as usize;
+            // Expand ancestors so Tree View reveals the clicked block immediately
+            {
+                let mut st = app.disk_models.borrow_mut();
+                let st_ref = &mut *st;
+                if let Some(ref res) = st_ref.scan {
+                    let mut cur = res.nodes.get(idx).map(|n| n.parent).unwrap_or(disk::NONE_IDX);
+                    while cur != disk::NONE_IDX && cur != 0 {
+                        st_ref.expanded.insert(cur as usize);
+                        cur = res.nodes.get(cur as usize).map(|n| n.parent).unwrap_or(disk::NONE_IDX);
+                    }
+                }
+            }
+            app.select_disk_node(ui, idx, false);
+            app.sync_disk_views(ui);
+        }
+        Ok(())
+    });
+    bind!(on_disk_treemap_dblclick, |nx, ny| |app, ui| {
+        let hit = app.disk_tm_buf.as_ref().and_then(|b| b.hit_test(nx, ny));
+        if let Some(h) = hit
+            && !h.is_free
+        {
+            let idx = h.node_idx as usize;
+            if h.is_dir {
+                app.disk_zoom_history.clear();
+                app.disk_zoom_idx = idx;
+                app.sync_disk_views(ui);
+            } else {
+                app.select_disk_node(ui, idx, false);
+                let p = ui.get_disk_selected_path().to_string();
+                if !p.is_empty() {
+                    disk::open_local_path(&p);
+                }
+            }
+        }
+        Ok(())
+    });
+    bind!(on_disk_treemap_right_click, |nx, ny| |app, ui| {
+        if let Some(h) = app.disk_tm_buf.as_ref().and_then(|b| b.hit_test(nx, ny))
+            && !h.is_free
+        {
+            app.select_disk_node(ui, h.node_idx as usize, true);
         }
         Ok(())
     });
@@ -4981,11 +5389,31 @@ fn start() -> Result<()> {
         }
         Ok(())
     });
+    bind!(on_disk_terminal_selected, || |_app, ui| {
+        let p = ui.get_disk_selected_path().to_string();
+        if !p.is_empty() {
+            disk::open_terminal_at(&p);
+        }
+        Ok(())
+    });
     bind!(on_disk_copy_selected, || |app, ui| {
         let p = ui.get_disk_selected_path().to_string();
         if !p.is_empty() {
             app.native.copy(&p)?;
             app.info(ui, "Alamat disalin.", false);
+        }
+        Ok(())
+    });
+    bind!(on_disk_copy_info_selected, || |app, ui| {
+        let p = ui.get_disk_selected_path().to_string();
+        if !p.is_empty() {
+            let txt = format!(
+                "{p} | Ukuran: {} | Alokasi: {}",
+                ui.get_disk_selected_size(),
+                ui.get_disk_selected_alloc()
+            );
+            app.native.copy(&txt)?;
+            app.info(ui, "Info ukuran disalin.", false);
         }
         Ok(())
     });

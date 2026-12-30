@@ -1,14 +1,14 @@
-// WizTree-inspired fast, low-memory parallel Win32 disk space analyzer for Sorela.
-// Uses a flat 40-byte node arena + contiguous name buffer + CSR child pool (~85% less RAM)
-// and FindFirstFileExW (FindExInfoBasic + LARGE_FETCH) so no UAC/Admin prompt is needed.
+// WizTree 4.27-parity, low-memory parallel Win32 disk space analyzer for Sorela.
+// Core DiskNode stays 40 bytes; cold metadata (allocated, attrs, created, accessed, own_modified, mft_ref)
+// lives in parallel SoA sidecars so cache locality stays hot during sorting and treemap rasterization.
 use std::{
-    cmp::Reverse,
-    collections::{BinaryHeap, HashMap, HashSet},
+    cmp::Ordering as CmpOrd,
+    collections::{HashMap, HashSet},
     fs::File,
     io::{BufWriter, Write},
     path::Path,
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
@@ -19,12 +19,132 @@ pub const NONE_IDX: u32 = u32::MAX;
 const FLAG_DIR: u8 = 1;
 const FLAG_DELETED: u8 = 2;
 
+pub const ATTR_RO: u8 = 1 << 0;
+pub const ATTR_HIDDEN: u8 = 1 << 1;
+pub const ATTR_SYS: u8 = 1 << 2;
+pub const ATTR_ARCHIVE: u8 = 1 << 3;
+pub const ATTR_COMP: u8 = 1 << 4;
+pub const ATTR_ENC: u8 = 1 << 5;
+pub const ATTR_SPARSE: u8 = 1 << 6;
+pub const ATTR_REPARSE: u8 = 1 << 7;
+
+/// Exact 12-color palette decoded from user's WizTree3.ini (Delphi BGR -> RGB).
+pub const WIZTREE_COLORS: [(u8, u8, u8); 12] = [
+    (155, 80, 12),  // color0 #9B500C
+    (139, 142, 4),  // color1 #8B8E04
+    (22, 117, 31),  // color2 #16751F
+    (109, 40, 165), // color3 #6D28A5
+    (135, 38, 77),  // color4 #87264D
+    (15, 112, 198), // color5 #0F70C6
+    (88, 82, 250),  // color6 #5852FA
+    (163, 29, 150), // color7 #A31D96
+    (177, 12, 11),  // color8 #B10C0B
+    (77, 105, 28),  // color9 #4D691C
+    (15, 158, 126), // color10 #0F9E7E
+    (97, 63, 21),   // color11 #613F15
+];
+
+const COLORBLIND_COLORS: [(u8, u8, u8); 8] = [
+    (0, 114, 178),
+    (230, 159, 0),
+    (0, 158, 115),
+    (204, 121, 167),
+    (86, 180, 233),
+    (213, 94, 0),
+    (240, 228, 66),
+    (118, 126, 138),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SizeUnit {
+    #[default]
+    Dynamic = 0,
+    Bytes = 1,
+    Kb = 2,
+    Mb = 3,
+    Gb = 4,
+    Tb = 5,
+}
+impl SizeUnit {
+    pub fn from_i32(v: i32) -> Self {
+        match v {
+            1 => Self::Bytes,
+            2 => Self::Kb,
+            3 => Self::Mb,
+            4 => Self::Gb,
+            5 => Self::Tb,
+            _ => Self::Dynamic,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum PaletteMode {
+    #[default]
+    WizTree = 0,
+    ColorBlind = 1,
+    Grayscale = 2,
+}
+impl PaletteMode {
+    pub fn from_i32(v: i32) -> Self {
+        match v {
+            1 => Self::ColorBlind,
+            2 => Self::Grayscale,
+            _ => Self::WizTree,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DiskViewOptions {
+    pub unit: SizeUnit,
+    pub decimals: u8,
+    pub palette: PaletteMode,
+    pub classic_theme: bool,
+    pub use_allocated: bool,
+    pub show_free_space: bool,
+    pub show_treemap_names: bool,
+    pub gradient: bool,
+    pub alt_rows: bool,
+    pub horz_lines: bool,
+    pub max_modified_date: bool,
+    pub group_min_bytes: u64,
+    #[allow(dead_code)]
+    pub auto_scan: bool,
+    pub show_treemap: bool,
+    pub show_file_types: bool,
+}
+impl Default for DiskViewOptions {
+    fn default() -> Self {
+        Self {
+            unit: SizeUnit::Dynamic,
+            decimals: 1,
+            palette: PaletteMode::WizTree,
+            classic_theme: false,
+            use_allocated: true,
+            show_free_space: false,
+            show_treemap_names: true,
+            gradient: true,
+            alt_rows: false,
+            horz_lines: false,
+            max_modified_date: true,
+            group_min_bytes: 0,
+            auto_scan: true,
+            show_treemap: true,
+            show_file_types: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct DriveInfo {
     pub path: String,
     pub label: String,
+    pub fs_name: String,
     pub total_bytes: u64,
     pub free_bytes: u64,
+    #[allow(dead_code)]
+    pub cluster_size: u64,
 }
 impl DriveInfo {
     pub fn used_bytes(&self) -> u64 {
@@ -42,19 +162,24 @@ impl DriveInfo {
             return self.path.clone();
         }
         let name = if self.label.is_empty() {
-            self.path.clone()
+            self.path.trim_end_matches('\\').to_string()
         } else {
             format!("{} ({})", self.path.trim_end_matches('\\'), self.label)
         };
+        let fs = if self.fs_name.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", self.fs_name)
+        };
         format!(
-            "{name} — {} bebas / {}",
+            "{name}{fs} — {} bebas / {}",
             format_bytes(self.free_bytes),
             format_bytes(self.total_bytes)
         )
     }
 }
 
-/// Compact 40-byte node with zero per-node heap allocations (1.7M nodes ≈ 68 MB instead of ~700+ MB).
+/// Compact 40-byte node with zero per-node heap allocations.
 #[derive(Clone, Copy, Debug)]
 pub struct DiskNode {
     pub size: u64,
@@ -80,20 +205,37 @@ impl DiskNode {
     }
 }
 
-/// Flat arena builder used during scanning, tests, and UI mocks.
+/// Flat arena builder with SoA cold sidecars.
 pub struct ScanArena {
     pub nodes: Vec<DiskNode>,
     pub names: String,
     pub first_child: Vec<u32>,
     pub next_sib: Vec<u32>,
+    pub allocated: Vec<u64>,
+    pub attrs: Vec<u8>,
+    pub created: Vec<u32>,
+    pub accessed: Vec<u32>,
+    pub own_modified: Vec<u32>,
+    pub mft_ref: Vec<u64>,
+    pub cluster_size: u64,
 }
 impl ScanArena {
     pub fn new(root_name: &str) -> Self {
+        Self::with_cluster(root_name, 4096)
+    }
+    pub fn with_cluster(root_name: &str, cluster_size: u64) -> Self {
         let mut a = Self {
             nodes: Vec::new(),
             names: String::new(),
             first_child: Vec::new(),
             next_sib: Vec::new(),
+            allocated: Vec::new(),
+            attrs: Vec::new(),
+            created: Vec::new(),
+            accessed: Vec::new(),
+            own_modified: Vec::new(),
+            mft_ref: Vec::new(),
+            cluster_size: cluster_size.max(512),
         };
         a.push_node(None, root_name, 0, 0, true);
         a
@@ -105,6 +247,38 @@ impl ScanArena {
         size: u64,
         modified_unix: i64,
         is_dir: bool,
+    ) -> usize {
+        let alloc = if is_dir {
+            0
+        } else {
+            round_up_cluster(size, self.cluster_size)
+        };
+        self.push_node_full(
+            parent,
+            name,
+            size,
+            alloc,
+            modified_unix,
+            modified_unix,
+            modified_unix,
+            0,
+            is_dir,
+            0,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_node_full(
+        &mut self,
+        parent: Option<usize>,
+        name: &str,
+        size: u64,
+        allocated: u64,
+        modified_unix: i64,
+        created_unix: i64,
+        accessed_unix: i64,
+        attrs: u8,
+        is_dir: bool,
+        mft_ref: u64,
     ) -> usize {
         let idx = self.nodes.len();
         if idx >= NONE_IDX as usize {
@@ -144,6 +318,19 @@ impl ScanArena {
         });
         self.first_child.push(NONE_IDX);
         self.next_sib.push(NONE_IDX);
+        self.allocated.push(allocated);
+        self.attrs.push(attrs);
+        self.created.push(created_unix.clamp(0, u32::MAX as i64) as u32);
+        self.accessed.push(accessed_unix.clamp(0, u32::MAX as i64) as u32);
+        self.own_modified.push(mod_u32);
+        if mft_ref != 0 {
+            if self.mft_ref.is_empty() {
+                self.mft_ref.resize(idx, 0);
+            }
+            self.mft_ref.push(mft_ref);
+        } else if !self.mft_ref.is_empty() {
+            self.mft_ref.push(0);
+        }
         if let Some(p) = parent
             && p < idx
         {
@@ -155,40 +342,21 @@ impl ScanArena {
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct TreeRow {
-    pub node_idx: usize,
-    pub depth: i32,
-    pub name: String,
-    pub path: String,
-    pub size_label: String,
-    pub pct_parent: f32,
-    pub pct_label: String,
-    pub files: u64,
-    pub folders: u64,
-    pub modified_label: String,
-    pub is_dir: bool,
-    pub expanded: bool,
-    pub has_children: bool,
-    pub color_rgb: (u8, u8, u8),
+#[inline]
+pub fn round_up_cluster(size: u64, cluster: u64) -> u64 {
+    if size == 0 {
+        return 0;
+    }
+    let c = cluster.max(512);
+    size.saturating_add(c - 1) / c * c
 }
 
 #[derive(Clone, Debug)]
-pub struct TreemapRect {
-    pub node_idx: usize,
-    pub nx: f32,
-    pub ny: f32,
-    pub nw: f32,
-    pub nh: f32,
-    pub name: String,
-    pub path: String,
-    pub size_label: String,
-    pub pct_label: String,
-    pub is_dir: bool,
-    pub is_frame: bool,
-    pub light_text: bool,
-    pub show_label: bool,
-    pub color_rgb: (u8, u8, u8),
+pub struct VisibleTreeEntry {
+    pub node_idx: u32,
+    pub depth: u16,
+    pub parent_size: u64,
+    pub parent_alloc: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -196,25 +364,53 @@ pub struct ExtStat {
     pub ext: String,
     pub category: &'static str,
     pub size: u64,
-    pub size_label: String,
+    pub allocated: u64,
     pub count: u64,
     pub pct: f32,
-    pub pct_label: String,
     pub color_rgb: (u8, u8, u8),
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct TreemapHit {
+    pub node_idx: u32,
+    pub nx: f32,
+    pub ny: f32,
+    pub nw: f32,
+    pub nh: f32,
+    pub is_dir: bool,
+    #[allow(dead_code)]
+    pub is_frame: bool,
+    pub is_free: bool,
+}
+
 #[derive(Clone, Debug)]
-pub struct FileRow {
-    pub node_idx: usize,
-    pub name: String,
-    pub dir_path: String,
-    pub path: String,
-    pub ext: String,
-    pub size_label: String,
-    pub pct: f32,
-    pub pct_label: String,
-    pub modified_label: String,
-    pub color_rgb: (u8, u8, u8),
+pub struct TreemapLabel {
+    pub text: String,
+    pub sub: String,
+    pub nx: f32,
+    pub ny: f32,
+    pub nw: f32,
+    pub nh: f32,
+    pub is_frame: bool,
+    pub light_text: bool,
+}
+
+pub struct TreemapBuffer {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    pub hits: Vec<TreemapHit>,
+    pub labels: Vec<TreemapLabel>,
+}
+impl TreemapBuffer {
+    pub fn hit_test(&self, nx: f32, ny: f32) -> Option<TreemapHit> {
+        for h in self.hits.iter().rev() {
+            if nx >= h.nx && nx <= h.nx + h.nw && ny >= h.ny && ny <= h.ny + h.nh {
+                return Some(*h);
+            }
+        }
+        None
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -223,18 +419,56 @@ pub struct ScanResult {
     pub nodes: Vec<DiskNode>,
     pub names: String,
     pub children_pool: Vec<u32>,
+    pub allocated: Vec<u64>,
+    pub attrs: Vec<u8>,
+    #[allow(dead_code)]
+    pub created: Vec<u32>,
+    #[allow(dead_code)]
+    pub accessed: Vec<u32>,
+    pub own_modified: Vec<u32>,
+    #[allow(dead_code)]
+    pub mft_ref: Vec<u64>,
     pub exts: Vec<ExtStat>,
-    pub top_files: Vec<usize>,
+    pub all_files: Vec<u32>,
     pub elapsed_ms: u64,
     pub cancelled: bool,
     pub total_files: u64,
     pub total_folders: u64,
     pub root_size: u64,
+    pub root_allocated: u64,
+    #[allow(dead_code)]
+    pub cluster_size: u64,
+    pub drive_total: u64,
+    pub drive_free: u64,
 }
 impl ScanResult {
     #[inline]
     pub fn is_valid(&self, idx: usize) -> bool {
         self.nodes.get(idx).is_some_and(|n| !n.is_deleted())
+    }
+    #[inline]
+    pub fn node_alloc(&self, idx: usize) -> u64 {
+        self.allocated.get(idx).copied().unwrap_or(0)
+    }
+    #[inline]
+    pub fn node_attrs(&self, idx: usize) -> u8 {
+        self.attrs.get(idx).copied().unwrap_or(0)
+    }
+    #[inline]
+    pub fn node_mod(&self, idx: usize, max_mod: bool) -> u32 {
+        if max_mod {
+            self.nodes.get(idx).map(|n| n.modified_unix).unwrap_or(0)
+        } else {
+            self.own_modified.get(idx).copied().unwrap_or(0)
+        }
+    }
+    #[inline]
+    pub fn node_metric(&self, idx: usize, use_alloc: bool) -> u64 {
+        if use_alloc {
+            self.node_alloc(idx)
+        } else {
+            self.nodes.get(idx).map(|n| n.size).unwrap_or(0)
+        }
     }
     #[inline]
     pub fn node_name(&self, idx: usize) -> &str {
@@ -259,6 +493,13 @@ impl ScanResult {
         self.node_children(idx)
             .iter()
             .any(|&c| self.is_valid(c as usize))
+    }
+    pub fn reserved_bytes(&self) -> u64 {
+        if self.drive_total == 0 {
+            return 0;
+        }
+        let used = self.drive_total.saturating_sub(self.drive_free);
+        used.saturating_sub(self.root_allocated)
     }
     pub fn node_path(&self, idx: usize) -> String {
         if !self.is_valid(idx) {
@@ -320,6 +561,43 @@ impl ScanResult {
         }
         Some(cur)
     }
+    pub fn ext_rows_sorted(&self, col: i32, desc: bool, use_alloc: bool, palette: PaletteMode) -> Vec<ExtStat> {
+        let base = if use_alloc {
+            self.root_allocated.max(1)
+        } else {
+            self.root_size.max(1)
+        };
+        let mut out: Vec<ExtStat> = self
+            .exts
+            .iter()
+            .map(|e| {
+                let v = if use_alloc { e.allocated } else { e.size };
+                let raw_ext = if e.ext == "(tanpa ekstensi)" { "" } else { e.ext.as_str() };
+                ExtStat {
+                    ext: e.ext.clone(),
+                    category: e.category,
+                    size: e.size,
+                    allocated: e.allocated,
+                    count: e.count,
+                    pct: (v as f64 / base as f64).clamp(0.0, 1.0) as f32,
+                    color_rgb: ext_color_with_palette(raw_ext, palette),
+                }
+            })
+            .collect();
+        out.sort_unstable_by(|a, b| {
+            let o = match col {
+                1 => a.ext.cmp(&b.ext),
+                2 => a.category.cmp(b.category),
+                3 => a.pct.total_cmp(&b.pct),
+                4 => a.size.cmp(&b.size),
+                5 => a.allocated.cmp(&b.allocated),
+                6 => a.count.cmp(&b.count),
+                _ => a.allocated.cmp(&b.allocated),
+            };
+            if desc { o.reverse() } else { o }
+        });
+        out
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -332,30 +610,38 @@ pub struct ScanProgress {
     pub elapsed_ms: u64,
 }
 
+// ─── Formatting Helpers ───
+
 pub fn format_bytes(bytes: u64) -> String {
+    format_size_unit(bytes, SizeUnit::Dynamic, 1)
+}
+
+pub fn format_size_unit(bytes: u64, unit: SizeUnit, decimals: u8) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = KB * 1024.0;
     const GB: f64 = MB * 1024.0;
     const TB: f64 = GB * 1024.0;
+    let d = decimals.min(3) as usize;
     let b = bytes as f64;
-    if b >= TB {
-        format!("{:.2} TB", b / TB)
-    } else if b >= GB {
-        if b >= 100.0 * GB {
-            format!("{:.1} GB", b / GB)
-        } else {
-            format!("{:.2} GB", b / GB)
+    match unit {
+        SizeUnit::Bytes => format!("{} B", format_count(bytes)),
+        SizeUnit::Kb => format!("{:.*} KB", d, b / KB),
+        SizeUnit::Mb => format!("{:.*} MB", d, b / MB),
+        SizeUnit::Gb => format!("{:.*} GB", d, b / GB),
+        SizeUnit::Tb => format!("{:.*} TB", d, b / TB),
+        SizeUnit::Dynamic => {
+            if b >= TB {
+                format!("{:.*} TB", d.max(1), b / TB)
+            } else if b >= GB {
+                format!("{:.*} GB", d, b / GB)
+            } else if b >= MB {
+                format!("{:.*} MB", d, b / MB)
+            } else if b >= KB {
+                format!("{:.*} KB", d.min(1), b / KB)
+            } else {
+                format!("{bytes} B")
+            }
         }
-    } else if b >= MB {
-        if b >= 100.0 * MB {
-            format!("{:.0} MB", b / MB)
-        } else {
-            format!("{:.1} MB", b / MB)
-        }
-    } else if b >= KB {
-        format!("{:.0} KB", b / KB)
-    } else {
-        format!("{bytes} B")
     }
 }
 
@@ -371,16 +657,27 @@ pub fn format_count(n: u64) -> String {
     out.chars().rev().collect()
 }
 
+pub fn format_attrs(a: u8) -> String {
+    if a == 0 {
+        return "-".into();
+    }
+    let mut s = String::with_capacity(6);
+    if a & ATTR_RO != 0 { s.push('R'); }
+    if a & ATTR_HIDDEN != 0 { s.push('H'); }
+    if a & ATTR_SYS != 0 { s.push('S'); }
+    if a & ATTR_ARCHIVE != 0 { s.push('A'); }
+    if a & ATTR_COMP != 0 { s.push('C'); }
+    if a & ATTR_ENC != 0 { s.push('E'); }
+    if a & ATTR_SPARSE != 0 { s.push('P'); }
+    if s.is_empty() { "-".into() } else { s }
+}
+
 pub fn format_unix_date(ts: i64) -> String {
     if ts <= 0 {
         return "-".into();
     }
     chrono::DateTime::from_timestamp(ts, 0)
-        .map(|dt| {
-            dt.with_timezone(&chrono::Local)
-                .format("%d/%m/%Y %H:%M")
-                .to_string()
-        })
+        .map(|dt| dt.with_timezone(&chrono::Local).format("%d/%m/%Y %H:%M").to_string())
         .unwrap_or_else(|| "-".into())
 }
 
@@ -396,79 +693,7 @@ pub fn ext_of_name(name: &str) -> String {
     ext_slice_of_name(name).to_ascii_lowercase()
 }
 
-pub fn ext_category_and_color(ext: &str) -> (&'static str, (u8, u8, u8)) {
-    match ext {
-        ".mp4" | ".mkv" | ".avi" | ".mov" | ".webm" | ".flv" | ".wmv" | ".m4v" => {
-            ("Video", (220, 78, 86))
-        }
-        ".mp3" | ".flac" | ".wav" | ".m4a" | ".ogg" | ".aac" | ".wma" | ".opus" => {
-            ("Audio", (235, 165, 52))
-        }
-        ".png" | ".jpg" | ".jpeg" | ".webp" | ".gif" | ".bmp" | ".svg" | ".ico" | ".tif"
-        | ".tiff" | ".heic" => ("Gambar", (196, 192, 52)),
-        ".psd" | ".raw" | ".cr2" | ".nef" | ".arw" | ".dng" | ".ai" | ".fig" => {
-            ("Gambar Pro", (198, 66, 132))
-        }
-        ".vhdx" | ".vhd" | ".vmdk" | ".vdi" => ("Disk Virtual", (42, 196, 214)),
-        ".zip" | ".rar" | ".7z" | ".tar" | ".gz" | ".xz" | ".bz2" | ".iso" | ".wim" | ".img"
-        | ".cab" | ".ppkg" => ("Arsip & Image", (52, 168, 178)),
-        ".exe" | ".msi" | ".msix" | ".appx" | ".com" | ".bat" | ".ps1" => {
-            ("Aplikasi", (222, 118, 28))
-        }
-        ".dll" | ".sys" | ".drv" | ".ocx" | ".efi" | ".inf" | ".cat" => ("Sistem", (50, 166, 86)),
-        ".pdf" | ".doc" | ".docx" | ".xls" | ".xlsx" | ".ppt" | ".pptx" | ".txt" | ".md"
-        | ".rtf" | ".csv" => ("Dokumen", (142, 76, 194)),
-        ".sqlite" | ".sqlite3" | ".db" | ".ldb" | ".dat" | ".bin" | ".pak" | ".json" | ".xml"
-        | ".toml" | ".yaml" | ".yml" | ".log" => ("Data & DB", (64, 124, 224)),
-        ".rs" | ".js" | ".mjs" | ".jsx" | ".ts" | ".tsx" | ".py" | ".pyd" | ".go" | ".java"
-        | ".kt" | ".c" | ".h" | ".cpp" | ".hpp" | ".cs" | ".php" | ".html" | ".css" | ".scss"
-        | ".vue" | ".svelte" | ".rlib" | ".rmeta" | ".lib" | ".obj" | ".pdb" | ".o" => {
-            ("Kode & Build", (112, 186, 56))
-        }
-        "" => ("Tanpa ekstensi", (114, 126, 138)),
-        _ => ("Lainnya", (104, 116, 126)),
-    }
-}
-
-fn ext_color_from_name(name: &str) -> (u8, u8, u8) {
-    let raw = ext_slice_of_name(name);
-    if raw.bytes().any(|b| b.is_ascii_uppercase()) {
-        ext_category_and_color(&raw.to_ascii_lowercase()).1
-    } else {
-        ext_category_and_color(raw).1
-    }
-}
-
-fn dominant_leaf_color(res: &ScanResult, start_idx: usize) -> (u8, u8, u8) {
-    let mut cur = start_idx;
-    for _ in 0..18 {
-        let Some(n) = res.nodes.get(cur) else {
-            break;
-        };
-        if n.is_deleted() {
-            break;
-        }
-        if !n.is_dir() {
-            return ext_color_from_name(res.node_name(cur));
-        }
-        if let Some(&next) = res.node_children(cur).iter().find(|&&c| {
-            res.nodes
-                .get(c as usize)
-                .is_some_and(|x| x.size > 0 && !x.is_deleted())
-        }) {
-            cur = next as usize;
-        } else {
-            break;
-        }
-    }
-    (84, 136, 148)
-}
-
-fn needs_light_text((r, g, b): (u8, u8, u8)) -> bool {
-    (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32) < 146.0
-}
-
-fn dir_of_path(path: &str) -> String {
+pub fn dir_of_path(path: &str) -> String {
     let trimmed = path.trim_end_matches('\\');
     if let Some(i) = trimmed.rfind('\\') {
         if i <= 2 {
@@ -481,9 +706,229 @@ fn dir_of_path(path: &str) -> String {
     }
 }
 
+/// Maps extension to WizTree category + exact palette index (0..12).
+fn ext_category_slot(ext: &str) -> (&'static str, usize) {
+    match ext {
+        ".mp4" | ".mkv" | ".avi" | ".mov" | ".webm" | ".flv" | ".wmv" | ".m4v" => ("Video", 8),
+        ".mp3" | ".flac" | ".wav" | ".m4a" | ".ogg" | ".aac" | ".wma" | ".opus" => ("Audio", 1),
+        ".png" | ".jpg" | ".jpeg" | ".webp" | ".gif" | ".bmp" | ".svg" | ".ico" | ".tif"
+        | ".tiff" | ".heic" => ("Gambar", 4),
+        ".psd" | ".raw" | ".cr2" | ".nef" | ".arw" | ".dng" | ".ai" | ".fig" => ("Gambar Pro", 7),
+        ".vhdx" | ".vhd" | ".vmdk" | ".vdi" => ("Disk Virtual", 6),
+        ".zip" | ".rar" | ".7z" | ".tar" | ".gz" | ".xz" | ".bz2" | ".iso" | ".wim" | ".img"
+        | ".cab" | ".ppkg" => ("Arsip & Image", 10),
+        ".exe" | ".msi" | ".msix" | ".appx" | ".com" | ".bat" | ".ps1" => ("Aplikasi", 0),
+        ".dll" | ".sys" | ".drv" | ".ocx" | ".efi" | ".inf" | ".cat" => ("Sistem", 2),
+        ".pdf" | ".doc" | ".docx" | ".xls" | ".xlsx" | ".ppt" | ".pptx" | ".txt" | ".md"
+        | ".rtf" | ".csv" => ("Dokumen", 3),
+        ".sqlite" | ".sqlite3" | ".db" | ".ldb" | ".dat" | ".bin" | ".pak" | ".json" | ".xml"
+        | ".toml" | ".yaml" | ".yml" | ".log" => ("Data & DB", 5),
+        ".rs" | ".js" | ".mjs" | ".jsx" | ".ts" | ".tsx" | ".py" | ".pyd" | ".go" | ".java"
+        | ".kt" | ".c" | ".h" | ".cpp" | ".hpp" | ".cs" | ".php" | ".html" | ".css" | ".scss"
+        | ".vue" | ".svelte" | ".rlib" | ".rmeta" | ".lib" | ".obj" | ".pdb" | ".o" => {
+            ("Kode & Build", 9)
+        }
+        "" => ("Tanpa ekstensi", 11),
+        _ => ("Lainnya", 11),
+    }
+}
+
+pub fn ext_color_with_palette(ext: &str, palette: PaletteMode) -> (u8, u8, u8) {
+    let (_, slot) = ext_category_slot(ext);
+    match palette {
+        PaletteMode::WizTree => WIZTREE_COLORS[slot % WIZTREE_COLORS.len()],
+        PaletteMode::ColorBlind => COLORBLIND_COLORS[slot % COLORBLIND_COLORS.len()],
+        PaletteMode::Grayscale => {
+            let v = 78 + ((slot as u8) * 12) % 130;
+            (v, v, v)
+        }
+    }
+}
+
+pub fn ext_category_and_color(ext: &str) -> (&'static str, (u8, u8, u8)) {
+    let (cat, slot) = ext_category_slot(ext);
+    (cat, WIZTREE_COLORS[slot % WIZTREE_COLORS.len()])
+}
+
+pub fn ext_color_from_name(name: &str, palette: PaletteMode) -> (u8, u8, u8) {
+    let raw = ext_slice_of_name(name);
+    if raw.bytes().any(|b| b.is_ascii_uppercase()) {
+        ext_color_with_palette(&raw.to_ascii_lowercase(), palette)
+    } else {
+        ext_color_with_palette(raw, palette)
+    }
+}
+
+fn dominant_leaf_color(res: &ScanResult, start_idx: usize, palette: PaletteMode) -> (u8, u8, u8) {
+    let mut cur = start_idx;
+    for _ in 0..16 {
+        let Some(n) = res.nodes.get(cur) else { break };
+        if n.is_deleted() {
+            break;
+        }
+        if !n.is_dir() {
+            return ext_color_from_name(res.node_name(cur), palette);
+        }
+        if let Some(&next) = res.node_children(cur).iter().find(|&&c| {
+            res.nodes.get(c as usize).is_some_and(|x| x.size > 0 && !x.is_deleted())
+        }) {
+            cur = next as usize;
+        } else {
+            break;
+        }
+    }
+    (84, 112, 126)
+}
+
+#[inline]
+fn needs_light_text((r, g, b): (u8, u8, u8)) -> bool {
+    (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32) < 150.0
+}
+
+// ─── Include / Exclude Glob + Size Filter Engine ───
+
+#[derive(Clone, Debug)]
+enum FilterRule {
+    Glob(String),
+    Size { op: u8, bytes: u64 }, // op: 0=>, 1=>=, 2=<, 3=<=, 4==
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DiskFilter {
+    include: Vec<FilterRule>,
+    exclude: Vec<FilterRule>,
+    pub match_path: bool,
+}
+impl DiskFilter {
+    pub fn compile(include_raw: &str, exclude_raw: &str, match_path: bool) -> Self {
+        Self {
+            include: parse_rules(include_raw),
+            exclude: parse_rules(exclude_raw),
+            match_path,
+        }
+    }
+    pub fn is_empty(&self) -> bool {
+        self.include.is_empty() && self.exclude.is_empty()
+    }
+    pub fn matches_node(&self, name_low: &str, full_low: Option<&str>, size: u64) -> bool {
+        let hay = if self.match_path {
+            full_low.unwrap_or(name_low)
+        } else {
+            name_low
+        };
+        if !self.include.is_empty()
+            && !self.include.iter().any(|r| rule_matches(r, hay, size))
+        {
+            return false;
+        }
+        if self.exclude.iter().any(|r| rule_matches(r, hay, size)) {
+            return false;
+        }
+        true
+    }
+}
+
+fn parse_size_rule(tok: &str) -> Option<FilterRule> {
+    let t = tok.trim().to_ascii_lowercase();
+    let (op, rest) = if let Some(r) = t.strip_prefix(">=") {
+        (1, r)
+    } else if let Some(r) = t.strip_prefix("<=") {
+        (3, r)
+    } else if let Some(r) = t.strip_prefix('>') {
+        (0, r)
+    } else if let Some(r) = t.strip_prefix('<') {
+        (2, r)
+    } else if let Some(r) = t.strip_prefix('=') {
+        (4, r)
+    } else {
+        return None;
+    };
+    let rest = rest.trim();
+    let split = rest
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(rest.len());
+    let num: f64 = rest[..split].parse().ok()?;
+    let unit = rest[split..].trim();
+    let mult: f64 = match unit {
+        "" | "b" | "byte" | "bytes" => 1.0,
+        "k" | "kb" => 1024.0,
+        "m" | "mb" => 1024.0 * 1024.0,
+        "g" | "gb" => 1024.0 * 1024.0 * 1024.0,
+        "t" | "tb" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
+        _ => return None,
+    };
+    Some(FilterRule::Size {
+        op,
+        bytes: (num * mult).max(0.0) as u64,
+    })
+}
+
+fn parse_rules(raw: &str) -> Vec<FilterRule> {
+    raw.split(['|', ';'])
+        .filter_map(|p| {
+            let t = p.trim();
+            if t.is_empty() {
+                return None;
+            }
+            if let Some(sr) = parse_size_rule(t) {
+                return Some(sr);
+            }
+            let low = t.to_ascii_lowercase();
+            // Auto-wrap bare terms without wildcards as substring match (*term*) for smooth WizTree UX
+            let pat = if low.contains('*') || low.contains('?') {
+                low
+            } else {
+                format!("*{low}*")
+            };
+            Some(FilterRule::Glob(pat))
+        })
+        .collect()
+}
+
+fn rule_matches(rule: &FilterRule, hay: &str, size: u64) -> bool {
+    match rule {
+        FilterRule::Size { op, bytes } => match op {
+            0 => size > *bytes,
+            1 => size >= *bytes,
+            2 => size < *bytes,
+            3 => size <= *bytes,
+            _ => size == *bytes,
+        },
+        FilterRule::Glob(pat) => glob_match(pat.as_bytes(), hay.as_bytes()),
+    }
+}
+
+/// Fast iterative wildcard matcher (`*` and `?`) — zero regex allocation, O(n+m) typical.
+pub fn glob_match(pat: &[u8], text: &[u8]) -> bool {
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star, mut match_i) = (usize::MAX, 0usize);
+    while ti < text.len() {
+        if pi < pat.len() && (pat[pi] == b'?' || pat[pi] == text[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < pat.len() && pat[pi] == b'*' {
+            star = pi;
+            match_i = ti;
+            pi += 1;
+        } else if star != usize::MAX {
+            pi = star + 1;
+            match_i += 1;
+            ti = match_i;
+        } else {
+            return false;
+        }
+    }
+    while pi < pat.len() && pat[pi] == b'*' {
+        pi += 1;
+    }
+    pi == pat.len()
+}
+
+// ─── Scan Finalization & In-Memory Mutation ───
+
 fn build_derived(res: &mut ScanResult) {
-    let mut ext_map: HashMap<String, (u64, u64)> = HashMap::new();
-    let mut top_heap: BinaryHeap<Reverse<(u64, usize)>> = BinaryHeap::with_capacity(501);
+    let mut ext_map: HashMap<String, (u64, u64, u64)> = HashMap::new();
+    let mut all_files: Vec<u32> = Vec::new();
     let mut total_files = 0u64;
     let mut total_folders = 0u64;
     for idx in 0..res.nodes.len() {
@@ -497,14 +942,8 @@ fn build_derived(res: &mut ScanResult) {
             }
         } else {
             total_files += 1;
-            if top_heap.len() < 500 {
-                top_heap.push(Reverse((n.size, idx)));
-            } else if let Some(&Reverse((min_sz, _))) = top_heap.peek()
-                && n.size > min_sz
-            {
-                top_heap.pop();
-                top_heap.push(Reverse((n.size, idx)));
-            }
+            all_files.push(idx as u32);
+            let alloc = res.allocated.get(idx).copied().unwrap_or(0);
             let s = n.name_off as usize;
             let e = s.saturating_add(n.name_len as usize);
             let name = res.names.get(s..e).unwrap_or("");
@@ -512,29 +951,33 @@ fn build_derived(res: &mut ScanResult) {
             if !raw_ext.bytes().any(|b| b.is_ascii_uppercase()) {
                 if let Some(stat) = ext_map.get_mut(raw_ext) {
                     stat.0 = stat.0.saturating_add(n.size);
-                    stat.1 += 1;
+                    stat.1 = stat.1.saturating_add(alloc);
+                    stat.2 += 1;
                 } else {
-                    ext_map.insert(raw_ext.to_string(), (n.size, 1));
+                    ext_map.insert(raw_ext.to_string(), (n.size, alloc, 1));
                 }
             } else {
                 let low = raw_ext.to_ascii_lowercase();
-                let stat = ext_map.entry(low).or_insert((0, 0));
+                let stat = ext_map.entry(low).or_insert((0, 0, 0));
                 stat.0 = stat.0.saturating_add(n.size);
-                stat.1 += 1;
+                stat.1 = stat.1.saturating_add(alloc);
+                stat.2 += 1;
             }
         }
     }
-
-    let mut top_files: Vec<(u64, usize)> = top_heap.into_iter().map(|Reverse(x)| x).collect();
-    top_files.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    let top_indices: Vec<usize> = top_files.into_iter().map(|(_, idx)| idx).collect();
-
-    let root_size = res.nodes.first().map(|n| n.size).unwrap_or(0).max(1);
+    // Pre-sort file indices by allocated size descending (WizTree default)
+    let alloc_ref = &res.allocated;
+    let nodes_ref = &res.nodes;
+    all_files.sort_unstable_by(|&a, &b| {
+        alloc_ref[b as usize]
+            .cmp(&alloc_ref[a as usize])
+            .then_with(|| nodes_ref[b as usize].size.cmp(&nodes_ref[a as usize].size))
+    });
+    let root_alloc = res.allocated.first().copied().unwrap_or(0).max(1);
     let mut exts: Vec<ExtStat> = ext_map
         .into_iter()
-        .map(|(ext, (size, count))| {
+        .map(|(ext, (size, allocated, count))| {
             let (cat, color_rgb) = ext_category_and_color(&ext);
-            let pct = (size as f64 / root_size as f64 * 100.0).clamp(0.0, 100.0) as f32;
             ExtStat {
                 ext: if ext.is_empty() {
                     "(tanpa ekstensi)".into()
@@ -543,21 +986,21 @@ fn build_derived(res: &mut ScanResult) {
                 },
                 category: cat,
                 size,
-                size_label: format_bytes(size),
+                allocated,
                 count,
-                pct: pct / 100.0,
-                pct_label: format!("{pct:.1}%"),
+                pct: (allocated as f64 / root_alloc as f64).clamp(0.0, 1.0) as f32,
                 color_rgb,
             }
         })
         .collect();
-    exts.sort_unstable_by(|a, b| b.size.cmp(&a.size));
-    exts.truncate(80);
+    exts.sort_unstable_by(|a, b| b.allocated.cmp(&a.allocated).then_with(|| b.size.cmp(&a.size)));
+    all_files.shrink_to_fit();
     res.exts = exts;
-    res.top_files = top_indices;
+    res.all_files = all_files;
     res.total_files = total_files;
     res.total_folders = total_folders;
     res.root_size = res.nodes.first().map(|n| n.size).unwrap_or(0);
+    res.root_allocated = res.allocated.first().copied().unwrap_or(0);
 }
 
 pub fn finalize_scan(
@@ -567,12 +1010,13 @@ pub fn finalize_scan(
     cancelled: bool,
 ) -> ScanResult {
     let n_len = arena.nodes.len();
-    // Bottom-up size/count accumulation (parents always have smaller index than children).
     for i in (0..n_len).rev() {
         let p = arena.nodes[i].parent;
         if p != NONE_IDX && (p as usize) < n_len {
+            let pi = p as usize;
             let child = arena.nodes[i];
-            let par = &mut arena.nodes[p as usize];
+            let child_alloc = arena.allocated[i];
+            let par = &mut arena.nodes[pi];
             par.size = par.size.saturating_add(child.size);
             par.files = par.files.saturating_add(child.files);
             par.folders = par
@@ -581,9 +1025,9 @@ pub fn finalize_scan(
             if child.modified_unix > par.modified_unix {
                 par.modified_unix = child.modified_unix;
             }
+            arena.allocated[pi] = arena.allocated[pi].saturating_add(child_alloc);
         }
     }
-    // Build compact sorted CSR children pool, then immediately drop linked-list arrays.
     let mut children_pool: Vec<u32> = Vec::with_capacity(n_len.saturating_sub(1));
     for p in 0..n_len {
         let count = arena.nodes[p].child_len as usize;
@@ -599,11 +1043,12 @@ pub fn finalize_scan(
         }
         let slice = &mut children_pool[start..];
         if slice.len() > 1 {
+            let alloc_ref = &arena.allocated;
             let nodes_ref = &arena.nodes;
             slice.sort_unstable_by(|&a, &b| {
-                nodes_ref[b as usize]
-                    .size
-                    .cmp(&nodes_ref[a as usize].size)
+                alloc_ref[b as usize]
+                    .cmp(&alloc_ref[a as usize])
+                    .then_with(|| nodes_ref[b as usize].size.cmp(&nodes_ref[a as usize].size))
                     .then_with(|| a.cmp(&b))
             });
         }
@@ -614,20 +1059,37 @@ pub fn finalize_scan(
     drop(arena.next_sib);
     arena.nodes.shrink_to_fit();
     arena.names.shrink_to_fit();
+    arena.allocated.shrink_to_fit();
+    arena.attrs.shrink_to_fit();
+    arena.created.shrink_to_fit();
+    arena.accessed.shrink_to_fit();
+    arena.own_modified.shrink_to_fit();
+    arena.mft_ref.shrink_to_fit();
     children_pool.shrink_to_fit();
 
+    let (drive_total, drive_free) = drive_space_for_root(&root_path);
     let mut res = ScanResult {
         root_path,
         nodes: arena.nodes,
         names: arena.names,
         children_pool,
+        allocated: arena.allocated,
+        attrs: arena.attrs,
+        created: arena.created,
+        accessed: arena.accessed,
+        own_modified: arena.own_modified,
+        mft_ref: arena.mft_ref,
         exts: Vec::new(),
-        top_files: Vec::new(),
+        all_files: Vec::new(),
         elapsed_ms,
         cancelled,
         total_files: 0,
         total_folders: 0,
         root_size: 0,
+        root_allocated: 0,
+        cluster_size: arena.cluster_size,
+        drive_total,
+        drive_free,
     };
     build_derived(&mut res);
     res
@@ -641,20 +1103,22 @@ pub fn remove_path_from_scan(res: &mut ScanResult, target_path: &str) -> bool {
         return false;
     }
     let node = res.nodes[idx];
-    let (rm_size, rm_files, rm_folders) = if node.is_dir() {
-        (node.size, node.files, node.folders + 1)
+    let alloc = res.node_alloc(idx);
+    let (rm_size, rm_alloc, rm_files, rm_folders) = if node.is_dir() {
+        (node.size, alloc, node.files, node.folders + 1)
     } else {
-        (node.size, 1, 0)
+        (node.size, alloc, 1, 0)
     };
     let mut cur_p = node.parent;
     while cur_p != NONE_IDX {
-        let anc = &mut res.nodes[cur_p as usize];
+        let pi = cur_p as usize;
+        let anc = &mut res.nodes[pi];
         anc.size = anc.size.saturating_sub(rm_size);
         anc.files = anc.files.saturating_sub(rm_files);
         anc.folders = anc.folders.saturating_sub(rm_folders);
+        res.allocated[pi] = res.allocated[pi].saturating_sub(rm_alloc);
         cur_p = anc.parent;
     }
-    // Mark entire subtree deleted in-place so parent/CSR indices remain valid without re-indexing.
     let mut stack = vec![idx];
     while let Some(cur) = stack.pop() {
         if res.nodes[cur].is_deleted() {
@@ -664,6 +1128,9 @@ pub fn remove_path_from_scan(res: &mut ScanResult, target_path: &str) -> bool {
         res.nodes[cur].size = 0;
         res.nodes[cur].files = 0;
         res.nodes[cur].folders = 0;
+        if let Some(a) = res.allocated.get_mut(cur) {
+            *a = 0;
+        }
         let s = res.nodes[cur].child_start as usize;
         let e = s + res.nodes[cur].child_len as usize;
         if let Some(ch_slice) = res.children_pool.get(s..e) {
@@ -676,395 +1143,616 @@ pub fn remove_path_from_scan(res: &mut ScanResult, target_path: &str) -> bool {
     true
 }
 
-pub fn build_tree_rows(
+// ─── Virtual Uncapped Tree & File Indices with 9-Column Sorting ───
+
+fn cmp_tree_nodes(
+    res: &ScanResult,
+    a: usize,
+    b: usize,
+    col: i32,
+    desc: bool,
+    parent_metric: u64,
+    use_alloc: bool,
+    max_mod: bool,
+) -> CmpOrd {
+    let na = res.nodes[a];
+    let nb = res.nodes[b];
+    let ord = match col {
+        0 => res
+            .node_name(a)
+            .to_ascii_lowercase()
+            .cmp(&res.node_name(b).to_ascii_lowercase()),
+        1 => {
+            let ma = res.node_metric(a, use_alloc);
+            let mb = res.node_metric(b, use_alloc);
+            let _ = parent_metric;
+            ma.cmp(&mb)
+        }
+        2 => na.size.cmp(&nb.size),
+        3 => res.node_alloc(a).cmp(&res.node_alloc(b)),
+        4 => (na.files as u64 + na.folders as u64).cmp(&(nb.files as u64 + nb.folders as u64)),
+        5 => na.files.cmp(&nb.files),
+        6 => na.folders.cmp(&nb.folders),
+        7 => res.node_mod(a, max_mod).cmp(&res.node_mod(b, max_mod)),
+        8 => res.node_attrs(a).cmp(&res.node_attrs(b)),
+        _ => res.node_alloc(a).cmp(&res.node_alloc(b)),
+    };
+    let ord = ord.then_with(|| na.size.cmp(&nb.size)).then_with(|| a.cmp(&b));
+    if desc { ord.reverse() } else { ord }
+}
+
+/// Computes an uncapped flat index of visible Tree rows (16 bytes/row) sorted on any column (0..=8).
+pub fn build_tree_index(
     res: &ScanResult,
     zoom_idx: usize,
     expanded: &HashSet<usize>,
-    max_rows: usize,
-) -> Vec<TreeRow> {
-    let mut out = Vec::new();
+    sort_col: i32,
+    sort_desc: bool,
+    filter: &DiskFilter,
+    opts: &DiskViewOptions,
+) -> Vec<VisibleTreeEntry> {
     let Some(root) = res.nodes.get(zoom_idx) else {
-        return out;
+        return Vec::new();
     };
     if root.is_deleted() {
-        return out;
+        return Vec::new();
     }
-    fn walk(
-        res: &ScanResult,
-        idx: usize,
-        depth: i32,
-        parent_size: u64,
-        expanded: &HashSet<usize>,
-        out: &mut Vec<TreeRow>,
-        max_rows: usize,
-    ) {
-        if out.len() >= max_rows || !res.is_valid(idx) {
-            return;
-        }
-        let n = res.nodes[idx];
-        let name = res.node_name(idx);
-        let pct = if parent_size > 0 {
-            (n.size as f64 / parent_size as f64).clamp(0.0, 1.0) as f32
-        } else {
-            0.0
-        };
-        let is_exp = expanded.contains(&idx);
-        let color_rgb = if n.is_dir() {
-            (97, 187, 167)
-        } else {
-            ext_color_from_name(name)
-        };
-        out.push(TreeRow {
-            node_idx: idx,
-            depth,
-            name: name.to_string(),
-            path: res.node_path(idx),
-            size_label: format_bytes(n.size),
-            pct_parent: pct,
-            pct_label: format!("{:.1}%", pct * 100.0),
-            files: n.files as u64,
-            folders: n.folders as u64,
-            modified_label: format_unix_date(n.modified_unix as i64),
-            is_dir: n.is_dir(),
-            expanded: is_exp,
-            has_children: n.is_dir() && res.has_live_children(idx),
-            color_rgb,
-        });
-        if n.is_dir() && is_exp {
-            let cap = if depth == 0 { 80 } else { 40 };
-            let mut shown = 0usize;
-            for &ch in res.node_children(idx) {
-                if out.len() >= max_rows || shown >= cap {
-                    break;
+    let has_filter = !filter.is_empty();
+    // If filtering, mark matching nodes and bubble visibility upward to ancestors (iterative, fast!).
+    let visible_mask: Option<Vec<bool>> = if has_filter {
+        let mut vis = vec![false; res.nodes.len()];
+        for i in 0..res.nodes.len() {
+            let n = res.nodes[i];
+            if n.is_deleted() {
+                continue;
+            }
+            let name_low = res.node_name(i).to_ascii_lowercase();
+            let full_low = if filter.match_path {
+                Some(res.node_path(i).to_ascii_lowercase())
+            } else {
+                None
+            };
+            if filter.matches_node(&name_low, full_low.as_deref(), n.size) {
+                let mut cur = i;
+                while cur != NONE_IDX as usize && cur < vis.len() && !vis[cur] {
+                    vis[cur] = true;
+                    let p = res.nodes[cur].parent;
+                    cur = if p == NONE_IDX { usize::MAX } else { p as usize };
                 }
-                let ci = ch as usize;
-                if !res.is_valid(ci) {
-                    continue;
-                }
-                walk(res, ci, depth + 1, n.size, expanded, out, max_rows);
-                shown += 1;
             }
         }
-    }
-    let root_size = root.size.max(1);
-    let mut shown = 0usize;
-    for &ch in res.node_children(zoom_idx) {
-        if out.len() >= max_rows || shown >= 120 {
-            break;
-        }
-        let ci = ch as usize;
-        if !res.is_valid(ci) {
-            continue;
-        }
-        walk(res, ci, 0, root_size, expanded, &mut out, max_rows);
-        shown += 1;
-    }
-    out
-}
+        Some(vis)
+    } else {
+        None
+    };
 
-pub fn build_file_rows(res: &ScanResult, filter: &str, max_rows: usize) -> Vec<FileRow> {
-    let q = filter.trim().to_ascii_lowercase();
-    let root_size = res.root_size.max(1);
-    let mut out = Vec::new();
-    for &idx in &res.top_files {
-        if !res.is_valid(idx) {
-            continue;
-        }
-        let n = res.nodes[idx];
-        if n.is_dir() {
-            continue;
-        }
-        let name = res.node_name(idx);
-        let ext = ext_of_name(name);
-        let path = res.node_path(idx);
-        if !q.is_empty() {
-            let ext_match = if q == "(tanpa ekstensi)" {
-                ext.is_empty()
-            } else {
-                ext.contains(&q)
-            };
-            if !ext_match
-                && !name.to_ascii_lowercase().contains(&q)
-                && !path.to_ascii_lowercase().contains(&q)
+    let mut out = Vec::with_capacity(256);
+    let mut stack: Vec<(usize, u16, u64, u64)> = Vec::with_capacity(64);
+    let mut sorted_buf: Vec<u32> = Vec::with_capacity(64);
+
+    let push_children = |parent_idx: usize,
+                         depth: u16,
+                         stack: &mut Vec<(usize, u16, u64, u64)>,
+                         buf: &mut Vec<u32>| {
+        let p_size = res.nodes[parent_idx].size;
+        let p_alloc = res.node_alloc(parent_idx);
+        let p_metric = if opts.use_allocated { p_alloc } else { p_size };
+        buf.clear();
+        for &c in res.node_children(parent_idx) {
+            let ci = c as usize;
+            if !res.is_valid(ci) {
+                continue;
+            }
+            if let Some(ref mask) = visible_mask
+                && !mask[ci]
             {
                 continue;
             }
+            buf.push(c);
         }
-        let pct = (n.size as f64 / root_size as f64).clamp(0.0, 1.0) as f32;
-        out.push(FileRow {
-            node_idx: idx,
-            name: name.to_string(),
-            dir_path: dir_of_path(&path),
-            path,
-            ext: if ext.is_empty() { "-".into() } else { ext.clone() },
-            size_label: format_bytes(n.size),
-            pct,
-            pct_label: format!("{:.1}%", pct * 100.0),
-            modified_label: format_unix_date(n.modified_unix as i64),
-            color_rgb: ext_category_and_color(&ext).1,
+        if buf.len() > 1 {
+            buf.sort_unstable_by(|&a, &b| {
+                cmp_tree_nodes(
+                    res,
+                    a as usize,
+                    b as usize,
+                    sort_col,
+                    sort_desc,
+                    p_metric,
+                    opts.use_allocated,
+                    opts.max_modified_date,
+                )
+            });
+        }
+        for &c in buf.iter().rev() {
+            stack.push((c as usize, depth, p_size, p_alloc));
+        }
+    };
+
+    push_children(zoom_idx, 0, &mut stack, &mut sorted_buf);
+    while let Some((idx, depth, p_size, p_alloc)) = stack.pop() {
+        out.push(VisibleTreeEntry {
+            node_idx: idx as u32,
+            depth,
+            parent_size: p_size,
+            parent_alloc: p_alloc,
         });
-        if out.len() >= max_rows {
-            break;
+        if res.nodes[idx].is_dir() && expanded.contains(&idx) {
+            push_children(idx, depth.saturating_add(1), &mut stack, &mut sorted_buf);
         }
     }
     out
 }
 
-/// Largest-remainder proportional slot apportionment: every item gets >= 1 slot,
-/// summing strictly to `total_slots` so no sibling is ever dropped.
-fn allocate_slots(sizes: &[f64], total_slots: usize) -> Vec<usize> {
-    let n = sizes.len();
-    if n == 0 {
-        return Vec::new();
-    }
-    let mut alloc = vec![1usize; n];
-    if total_slots <= n {
-        return alloc;
-    }
-    let extra = total_slots - n;
-    let sum: f64 = sizes.iter().sum();
-    if sum <= 0.0 {
-        return alloc;
-    }
-    let mut remainders: Vec<(usize, f64)> = Vec::with_capacity(n);
-    let mut used = 0usize;
-    for (i, &sz) in sizes.iter().enumerate() {
-        let exact = (sz / sum) * extra as f64;
-        let whole = exact.floor() as usize;
-        alloc[i] += whole;
-        used += whole;
-        remainders.push((i, exact - whole as f64));
-    }
-    if used < extra {
-        remainders.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
-        for &(i, _) in remainders.iter().take(extra - used) {
-            alloc[i] += 1;
-        }
-    }
-    alloc
-}
-
-#[cfg(test)]
-pub fn compute_treemap(res: &ScanResult, zoom_idx: usize, max_items: usize) -> Vec<TreemapRect> {
-    compute_treemap_sized(res, zoom_idx, max_items, 920.0, 380.0)
-}
-
-/// Gap-free squarified treemap with pixel-tight WizTree header frames and merged tail blocks.
-pub fn compute_treemap_sized(
+/// Builds an uncapped index of matching files (or files+folders) sorted on any column (0..=8).
+pub fn build_file_index(
     res: &ScanResult,
-    zoom_idx: usize,
-    max_items: usize,
-    px_w: f32,
-    px_h: f32,
-) -> Vec<TreemapRect> {
-    if !res.is_valid(zoom_idx) {
-        return Vec::new();
+    file_search: &str,
+    match_path: bool,
+    show_folders: bool,
+    global_filter: &DiskFilter,
+    sort_col: i32,
+    sort_desc: bool,
+    max_files: usize,
+    opts: &DiskViewOptions,
+) -> Vec<u32> {
+    let q_filter = DiskFilter::compile(file_search, "", match_path);
+    let mut out: Vec<u32> = Vec::new();
+    let iter_all = show_folders;
+    if iter_all {
+        for idx in 1..res.nodes.len() {
+            if !res.is_valid(idx) {
+                continue;
+            }
+            if matches_file_filters(res, idx, &q_filter, global_filter, match_path) {
+                out.push(idx as u32);
+            }
+        }
+    } else {
+        for &idx_u32 in &res.all_files {
+            let idx = idx_u32 as usize;
+            if !res.is_valid(idx) {
+                continue;
+            }
+            if matches_file_filters(res, idx, &q_filter, global_filter, match_path) {
+                out.push(idx_u32);
+            }
+        }
     }
-    let total_size = res.nodes[zoom_idx].size.max(1);
-    let cap = max_items.clamp(1, 1200);
-    let mut out = Vec::with_capacity(cap);
-    squarify_children(
-        res,
-        zoom_idx,
-        (0.0, 0.0, 1.0, 1.0),
-        total_size,
-        0,
-        cap,
-        px_w.max(240.0),
-        px_h.max(180.0),
-        &mut out,
-    );
+
+    let is_default_sort = !iter_all && sort_col == 4 && sort_desc;
+    if !is_default_sort && out.len() > 1 {
+        out.sort_unstable_by(|&a, &b| {
+            let ai = a as usize;
+            let bi = b as usize;
+            let na = res.nodes[ai];
+            let nb = res.nodes[bi];
+            let ord = match sort_col {
+                0 => res
+                    .node_name(ai)
+                    .to_ascii_lowercase()
+                    .cmp(&res.node_name(bi).to_ascii_lowercase()),
+                1 => res
+                    .node_path(ai)
+                    .to_ascii_lowercase()
+                    .cmp(&res.node_path(bi).to_ascii_lowercase()),
+                2 => res
+                    .node_metric(ai, opts.use_allocated)
+                    .cmp(&res.node_metric(bi, opts.use_allocated)),
+                3 => na.size.cmp(&nb.size),
+                4 => res.node_alloc(ai).cmp(&res.node_alloc(bi)),
+                5 => res
+                    .node_mod(ai, opts.max_modified_date)
+                    .cmp(&res.node_mod(bi, opts.max_modified_date)),
+                6 => res.node_attrs(ai).cmp(&res.node_attrs(bi)),
+                _ => res.node_alloc(ai).cmp(&res.node_alloc(bi)),
+            };
+            let ord = ord.then_with(|| na.size.cmp(&nb.size)).then_with(|| a.cmp(&b));
+            if sort_desc { ord.reverse() } else { ord }
+        });
+    }
+    if max_files > 0 && out.len() > max_files {
+        out.truncate(max_files);
+    }
     out
+}
+
+fn matches_file_filters(
+    res: &ScanResult,
+    idx: usize,
+    q_filter: &DiskFilter,
+    global_filter: &DiskFilter,
+    match_path: bool,
+) -> bool {
+    if q_filter.is_empty() && global_filter.is_empty() {
+        return true;
+    }
+    let sz = res.nodes[idx].size;
+    let name_low = res.node_name(idx).to_ascii_lowercase();
+    let need_path = match_path || q_filter.match_path || global_filter.match_path;
+    let full_low = if need_path {
+        Some(res.node_path(idx).to_ascii_lowercase())
+    } else {
+        None
+    };
+    if !q_filter.is_empty() && !q_filter.matches_node(&name_low, full_low.as_deref(), sz) {
+        return false;
+    }
+    if !global_filter.is_empty() && !global_filter.matches_node(&name_low, full_low.as_deref(), sz) {
+        return false;
+    }
+    true
+}
+
+// ─── Rasterized Cushion Treemap Engine (1 Image widget, 0 rectangle bloat!) ───
+
+struct DrawRect {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    node_idx: u32,
+    color: (u8, u8, u8),
+    is_dir: bool,
+    is_frame: bool,
+    is_free: bool,
+    dimmed: bool,
+    selected: bool,
+    name: String,
+    size: u64,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn squarify_children(
+pub fn render_treemap_rgba(
     res: &ScanResult,
+    zoom_idx: usize,
+    px_w: u32,
+    px_h: u32,
+    opts: &DiskViewOptions,
+    highlight_ext: &str,
+    selected_path: &str,
+) -> TreemapBuffer {
+    let w = px_w.clamp(120, 2560);
+    let h = px_h.clamp(80, 1440);
+    let bg = if opts.classic_theme {
+        [232u8, 235, 240, 255]
+    } else {
+        [10u8, 12, 16, 255]
+    };
+    let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
+    for px in rgba.chunks_exact_mut(4) {
+        px.copy_from_slice(&bg);
+    }
+    if !res.is_valid(zoom_idx) {
+        return TreemapBuffer {
+            width: w,
+            height: h,
+            rgba,
+            hits: Vec::new(),
+            labels: Vec::new(),
+        };
+    }
+
+    let hl_low = highlight_ext.trim().to_ascii_lowercase();
+    let hl_active = !hl_low.is_empty();
+    let sel_idx = if selected_path.is_empty() {
+        None
+    } else {
+        res.find_by_path(selected_path)
+    };
+
+    let mut draw_list: Vec<DrawRect> = Vec::with_capacity(2048);
+    let fw = w as f32;
+    let fh = h as f32;
+    let mut content_bounds = (0.0f32, 0.0f32, fw, fh);
+
+    // Optional Free Space block (right strip matching WizTree proportional layout)
+    if opts.show_free_space && zoom_idx == 0 && res.drive_free > 0 && res.drive_total > 0 {
+        let used_metric = res.node_metric(0, opts.use_allocated);
+        let total = used_metric.saturating_add(res.drive_free).max(1);
+        let free_frac = (res.drive_free as f64 / total as f64).clamp(0.03, 0.92) as f32;
+        let free_w = (fw * free_frac).round();
+        let used_w = (fw - free_w).max(20.0);
+        content_bounds = (0.0, 0.0, used_w, fh);
+        draw_list.push(DrawRect {
+            x: used_w,
+            y: 0.0,
+            w: fw - used_w,
+            h: fh,
+            node_idx: 0,
+            color: if opts.classic_theme { (182, 188, 196) } else { (44, 52, 60) },
+            is_dir: false,
+            is_frame: false,
+            is_free: true,
+            dimmed: hl_active,
+            selected: false,
+            name: "Ruang Bebas".into(),
+            size: res.drive_free,
+        });
+    }
+
+    let ctx = TmCtx {
+        res,
+        opts,
+        hl_low: &hl_low,
+        hl_active,
+        sel_idx,
+        min_group: opts.group_min_bytes,
+    };
+    squarify_raster(&ctx, zoom_idx, content_bounds, 0, &mut draw_list);
+
+    let mut hits = Vec::with_capacity(draw_list.len());
+    let mut labels = Vec::new();
+    let frame_bg = if opts.classic_theme {
+        (214u8, 220, 228)
+    } else {
+        (24u8, 29, 36)
+    };
+    let frame_border = if opts.classic_theme {
+        (132u8, 140, 150)
+    } else {
+        (60u8, 70, 78)
+    };
+
+    for dr in &draw_list {
+        let x0 = (dr.x.round() as i32).clamp(0, w as i32) as u32;
+        let y0 = (dr.y.round() as i32).clamp(0, h as i32) as u32;
+        let x1 = ((dr.x + dr.w).round() as i32).clamp(x0 as i32, w as i32) as u32;
+        let y1 = ((dr.y + dr.h).round() as i32).clamp(y0 as i32, h as i32) as u32;
+        let rw = x1.saturating_sub(x0);
+        let rh = y1.saturating_sub(y0);
+        if rw == 0 || rh == 0 {
+            continue;
+        }
+        if dr.is_frame {
+            fill_flat(&mut rgba, w, x0, y0, x1, y1, frame_bg);
+            stroke_rect(&mut rgba, w, x0, y0, x1, y1, if dr.selected { (255, 255, 255) } else { frame_border });
+        } else if dr.is_free {
+            fill_hatched(&mut rgba, w, x0, y0, x1, y1, dr.color, dr.dimmed);
+            stroke_rect(&mut rgba, w, x0, y0, x1, y1, (90, 98, 108));
+        } else if opts.gradient && rw >= 3 && rh >= 3 {
+            fill_cushion(&mut rgba, w, x0, y0, x1, y1, dr.color, dr.dimmed);
+            let bc = if dr.selected {
+                (255, 255, 255)
+            } else {
+                (
+                    (dr.color.0 as u16 / 3) as u8,
+                    (dr.color.1 as u16 / 3) as u8,
+                    (dr.color.2 as u16 / 3) as u8,
+                )
+            };
+            stroke_rect(&mut rgba, w, x0, y0, x1, y1, bc);
+            if dr.selected && rw >= 6 && rh >= 6 {
+                stroke_rect(&mut rgba, w, x0 + 1, y0 + 1, x1 - 1, y1 - 1, (45, 212, 180));
+            }
+        } else {
+            let c = if dr.dimmed {
+                ((dr.color.0 as u16 / 3) as u8, (dr.color.1 as u16 / 3) as u8, (dr.color.2 as u16 / 3) as u8)
+            } else {
+                dr.color
+            };
+            fill_flat(&mut rgba, w, x0, y0, x1, y1, c);
+            if rw >= 2 && rh >= 2 {
+                let bc = if dr.selected { (255, 255, 255) } else { (16, 20, 24) };
+                stroke_rect(&mut rgba, w, x0, y0, x1, y1, bc);
+            }
+        }
+
+        hits.push(TreemapHit {
+            node_idx: dr.node_idx,
+            nx: x0 as f32 / fw,
+            ny: y0 as f32 / fh,
+            nw: rw as f32 / fw,
+            nh: rh as f32 / fh,
+            is_dir: dr.is_dir,
+            is_frame: dr.is_frame,
+            is_free: dr.is_free,
+        });
+
+        if opts.show_treemap_names && labels.len() < 90 {
+            if dr.is_frame && rw >= 70 && rh >= 32 {
+                labels.push(TreemapLabel {
+                    text: format!(
+                        "{} ({})",
+                        dr.name,
+                        format_size_unit(dr.size, opts.unit, opts.decimals)
+                    ),
+                    sub: String::new(),
+                    nx: (x0 + 3) as f32 / fw,
+                    ny: y0 as f32 / fh,
+                    nw: (rw.saturating_sub(6)) as f32 / fw,
+                    nh: 13.0 / fh,
+                    is_frame: true,
+                    light_text: !opts.classic_theme,
+                });
+            } else if !dr.is_frame && rw >= 58 && rh >= 22 {
+                labels.push(TreemapLabel {
+                    text: dr.name.clone(),
+                    sub: if rh >= 34 {
+                        format_size_unit(dr.size, opts.unit, opts.decimals)
+                    } else {
+                        String::new()
+                    },
+                    nx: (x0 + 3) as f32 / fw,
+                    ny: (y0 + 2) as f32 / fh,
+                    nw: (rw.saturating_sub(6)) as f32 / fw,
+                    nh: (rh.saturating_sub(4)) as f32 / fh,
+                    is_frame: false,
+                    light_text: dr.dimmed || needs_light_text(dr.color),
+                });
+            }
+        }
+    }
+
+    TreemapBuffer {
+        width: w,
+        height: h,
+        rgba,
+        hits,
+        labels,
+    }
+}
+
+struct TmCtx<'a> {
+    res: &'a ScanResult,
+    opts: &'a DiskViewOptions,
+    hl_low: &'a str,
+    hl_active: bool,
+    sel_idx: Option<usize>,
+    min_group: u64,
+}
+
+fn squarify_raster(
+    ctx: &TmCtx<'_>,
     parent_idx: usize,
     bounds: (f32, f32, f32, f32),
-    root_total: u64,
     depth: u32,
-    slot_budget: usize,
-    px_w: f32,
-    px_h: f32,
-    out: &mut Vec<TreemapRect>,
+    out: &mut Vec<DrawRect>,
 ) {
-    if slot_budget == 0 || bounds.2 <= 0.0 || bounds.3 <= 0.0 {
+    if bounds.2 < 1.5 || bounds.3 < 1.5 || depth > 14 {
         return;
     }
-    let non_empty: Vec<usize> = res
+    let mut non_empty: Vec<(usize, u64)> = ctx
+        .res
         .node_children(parent_idx)
         .iter()
         .filter_map(|&c| {
             let ci = c as usize;
-            (res.is_valid(ci) && res.nodes[ci].size > 0).then_some(ci)
+            if !ctx.res.is_valid(ci) {
+                return None;
+            }
+            let m = ctx.res.node_metric(ci, ctx.opts.use_allocated);
+            (m > 0).then_some((ci, m))
         })
         .collect();
     if non_empty.is_empty() {
         return;
     }
-    let max_direct = if depth == 0 {
-        slot_budget.min(64)
-    } else {
-        slot_budget.min(48)
-    };
-    let (direct_slice, tail_slice) = if non_empty.len() > max_direct && max_direct >= 2 {
-        (&non_empty[..max_direct - 1], &non_empty[max_direct - 1..])
-    } else if non_empty.len() > max_direct {
-        (&non_empty[..0], &non_empty[..])
-    } else {
-        (&non_empty[..], &non_empty[0..0])
-    };
-    let tail_size: u64 = tail_slice
-        .iter()
-        .fold(0u64, |acc, &i| acc.saturating_add(res.nodes[i].size));
-    let mut items: Vec<(usize, f64)> = direct_slice
-        .iter()
-        .map(|&i| (i, res.nodes[i].size as f64))
-        .collect();
-    if tail_size > 0 {
-        items.push((usize::MAX, tail_size as f64));
-    }
-    if items.is_empty() {
+    non_empty.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    // Group tiny files according to File Group Min Size (or cap direct siblings cleanly)
+    let mut items: Vec<(usize, f64)> = Vec::with_capacity(non_empty.len().min(96));
+    let mut tail_sum = 0u64;
+    let mut tail_count = 0usize;
+    let mut first_tail_idx = None;
+    let area_total = (bounds.2 * bounds.3) as f64;
+    let total_val: f64 = non_empty.iter().map(|x| x.1 as f64).sum();
+    if total_val <= 0.0 {
         return;
+    }
+    let max_direct = if depth == 0 { 96 } else { 64 };
+    for (k, &(ci, val)) in non_empty.iter().enumerate() {
+        let est_px_area = (val as f64 / total_val) * area_total;
+        let is_tiny = ctx.min_group > 0 && val < ctx.min_group && !ctx.res.nodes[ci].is_dir();
+        if (k >= max_direct || (is_tiny && k >= 1) || est_px_area < 3.0) && k >= 1 {
+            tail_sum = tail_sum.saturating_add(val);
+            tail_count += 1;
+            if first_tail_idx.is_none() {
+                first_tail_idx = Some(ci);
+            }
+        } else {
+            items.push((ci, val as f64));
+        }
+    }
+    if tail_sum > 0 {
+        items.push((usize::MAX, tail_sum as f64));
     }
     let sum: f64 = items.iter().map(|it| it.1).sum();
-    if sum <= 0.0 {
-        return;
-    }
-    let area_total = (bounds.2 * bounds.3) as f64;
-    let scaled: Vec<(usize, f64)> = items
-        .iter()
-        .map(|&(i, v)| (i, v / sum * area_total))
-        .collect();
-    let sizes_only: Vec<f64> = items.iter().map(|&(_, v)| v).collect();
-    let alloc = allocate_slots(&sizes_only, slot_budget.max(items.len()));
-
+    let scaled: Vec<(usize, f64)> = items.iter().map(|&(i, v)| (i, v / sum * area_total)).collect();
     let mut rects: Vec<(usize, f32, f32, f32, f32)> = Vec::with_capacity(scaled.len());
     squarify_step(&scaled, bounds, &mut rects);
-    let header_h_norm = (14.5 / px_h).clamp(0.020, 0.056);
 
-    for (ri, (idx, x, y, w, h)) in rects.into_iter().enumerate() {
-        let sub_budget = alloc.get(ri).copied().unwrap_or(1);
-        let pct = if idx == usize::MAX {
-            (tail_size as f64 / root_total as f64 * 100.0).clamp(0.0, 100.0) as f32
-        } else {
-            (res.nodes[idx].size as f64 / root_total as f64 * 100.0).clamp(0.0, 100.0) as f32
-        };
-
+    for (idx, x, y, w, h) in rects {
+        if w < 1.0 || h < 1.0 {
+            continue;
+        }
         if idx == usize::MAX {
-            let color_rgb = tail_slice
-                .first()
-                .map(|&c| dominant_leaf_color(res, c))
-                .unwrap_or((84, 136, 148));
-            out.push(TreemapRect {
-                node_idx: parent_idx,
-                nx: x,
-                ny: y,
-                nw: w,
-                nh: h,
-                name: format!("{} item lain", tail_slice.len()),
-                path: res.node_path(parent_idx),
-                size_label: format_bytes(tail_size),
-                pct_label: format!("{pct:.1}%"),
+            let color = first_tail_idx
+                .map(|c| dominant_leaf_color(ctx.res, c, ctx.opts.palette))
+                .unwrap_or((90, 102, 114));
+            out.push(DrawRect {
+                x,
+                y,
+                w,
+                h,
+                node_idx: parent_idx as u32,
+                color,
                 is_dir: true,
                 is_frame: false,
-                light_text: needs_light_text(color_rgb),
-                show_label: w * px_w >= 54.0 && h * px_h >= 16.0,
-                color_rgb,
+                is_free: false,
+                dimmed: ctx.hl_active,
+                selected: false,
+                name: format!("{tail_count} item kecil"),
+                size: tail_sum,
             });
             continue;
         }
-
-        let n = res.nodes[idx];
-        let bw = w * px_w;
-        let bh = h * px_h;
-        let can_descend = sub_budget >= 2
-            && depth < 12
-            && n.is_dir()
-            && res.has_live_children(idx)
-            && bw >= 16.0
-            && bh >= 12.0;
-        if can_descend {
-            let show_frame = depth < 4 && bw >= 66.0 && bh >= 42.0 && sub_budget >= 3;
-            let (inner, reserve) = if show_frame {
-                let hh = header_h_norm.min(h * 0.34);
-                let px = (1.5 / px_w).min(w * 0.03);
-                let py = (1.5 / px_h).min(h * 0.03);
-                (
-                    (
-                        x + px,
-                        y + hh,
-                        (w - px * 2.0).max(0.0),
-                        (h - hh - py).max(0.0),
-                    ),
-                    1usize,
-                )
-            } else {
-                ((x, y, w, h), 0usize)
-            };
-            let frame_pos = if show_frame {
-                let pos = out.len();
-                out.push(TreemapRect {
-                    node_idx: idx,
-                    nx: x,
-                    ny: y,
-                    nw: w,
-                    nh: h,
-                    name: format!("{}\\", res.node_name(idx)),
-                    path: res.node_path(idx),
-                    size_label: format_bytes(n.size),
-                    pct_label: format!("{pct:.1}%"),
+        let n = ctx.res.nodes[idx];
+        let metric = ctx.res.node_metric(idx, ctx.opts.use_allocated);
+        let selected = ctx.sel_idx == Some(idx);
+        if n.is_dir() && ctx.res.has_live_children(idx) && w >= 12.0 && h >= 10.0 {
+            let show_frame = depth < 4 && w >= 68.0 && h >= 36.0;
+            let inner = if show_frame {
+                out.push(DrawRect {
+                    x,
+                    y,
+                    w,
+                    h,
+                    node_idx: idx as u32,
+                    color: (24, 29, 36),
                     is_dir: true,
                     is_frame: true,
-                    light_text: true,
-                    show_label: true,
-                    color_rgb: (26, 31, 30),
+                    is_free: false,
+                    dimmed: false,
+                    selected,
+                    name: format!("{}\\", ctx.res.node_name(idx)),
+                    size: metric,
                 });
-                Some(pos)
+                (x + 2.0, y + 14.0, (w - 4.0).max(0.0), (h - 16.0).max(0.0))
             } else {
-                None
+                (x, y, w, h)
             };
             let before = out.len();
-            squarify_children(
-                res,
-                idx,
-                inner,
-                root_total,
-                depth + 1,
-                sub_budget.saturating_sub(reserve).max(1),
-                px_w,
-                px_h,
-                out,
-            );
+            squarify_raster(ctx, idx, inner, depth + 1, out);
             if out.len() > before {
                 continue;
             }
-            if let Some(pos) = frame_pos {
-                out.truncate(pos);
+            if show_frame {
+                out.pop();
             }
         }
-        let name = res.node_name(idx);
-        let color_rgb = if n.is_dir() {
-            dominant_leaf_color(res, idx)
+        let name = ctx.res.node_name(idx);
+        let ext_low = ext_of_name(name);
+        let color = if n.is_dir() {
+            dominant_leaf_color(ctx.res, idx, ctx.opts.palette)
         } else {
-            ext_color_from_name(name)
+            ext_color_with_palette(&ext_low, ctx.opts.palette)
         };
-        out.push(TreemapRect {
-            node_idx: idx,
-            nx: x,
-            ny: y,
-            nw: w,
-            nh: h,
-            name: name.to_string(),
-            path: res.node_path(idx),
-            size_label: format_bytes(n.size),
-            pct_label: format!("{pct:.1}%"),
+        let dimmed = if ctx.hl_active {
+            if n.is_dir() {
+                true
+            } else if ctx.hl_low == "(tanpa ekstensi)" {
+                !ext_low.is_empty()
+            } else {
+                ext_low != ctx.hl_low
+            }
+        } else {
+            false
+        };
+        out.push(DrawRect {
+            x,
+            y,
+            w,
+            h,
+            node_idx: idx as u32,
+            color,
             is_dir: n.is_dir(),
             is_frame: false,
-            light_text: needs_light_text(color_rgb),
-            show_label: bw >= 40.0 && bh >= 14.0,
-            color_rgb,
+            is_free: false,
+            dimmed,
+            selected,
+            name: name.to_string(),
+            size: metric,
         });
     }
 }
@@ -1090,11 +1778,13 @@ fn squarify_step(
     out: &mut Vec<(usize, f32, f32, f32, f32)>,
 ) {
     let mut rem = items;
+    let mut row_areas = Vec::with_capacity(32);
     while !rem.is_empty() && bounds.2 > 0.0 && bounds.3 > 0.0 {
         let horizontal = bounds.2 >= bounds.3;
         let side = if horizontal { bounds.3 } else { bounds.2 } as f64;
         let mut row_len = 1usize;
-        let mut row_areas = vec![rem[0].1];
+        row_areas.clear();
+        row_areas.push(rem[0].1);
         let mut best_w = worst_aspect(&row_areas, side);
         while row_len < rem.len() {
             row_areas.push(rem[row_len].1);
@@ -1108,11 +1798,7 @@ fn squarify_step(
             }
         }
         let row_sum: f64 = row_areas.iter().sum();
-        let thickness = if side > 0.0 {
-            (row_sum / side) as f32
-        } else {
-            0.0
-        };
+        let thickness = if side > 0.0 { (row_sum / side) as f32 } else { 0.0 };
         if horizontal {
             let mut cy = bounds.1;
             for (k, &(idx, area)) in rem[..row_len].iter().enumerate() {
@@ -1148,9 +1834,95 @@ fn squarify_step(
     }
 }
 
+#[inline]
+fn fill_flat(buf: &mut [u8], stride_px: u32, x0: u32, y0: u32, x1: u32, y1: u32, c: (u8, u8, u8)) {
+    let px = [c.0, c.1, c.2, 255];
+    for y in y0..y1 {
+        let row = (y as usize) * (stride_px as usize) * 4;
+        for x in x0..x1 {
+            let o = row + (x as usize) * 4;
+            buf[o..o + 4].copy_from_slice(&px);
+        }
+    }
+}
+
+#[inline]
+fn fill_hatched(buf: &mut [u8], stride_px: u32, x0: u32, y0: u32, x1: u32, y1: u32, c: (u8, u8, u8), dim: bool) {
+    let m = if dim { 0.45f32 } else { 1.0 };
+    let base = [(c.0 as f32 * m) as u8, (c.1 as f32 * m) as u8, (c.2 as f32 * m) as u8, 255];
+    let hi = [
+        ((c.0 as u16 + 22).min(255) as f32 * m) as u8,
+        ((c.1 as u16 + 22).min(255) as f32 * m) as u8,
+        ((c.2 as u16 + 22).min(255) as f32 * m) as u8,
+        255,
+    ];
+    for y in y0..y1 {
+        let row = (y as usize) * (stride_px as usize) * 4;
+        for x in x0..x1 {
+            let o = row + (x as usize) * 4;
+            buf[o..o + 4].copy_from_slice(if (x + y) % 8 < 2 { &hi } else { &base });
+        }
+    }
+}
+
+/// Fast Van Wijk-inspired parabolic cushion shading (exact WizTree visual depth!).
+#[inline]
+fn fill_cushion(buf: &mut [u8], stride_px: u32, x0: u32, y0: u32, x1: u32, y1: u32, c: (u8, u8, u8), dim: bool) {
+    let rw = (x1 - x0) as f32;
+    let rh = (y1 - y0) as f32;
+    let inv_w = 2.0 / rw.max(1.0);
+    let inv_h = 2.0 / rh.max(1.0);
+    let scale = if dim { 0.28f32 } else { 1.0 };
+    let (cr, cg, cb) = (c.0 as f32 * scale, c.1 as f32 * scale, c.2 as f32 * scale);
+    for y in y0..y1 {
+        let ny = (y - y0) as f32 * inv_h - 1.0; // -1..1
+        let ny2 = ny * ny;
+        let row = (y as usize) * (stride_px as usize) * 4;
+        for x in x0..x1 {
+            let nx = (x - x0) as f32 * inv_w - 1.0; // -1..1
+            let sx = -0.78 * nx;
+            let sy = -0.78 * ny;
+            // Normalized dot product with top-left light (-0.42, -0.42, 0.80)
+            let denom = (sx * sx + sy * sy + 1.0).sqrt();
+            let diff = ((-0.42 * sx - 0.42 * sy + 0.80) / denom).clamp(0.25, 1.05);
+            let bevel = (1.0 - 0.16 * (nx * nx + ny2)).clamp(0.68, 1.05);
+            let lit = diff * bevel;
+            let o = row + (x as usize) * 4;
+            buf[o] = (cr * lit * 1.18).clamp(0.0, 255.0) as u8;
+            buf[o + 1] = (cg * lit * 1.18).clamp(0.0, 255.0) as u8;
+            buf[o + 2] = (cb * lit * 1.18).clamp(0.0, 255.0) as u8;
+            buf[o + 3] = 255;
+        }
+    }
+}
+
+#[inline]
+fn stroke_rect(buf: &mut [u8], stride_px: u32, x0: u32, y0: u32, x1: u32, y1: u32, c: (u8, u8, u8)) {
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let px = [c.0, c.1, c.2, 255];
+    let top = (y0 as usize) * (stride_px as usize) * 4;
+    let bot = ((y1 - 1) as usize) * (stride_px as usize) * 4;
+    for x in x0..x1 {
+        let ox = (x as usize) * 4;
+        buf[top + ox..top + ox + 4].copy_from_slice(&px);
+        buf[bot + ox..bot + ox + 4].copy_from_slice(&px);
+    }
+    let lx = (x0 as usize) * 4;
+    let rx = ((x1 - 1) as usize) * 4;
+    for y in y0..y1 {
+        let row = (y as usize) * (stride_px as usize) * 4;
+        buf[row + lx..row + lx + 4].copy_from_slice(&px);
+        buf[row + rx..row + rx + 4].copy_from_slice(&px);
+    }
+}
+
+// ─── CSV Export (Basic; Tahap 2 expands with full frmExportOptions modal!) ───
+
 pub fn export_csv(res: &ScanResult, dest: &Path) -> crate::store::Result<()> {
     let mut w = BufWriter::new(File::create(dest)?);
-    writeln!(w, "Nama,Path,Ukuran (Byte),Ukuran,File,Folder,Diubah,Ekstensi")?;
+    writeln!(w, "File Name,Size,Allocated,Modified,Attributes,Files,Folders")?;
     let esc = |s: &str| {
         if s.contains(',') || s.contains('"') || s.contains('\n') {
             format!("\"{}\"", s.replace('"', "\"\""))
@@ -1163,25 +1935,24 @@ pub fn export_csv(res: &ScanResult, dest: &Path) -> crate::store::Result<()> {
             continue;
         }
         let n = res.nodes[idx];
-        let name = res.node_name(idx);
         let path = res.node_path(idx);
-        let ext = if n.is_dir() { "" } else { ext_slice_of_name(name) };
         writeln!(
             w,
-            "{},{},{},{},{},{},{},{}",
-            esc(name),
+            "{},{},{},{},{},{},{}",
             esc(&path),
             n.size,
-            esc(&format_bytes(n.size)),
+            res.node_alloc(idx),
+            esc(&format_unix_date(n.modified_unix as i64)),
+            esc(&format_attrs(res.node_attrs(idx))),
             n.files,
             n.folders,
-            esc(&format_unix_date(n.modified_unix as i64)),
-            esc(ext),
         )?;
     }
     w.flush()?;
     Ok(())
 }
+
+// ─── Background Parallel Scanner Controller ───
 
 pub struct DiskScanner {
     cancel: Arc<AtomicBool>,
@@ -1231,8 +2002,7 @@ impl DiskScanner {
             let t0 = Instant::now();
             let arena = scan_root_parallel(&r_bg, &cancel, &files, &folders, &bytes);
             let elapsed_ms = t0.elapsed().as_millis() as u64;
-            let was_cancelled = cancel.load(Ordering::Acquire);
-            if was_cancelled {
+            if cancel.load(Ordering::Acquire) {
                 drop(arena);
                 if let Ok(mut g) = prog_bg.lock() {
                     g.scanning = false;
@@ -1276,33 +2046,35 @@ impl DiskScanner {
 pub fn process_ram_mb() -> f32 {
     42.0
 }
-
 #[cfg(feature = "ui-test")]
 pub fn trim_working_set() -> (f32, f32) {
     (42.0, 18.0)
 }
-
+#[cfg(feature = "ui-test")]
+pub fn drive_space_for_root(_root: &str) -> (u64, u64) {
+    (512 * 1024 * 1024 * 1024, 184 * 1024 * 1024 * 1024)
+}
 #[cfg(feature = "ui-test")]
 pub fn list_drives() -> Vec<DriveInfo> {
     vec![DriveInfo {
         path: "C:\\".into(),
         label: "Windows".into(),
+        fs_name: "NTFS".into(),
         total_bytes: 512 * 1024 * 1024 * 1024,
         free_bytes: 184 * 1024 * 1024 * 1024,
+        cluster_size: 4096,
     }]
 }
-
 #[cfg(feature = "ui-test")]
 pub fn move_to_recycle_bin(_path: &str) -> crate::store::Result<()> {
     Ok(())
 }
-
 #[cfg(feature = "ui-test")]
 pub fn reveal_in_explorer(_path: &str) {}
-
 #[cfg(feature = "ui-test")]
 pub fn open_local_path(_path: &str) {}
-
+#[cfg(feature = "ui-test")]
+pub fn open_terminal_at(_path: &str) {}
 #[cfg(feature = "ui-test")]
 fn scan_root_parallel(
     root: &str,
@@ -1320,8 +2092,15 @@ mod win {
     use std::{collections::VecDeque, ffi::c_void, mem::size_of, ptr::null_mut};
 
     const INVALID_HANDLE_VALUE: *mut c_void = -1isize as *mut c_void;
-    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    const FILE_ATTR_RO: u32 = 0x1;
+    const FILE_ATTR_HIDDEN: u32 = 0x2;
+    const FILE_ATTR_SYSTEM: u32 = 0x4;
+    const FILE_ATTR_DIRECTORY: u32 = 0x10;
+    const FILE_ATTR_ARCHIVE: u32 = 0x20;
+    const FILE_ATTR_SPARSE: u32 = 0x200;
+    const FILE_ATTR_REPARSE_POINT: u32 = 0x400;
+    const FILE_ATTR_COMPRESSED: u32 = 0x800;
+    const FILE_ATTR_ENCRYPTED: u32 = 0x4000;
     const FIND_EX_INFO_BASIC: u32 = 1;
     const FIND_EX_SEARCH_NAME_MATCH: u32 = 0;
     const FIND_FIRST_EX_LARGE_FETCH: u32 = 2;
@@ -1404,6 +2183,13 @@ mod win {
             total: *mut u64,
             free: *mut u64,
         ) -> i32;
+        fn GetDiskFreeSpaceW(
+            root: *const u16,
+            sectors_per_cluster: *mut u32,
+            bytes_per_sector: *mut u32,
+            free_clusters: *mut u32,
+            total_clusters: *mut u32,
+        ) -> i32;
         fn GetVolumeInformationW(
             root: *const u16,
             vol_name: *mut u16,
@@ -1414,6 +2200,7 @@ mod win {
             fs_name: *mut u16,
             fs_name_len: u32,
         ) -> i32;
+        fn GetCompressedFileSizeW(file_name: *const u16, high: *mut u32) -> u32;
         fn FindFirstFileExW(
             file_name: *const u16,
             info_level: u32,
@@ -1448,6 +2235,30 @@ mod win {
         ) -> isize;
     }
 
+    fn wide_z(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn to_extended_pattern(dir_path: &str, buf: &mut Vec<u16>) {
+        buf.clear();
+        if !dir_path.starts_with("\\\\?\\") {
+            if let Some(unc) = dir_path.strip_prefix("\\\\") {
+                buf.extend("\\\\?\\UNC\\".encode_utf16());
+                buf.extend(unc.encode_utf16());
+            } else {
+                buf.extend("\\\\?\\".encode_utf16());
+                buf.extend(dir_path.encode_utf16());
+            }
+        } else {
+            buf.extend(dir_path.encode_utf16());
+        }
+        if !dir_path.ends_with('\\') {
+            buf.push(b'\\' as u16);
+        }
+        buf.push(b'*' as u16);
+        buf.push(0);
+    }
+
     pub fn process_ram_mb() -> f32 {
         unsafe {
             let mut pmc = ProcessMemoryCounters {
@@ -1471,8 +2282,36 @@ mod win {
         (before, after)
     }
 
-    fn wide_z(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(std::iter::once(0)).collect()
+    fn cluster_size_for(root: &str) -> u64 {
+        let r = if root.len() >= 3 && root.as_bytes()[1] == b':' {
+            format!("{}\\", &root[..2])
+        } else {
+            root.to_string()
+        };
+        let wr = wide_z(&r);
+        let (mut spc, mut bps, mut fc, mut tc) = (0u32, 0u32, 0u32, 0u32);
+        if unsafe { GetDiskFreeSpaceW(wr.as_ptr(), &mut spc, &mut bps, &mut fc, &mut tc) } != 0 {
+            let c = (spc as u64).saturating_mul(bps as u64);
+            if c >= 512 {
+                return c;
+            }
+        }
+        4096
+    }
+
+    pub fn drive_space_for_root(root: &str) -> (u64, u64) {
+        let r = if root.len() >= 2 && root.as_bytes()[1] == b':' {
+            format!("{}\\", &root[..2])
+        } else {
+            root.to_string()
+        };
+        let wr = wide_z(&r);
+        let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
+        if unsafe { GetDiskFreeSpaceExW(wr.as_ptr(), &mut avail, &mut total, &mut free) } != 0 {
+            (total, free)
+        } else {
+            (0, 0)
+        }
     }
 
     pub fn list_drives() -> Vec<DriveInfo> {
@@ -1490,14 +2329,15 @@ mod win {
                 continue;
             }
             let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
-            let ok = unsafe {
-                GetDiskFreeSpaceExW(wroot.as_ptr(), &mut avail, &mut total, &mut free) != 0
-            };
-            if !ok || total == 0 {
+            if unsafe { GetDiskFreeSpaceExW(wroot.as_ptr(), &mut avail, &mut total, &mut free) } == 0
+                || total == 0
+            {
                 continue;
             }
             let mut label_buf = [0u16; 128];
+            let mut fs_buf = [0u16; 64];
             let mut label = String::new();
+            let mut fs_name = String::new();
             if unsafe {
                 GetVolumeInformationW(
                     wroot.as_ptr(),
@@ -1506,20 +2346,21 @@ mod win {
                     null_mut(),
                     null_mut(),
                     null_mut(),
-                    null_mut(),
-                    0,
+                    fs_buf.as_mut_ptr(),
+                    fs_buf.len() as u32,
                 )
             } != 0
             {
-                let len = label_buf
-                    .iter()
-                    .position(|&c| c == 0)
-                    .unwrap_or(label_buf.len());
-                label = String::from_utf16_lossy(&label_buf[..len]);
+                let llen = label_buf.iter().position(|&c| c == 0).unwrap_or(label_buf.len());
+                label = String::from_utf16_lossy(&label_buf[..llen]);
+                let flen = fs_buf.iter().position(|&c| c == 0).unwrap_or(fs_buf.len());
+                fs_name = String::from_utf16_lossy(&fs_buf[..flen]);
             }
             out.push(DriveInfo {
+                cluster_size: cluster_size_for(&root),
                 path: root,
                 label,
+                fs_name,
                 total_bytes: total,
                 free_bytes: free,
             });
@@ -1545,7 +2386,6 @@ mod win {
             h_name_mappings: null_mut(),
             lpsz_progress_title: std::ptr::null(),
         };
-        let _ = size_of::<ShFileOpStructW>();
         let rc = unsafe { SHFileOperationW(&mut op) };
         if rc != 0 || op.f_any_operations_aborted != 0 {
             return Err(format!("Gagal memindahkan ke Recycle Bin (kode {rc}).").into());
@@ -1574,30 +2414,56 @@ mod win {
         }
     }
 
+    pub fn open_terminal_at(path: &str) {
+        let p = Path::new(path);
+        let dir = if p.is_dir() {
+            path.to_string()
+        } else {
+            dir_of_path(path)
+        };
+        let _ = std::process::Command::new("cmd.exe")
+            .args(["/K", &format!("cd /d \"{}\"", dir.trim_end_matches('\\'))])
+            .spawn();
+    }
+
+    #[inline]
+    fn pack_attrs(raw: u32) -> u8 {
+        let mut a = 0u8;
+        if raw & FILE_ATTR_RO != 0 { a |= ATTR_RO; }
+        if raw & FILE_ATTR_HIDDEN != 0 { a |= ATTR_HIDDEN; }
+        if raw & FILE_ATTR_SYSTEM != 0 { a |= ATTR_SYS; }
+        if raw & FILE_ATTR_ARCHIVE != 0 { a |= ATTR_ARCHIVE; }
+        if raw & FILE_ATTR_COMPRESSED != 0 { a |= ATTR_COMP; }
+        if raw & FILE_ATTR_ENCRYPTED != 0 { a |= ATTR_ENC; }
+        if raw & FILE_ATTR_SPARSE != 0 { a |= ATTR_SPARSE; }
+        if raw & FILE_ATTR_REPARSE_POINT != 0 { a |= ATTR_REPARSE; }
+        a
+    }
+
     struct TempEntry {
         name_off: usize,
         name_len: usize,
         size: u64,
+        alloc: u64,
         modified: i64,
+        created: i64,
+        accessed: i64,
+        attrs: u8,
         is_dir: bool,
     }
 
-    /// Reads one directory using reusable worker buffers — zero heap allocation per file!
     fn read_dir_win32(
         dir_path: &str,
+        cluster_size: u64,
         name_buf: &mut String,
         entries: &mut Vec<TempEntry>,
         wide_pat: &mut Vec<u16>,
+        file_wbuf: &mut Vec<u16>,
     ) {
         name_buf.clear();
         entries.clear();
-        wide_pat.clear();
-        wide_pat.extend(dir_path.encode_utf16());
-        if !dir_path.ends_with('\\') {
-            wide_pat.push(b'\\' as u16);
-        }
-        wide_pat.push(b'*' as u16);
-        wide_pat.push(0);
+        to_extended_pattern(dir_path, wide_pat);
+        let base_wlen = wide_pat.len().saturating_sub(2); // strip "*\0"
 
         let mut data = std::mem::MaybeUninit::<Win32FindDataW>::zeroed();
         let handle = unsafe {
@@ -1625,23 +2491,44 @@ mod win {
                 let is_dotdot = len == 2
                     && d.file_name[0] == b'.' as u16
                     && d.file_name[1] == b'.' as u16;
-                if !is_dot && !is_dotdot && d.attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+                if !is_dot && !is_dotdot && d.attributes & FILE_ATTR_REPARSE_POINT == 0 {
                     let off = name_buf.len();
                     for ch in std::char::decode_utf16(d.file_name[..len].iter().copied()) {
                         name_buf.push(ch.unwrap_or('\u{FFFD}'));
                     }
                     let nlen = name_buf.len() - off;
-                    let is_dir = d.attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+                    let is_dir = d.attributes & FILE_ATTR_DIRECTORY != 0;
                     let size = if is_dir {
                         0
                     } else {
                         ((d.file_size_high as u64) << 32) | d.file_size_low as u64
                     };
+                    let alloc = if is_dir {
+                        0
+                    } else if d.attributes & (FILE_ATTR_COMPRESSED | FILE_ATTR_SPARSE) != 0 {
+                        file_wbuf.clear();
+                        file_wbuf.extend_from_slice(&wide_pat[..base_wlen]);
+                        file_wbuf.extend_from_slice(&d.file_name[..len]);
+                        file_wbuf.push(0);
+                        let mut hi = 0u32;
+                        let lo = unsafe { GetCompressedFileSizeW(file_wbuf.as_ptr(), &mut hi) };
+                        if lo == u32::MAX {
+                            round_up_cluster(size, cluster_size)
+                        } else {
+                            ((hi as u64) << 32) | lo as u64
+                        }
+                    } else {
+                        round_up_cluster(size, cluster_size)
+                    };
                     entries.push(TempEntry {
                         name_off: off,
                         name_len: nlen,
                         size,
+                        alloc,
                         modified: d.last_write_time.to_unix(),
+                        created: d.creation_time.to_unix(),
+                        accessed: d.last_access_time.to_unix(),
+                        attrs: pack_attrs(d.attributes),
                         is_dir,
                     });
                 }
@@ -1665,102 +2552,126 @@ mod win {
         } else {
             root.to_string()
         };
-        let arena = Arc::new(Mutex::new(ScanArena::new(&root_norm)));
-        let queue = Arc::new(Mutex::new(VecDeque::from([(0usize, root_norm)])));
-        let active = Arc::new(AtomicU64::new(0));
+        let cluster_size = cluster_size_for(&root_norm);
+        let arena = Arc::new(Mutex::new(ScanArena::with_cluster(&root_norm, cluster_size)));
+        let work = Arc::new((
+            Mutex::new((VecDeque::from([(0usize, root_norm)]), 0usize)),
+            Condvar::new(),
+        ));
         let workers = thread::available_parallelism()
-            .map(|n| n.get().clamp(2, 6))
+            .map(|n| n.get().clamp(2, 8))
             .unwrap_or(4);
 
-        let mut handles = Vec::with_capacity(workers);
-        for _ in 0..workers {
-            let arena = Arc::clone(&arena);
-            let queue = Arc::clone(&queue);
-            let active = Arc::clone(&active);
-            let cancel_ptr = cancel as *const AtomicBool as usize;
-            let files_ptr = files_ctr as *const AtomicU64 as usize;
-            let folders_ptr = folders_ctr as *const AtomicU64 as usize;
-            let bytes_ptr = bytes_ctr as *const AtomicU64 as usize;
-            handles.push(thread::spawn(move || {
-                let cancel = unsafe { &*(cancel_ptr as *const AtomicBool) };
-                let files_ctr = unsafe { &*(files_ptr as *const AtomicU64) };
-                let folders_ctr = unsafe { &*(folders_ptr as *const AtomicU64) };
-                let bytes_ctr = unsafe { &*(bytes_ptr as *const AtomicU64) };
-                let mut name_buf = String::with_capacity(4096);
-                let mut entries = Vec::with_capacity(128);
-                let mut wide_pat = Vec::with_capacity(512);
-                let mut new_dirs = Vec::new();
-                loop {
-                    if cancel.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let job = {
-                        let mut q = match queue.lock() {
-                            Ok(g) => g,
-                            Err(_) => break,
-                        };
-                        if let Some(j) = q.pop_front() {
-                            active.fetch_add(1, Ordering::AcqRel);
-                            Some(j)
-                        } else {
-                            None
-                        }
-                    };
-                    let Some((parent_idx, path)) = job else {
-                        if active.load(Ordering::Acquire) == 0 {
+        thread::scope(|s| {
+            for _ in 0..workers {
+                let arena = Arc::clone(&arena);
+                let work = Arc::clone(&work);
+                s.spawn(move || {
+                    let mut name_buf = String::with_capacity(4096);
+                    let mut entries = Vec::with_capacity(128);
+                    let mut wide_pat = Vec::with_capacity(512);
+                    let mut file_wbuf = Vec::with_capacity(512);
+                    let mut new_dirs = Vec::new();
+                    loop {
+                        if cancel.load(Ordering::Relaxed) {
+                            let (_, cvar) = &*work;
+                            cvar.notify_all();
                             break;
                         }
-                        thread::yield_now();
-                        continue;
-                    };
-                    read_dir_win32(&path, &mut name_buf, &mut entries, &mut wide_pat);
-                    let mut local_files = 0u64;
-                    let mut local_dirs = 0u64;
-                    let mut local_bytes = 0u64;
-                    new_dirs.clear();
-                    if !entries.is_empty()
-                        && let Ok(mut a) = arena.lock()
-                    {
-                        for e in &entries {
-                            let name = &name_buf[e.name_off..e.name_off + e.name_len];
-                            let child_idx =
-                                a.push_node(Some(parent_idx), name, e.size, e.modified, e.is_dir);
-                            if e.is_dir {
-                                local_dirs += 1;
-                                let mut full = String::with_capacity(path.len() + 1 + name.len());
-                                full.push_str(&path);
-                                if !full.ends_with('\\') {
-                                    full.push('\\');
+                        let (parent_idx, path) = {
+                            let (lock, cvar) = &*work;
+                            let mut st = match lock.lock() {
+                                Ok(g) => g,
+                                Err(_) => break,
+                            };
+                            loop {
+                                if cancel.load(Ordering::Relaxed) {
+                                    return;
                                 }
-                                full.push_str(name);
-                                new_dirs.push((child_idx, full));
-                            } else {
-                                local_files += 1;
-                                local_bytes = local_bytes.saturating_add(e.size);
+                                if let Some(job) = st.0.pop_front() {
+                                    st.1 += 1;
+                                    break job;
+                                }
+                                if st.1 == 0 {
+                                    cvar.notify_all();
+                                    return;
+                                }
+                                st = match cvar.wait(st) {
+                                    Ok(g) => g,
+                                    Err(_) => return,
+                                };
+                            }
+                        };
+                        read_dir_win32(
+                            &path,
+                            cluster_size,
+                            &mut name_buf,
+                            &mut entries,
+                            &mut wide_pat,
+                            &mut file_wbuf,
+                        );
+                        let mut local_files = 0u64;
+                        let mut local_dirs = 0u64;
+                        let mut local_bytes = 0u64;
+                        new_dirs.clear();
+                        if !entries.is_empty()
+                            && let Ok(mut a) = arena.lock()
+                        {
+                            for e in &entries {
+                                let name = &name_buf[e.name_off..e.name_off + e.name_len];
+                                let child_idx = a.push_node_full(
+                                    Some(parent_idx),
+                                    name,
+                                    e.size,
+                                    e.alloc,
+                                    e.modified,
+                                    e.created,
+                                    e.accessed,
+                                    e.attrs,
+                                    e.is_dir,
+                                    0,
+                                );
+                                if e.is_dir {
+                                    local_dirs += 1;
+                                    let mut full = String::with_capacity(path.len() + 1 + name.len());
+                                    full.push_str(&path);
+                                    if !full.ends_with('\\') {
+                                        full.push('\\');
+                                    }
+                                    full.push_str(name);
+                                    new_dirs.push((child_idx, full));
+                                } else {
+                                    local_files += 1;
+                                    local_bytes = local_bytes.saturating_add(e.size);
+                                }
+                            }
+                        }
+                        if local_files > 0 {
+                            files_ctr.fetch_add(local_files, Ordering::Relaxed);
+                        }
+                        if local_dirs > 0 {
+                            folders_ctr.fetch_add(local_dirs, Ordering::Relaxed);
+                        }
+                        if local_bytes > 0 {
+                            bytes_ctr.fetch_add(local_bytes, Ordering::Relaxed);
+                        }
+                        {
+                            let (lock, cvar) = &*work;
+                            if let Ok(mut st) = lock.lock() {
+                                st.1 = st.1.saturating_sub(1);
+                                if !new_dirs.is_empty() {
+                                    st.0.extend(new_dirs.drain(..));
+                                    cvar.notify_all();
+                                } else if st.1 == 0 && st.0.is_empty() {
+                                    cvar.notify_all();
+                                }
                             }
                         }
                     }
-                    if !new_dirs.is_empty()
-                        && let Ok(mut q) = queue.lock()
-                    {
-                        q.extend(new_dirs.drain(..));
-                    }
-                    if local_files > 0 {
-                        files_ctr.fetch_add(local_files, Ordering::Relaxed);
-                    }
-                    if local_dirs > 0 {
-                        folders_ctr.fetch_add(local_dirs, Ordering::Relaxed);
-                    }
-                    if local_bytes > 0 {
-                        bytes_ctr.fetch_add(local_bytes, Ordering::Relaxed);
-                    }
-                    active.fetch_sub(1, Ordering::AcqRel);
-                }
-            }));
-        }
-        for h in handles {
-            let _ = h.join();
-        }
+                });
+            }
+        });
+
         Arc::try_unwrap(arena)
             .ok()
             .and_then(|m| m.into_inner().ok())
@@ -1770,8 +2681,8 @@ mod win {
 
 #[cfg(not(feature = "ui-test"))]
 pub use win::{
-    list_drives, move_to_recycle_bin, open_local_path, process_ram_mb, reveal_in_explorer,
-    scan_root_parallel, trim_working_set,
+    drive_space_for_root, list_drives, move_to_recycle_bin, open_local_path, open_terminal_at,
+    process_ram_mb, reveal_in_explorer, scan_root_parallel, trim_working_set,
 };
 
 #[cfg(test)]
@@ -1779,7 +2690,7 @@ mod tests {
     use super::*;
 
     fn sample_scan() -> ScanResult {
-        let mut arena = ScanArena::new("C:\\");
+        let mut arena = ScanArena::with_cluster("C:\\", 4096);
         let videos = arena.push_node(Some(0), "Videos", 0, 0, true);
         let _zip = arena.push_node(Some(0), "backup.zip", 300, 1000, false);
         let _movie = arena.push_node(Some(videos), "movie.mp4", 600, 2000, false);
@@ -1793,57 +2704,55 @@ mod tests {
     }
 
     #[test]
-    fn formats_bytes_counts_and_categories() {
+    fn formats_units_attrs_and_wiztree_palette() {
         assert_eq!(format_bytes(500), "500 B");
-        assert_eq!(format_bytes(2048), "2 KB");
-        assert_eq!(format_bytes(5 * 1024 * 1024), "5.0 MB");
-        assert_eq!(format_bytes(256 * 1024 * 1024 * 1024), "256.0 GB");
-        assert_eq!(format_count(1_234_567), "1.234.567");
-        assert_eq!(ext_of_name("Movie.MKV"), ".mkv");
-        assert_eq!(ext_of_name("README"), "");
-        assert_eq!(ext_category_and_color(".mp4").0, "Video");
-        assert_eq!(ext_category_and_color(".zip").0, "Arsip & Image");
+        assert_eq!(format_size_unit(2048, SizeUnit::Bytes, 0), "2.048 B");
+        assert_eq!(format_size_unit(5 * 1024 * 1024, SizeUnit::Mb, 2), "5.00 MB");
+        assert_eq!(format_attrs(ATTR_RO | ATTR_HIDDEN | ATTR_SYS), "RHS");
+        assert_eq!(WIZTREE_COLORS[0], (155, 80, 12));
+        assert_eq!(WIZTREE_COLORS[10], (15, 158, 126));
+        assert_eq!(round_up_cluster(1, 4096), 4096);
+        assert_eq!(round_up_cluster(0, 4096), 0);
     }
 
     #[test]
-    fn finalize_treemap_and_in_memory_remove() {
+    fn filter_glob_and_size_rules() {
+        assert!(glob_match(b"*.mp4", b"movie.mp4"));
+        assert!(!glob_match(b"*.mkv", b"movie.mp4"));
+        let f = DiskFilter::compile("*.mp4|>500b", "clip*", false);
+        assert!(f.matches_node("movie.mp4", None, 600));
+        assert!(!f.matches_node("clip.mp4", None, 600));
+        assert!(f.matches_node("other.bin", None, 900));
+        assert!(!f.matches_node("tiny.bin", None, 10));
+    }
+
+    #[test]
+    fn tree_file_index_sorting_and_removal() {
         let mut res = sample_scan();
         assert_eq!(res.root_size, 1000);
+        assert_eq!(res.root_allocated, 3 * 4096);
         assert_eq!(res.total_files, 3);
-        assert_eq!(res.total_folders, 1);
-        assert_eq!(res.exts[0].ext, ".mp4");
-        assert_eq!(res.exts[0].size, 700);
-        assert_eq!(res.top_files[0], 3);
-        assert_eq!(res.node_path(3), "C:\\Videos\\movie.mp4");
-        assert_eq!(res.find_by_path("c:\\videos\\movie.mp4"), Some(3));
-        let rects = compute_treemap(&res, 0, 50);
-        assert!(!rects.is_empty());
-        for r in &rects {
-            assert!(r.nx >= 0.0 && r.ny >= 0.0 && r.nx + r.nw <= 1.002 && r.ny + r.nh <= 1.002);
-        }
+        let exp = HashSet::from([1usize]);
+        let opts = DiskViewOptions::default();
+        let rows = build_tree_index(&res, 0, &exp, 3, true, &DiskFilter::default(), &opts);
+        assert_eq!(rows.len(), 4);
+        let files = build_file_index(&res, ".mp4", false, false, &DiskFilter::default(), 2, true, 0, &opts);
+        assert_eq!(files.len(), 2);
+        assert_eq!(res.node_name(files[0] as usize), "movie.mp4");
         assert!(remove_path_from_scan(&mut res, "C:\\Videos\\movie.mp4"));
         assert_eq!(res.root_size, 400);
-        assert_eq!(res.total_files, 2);
-        assert_eq!(res.nodes[1].size, 100);
+        assert_eq!(res.root_allocated, 2 * 4096);
     }
 
     #[test]
-    fn treemap_packs_100_percent_with_tail_merge() {
-        let mut arena = ScanArena::new("C:\\");
-        for i in 1..=80 {
-            arena.push_node(Some(0), &format!("f{i}.bin"), (81 - i) as u64 * 10, 0, false);
-        }
-        let res = finalize_scan("C:\\".into(), arena, 5, false);
-        let rects = compute_treemap_sized(&res, 0, 20, 900.0, 320.0);
-        let covered: f64 = rects
-            .iter()
-            .filter(|r| !r.is_frame)
-            .map(|r| (r.nw * r.nh) as f64)
-            .sum();
-        assert!(
-            (covered - 1.0).abs() < 0.01,
-            "expected full coverage, got {covered}"
-        );
-        assert!(rects.iter().any(|r| r.name.contains("item lain")));
+    fn raster_treemap_renders_and_hit_tests() {
+        let res = sample_scan();
+        let mut opts = DiskViewOptions::default();
+        opts.show_free_space = true;
+        let buf = render_treemap_rgba(&res, 0, 480, 240, &opts, "", "");
+        assert_eq!(buf.rgba.len(), 480 * 240 * 4);
+        assert!(!buf.hits.is_empty());
+        assert!(buf.hit_test(0.2, 0.5).is_some());
+        assert!(buf.hit_test(0.95, 0.5).is_some());
     }
 }

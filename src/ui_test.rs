@@ -400,15 +400,20 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                     let _ = arena.push_node(Some(win), "WinSxS_pkg.cab", 14 * gb, ts, false);
                     let res = disk::finalize_scan("C:\\".into(), arena, 1420, false);
                     a.disk_zoom_idx = 0;
-                    a.disk_expanded.clear();
-                    a.disk_expanded.insert(users);
-                    a.disk_expanded.insert(kuron);
-                    a.disk_scan = Some(res);
+                    {
+                        let mut st = a.disk_models.borrow_mut();
+                        st.expanded.clear();
+                        st.expanded.insert(users);
+                        st.expanded.insert(kuron);
+                        st.scan = Some(res);
+                    }
                     a.sync_disk_views(&ui);
                     ui.set_disk_selected_path("C:\\Users\\kuron\\Videos\\Proyek_Film_4K.mp4".into());
                     ui.set_disk_selected_size("36.0 GB".into());
-                    ui.set_disk_selected_color(slint::Color::from_rgb_u8(224, 108, 117));
+                    ui.set_disk_selected_alloc("36.0 GB".into());
+                    ui.set_disk_selected_color(slint::Color::from_rgb_u8(177, 12, 11));
                     ui.set_disk_selected_is_dir(false);
+                    ui.set_disk_selected_ext(".mp4".into());
                 }
                 ui.invoke_set_theme_mode(1);
                 ui.set_disk_tab(0);
@@ -420,10 +425,12 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
             }
             35 => {
                 snapshot(&ui, "disk-files");
-                ui.set_disk_tab(2);
+                ui.set_disk_tab(0);
+                ui.invoke_disk_set_option("classic".into(), 1);
             }
             36 => {
-                snapshot(&ui, "disk-types");
+                snapshot(&ui, "disk-classic");
+                ui.invoke_disk_set_option("classic".into(), 0);
                 ui.invoke_set_theme_mode(0);
                 // Snapshot smart contextual slot states via real sync_island resolution.
                 {

@@ -1,7 +1,7 @@
 import { WindowsPanel, PinnedItem, PresetItem } from "zones.slint";
 import { WorkspacePanel, WsItem, WsMonitorItem, WsZone, RackApp } from "workspace.slint";
 import { AudioPanel, AudioOutput, AudioPresetItem, AppSessionItem } from "audio.slint";
-import { DiskPanel, DiskTreeRow, DiskRectItem, DiskExtRow, DiskFileRow } from "disk.slint";
+import { DiskPanel, DiskTreeRow, DiskTmLabel, DiskExtRow, DiskFileRow } from "disk.slint";
 import { KeylogPanel, KeylogAppRow, KeylogSessionItem, KeylogRawItem } from "keylog.slint";
 import { AiPanel, AiChatSession, AiChatMessage, AiSlashCmd } from "ai.slint";
 import { IslandWindow, IslandTask } from "island.slint";
@@ -11,7 +11,7 @@ export struct AppPick { name: string, target: string, icon: image }
 export struct MonitorChoice { index: int, label: string }
 export struct ChromeProfileChoice { dir: string, label: string }
 export struct GroupLaunch { name: string, count: int }
-export { Item, DayBar, NoteLine, AudioOutput, AudioPresetItem, AppSessionItem, PinnedItem, PresetItem, IslandWindow, IslandTask, WsItem, WsMonitorItem, WsZone, RackApp, DiskTreeRow, DiskRectItem, DiskExtRow, DiskFileRow, KeylogAppRow, KeylogSessionItem, KeylogRawItem, AiChatSession, AiChatMessage, AiSlashCmd }
+export { Item, DayBar, NoteLine, AudioOutput, AudioPresetItem, AppSessionItem, PinnedItem, PresetItem, IslandWindow, IslandTask, WsItem, WsMonitorItem, WsZone, RackApp, DiskTreeRow, DiskTmLabel, DiskExtRow, DiskFileRow, KeylogAppRow, KeylogSessionItem, KeylogRawItem, AiChatSession, AiChatMessage, AiSlashCmd }
 
 component MiniPill inherits Rectangle {
     in property <string> label;
@@ -322,7 +322,7 @@ export component MainWindow inherits Window {
     in-out property <[AudioOutput]> audio-outputs;
     in-out property <[AudioPresetItem]> audio-presets;
     in-out property <[AppSessionItem]> audio-sessions;
-    // Disk Analyzer (Ruang Disk / WizTree-style) properties & callbacks
+    // Disk Analyzer (Ruang Disk / WizTree 4.27 parity) properties & callbacks
     in-out property <[string]> disk-drive-labels;
     in-out property <int> disk-drive-index: 0;
     in-out property <float> disk-drive-used-ratio: 0.0;
@@ -334,16 +334,47 @@ export component MainWindow inherits Window {
     in-out property <string> disk-root-path: "";
     in-out property <string> disk-zoom-path: "";
     in-out property <bool> disk-can-up: false;
+    in-out property <bool> disk-can-child: false;
     in-out property <int> disk-tab: 0;
+    in-out property <string> disk-include-filter: "";
+    in-out property <string> disk-exclude-filter: "";
+    in-out property <bool> disk-match-path: false;
     in-out property <string> disk-file-filter: "";
+    in-out property <bool> disk-show-folders: false;
+    in-out property <int> disk-max-files-mode: 1;
+    in-out property <string> disk-active-ext: "";
+    in-out property <string> disk-file-count-label: "";
+    in-out property <int> disk-tree-sort-col: 3;
+    in-out property <bool> disk-tree-sort-desc: true;
+    in-out property <int> disk-file-sort-col: 4;
+    in-out property <bool> disk-file-sort-desc: true;
+    in-out property <int> disk-ext-sort-col: 5;
+    in-out property <bool> disk-ext-sort-desc: true;
+    in-out property <int> disk-unit-mode: 0;
+    in-out property <int> disk-decimals: 1;
+    in-out property <int> disk-palette-mode: 0;
+    in-out property <bool> disk-classic-theme: false;
+    in-out property <bool> disk-use-allocated: true;
+    in-out property <bool> disk-show-free-space: false;
+    in-out property <bool> disk-show-tm-names: true;
+    in-out property <bool> disk-gradient: true;
+    in-out property <bool> disk-alt-rows: false;
+    in-out property <bool> disk-horz-lines: false;
+    in-out property <bool> disk-max-mod-date: true;
+    in-out property <bool> disk-show-treemap: true;
+    in-out property <bool> disk-show-file-types: true;
     in-out property <[DiskTreeRow]> disk-tree-rows;
-    in-out property <[DiskRectItem]> disk-treemap-rects;
     in-out property <[DiskExtRow]> disk-ext-rows;
     in-out property <[DiskFileRow]> disk-file-rows;
+    in-out property <image> disk-treemap-image;
+    in-out property <[DiskTmLabel]> disk-treemap-labels;
+    in-out property <string> disk-treemap-tooltip: "";
     in-out property <string> disk-selected-path: "";
     in-out property <string> disk-selected-size: "";
+    in-out property <string> disk-selected-alloc: "";
     in-out property <color> disk-selected-color: C.teal;
     in-out property <bool> disk-selected-is-dir: false;
+    in-out property <string> disk-selected-ext: "";
     callback disk-drive-changed(int);
     callback disk-pick-folder();
     callback disk-start-scan();
@@ -351,15 +382,34 @@ export component MainWindow inherits Window {
     callback disk-export-csv();
     callback disk-clear-memory();
     callback disk-toggle-dir(int);
+    callback disk-expand-all();
+    callback disk-collapse-all();
     callback disk-zoom-dir(int);
     callback disk-go-up();
+    callback disk-go-child();
+    callback disk-select-item(int, string, string, string, color, bool, string);
+    callback disk-sort-tree(int);
+    callback disk-sort-file(int);
+    callback disk-sort-ext(int);
+    callback disk-apply-global-filter();
+    callback disk-clear-global-filter();
+    callback disk-filter-changed(string);
+    callback disk-toggle-match-path();
+    callback disk-toggle-show-folders();
+    callback disk-set-max-files(int);
+    callback disk-pick-ext(string, bool);
+    callback disk-set-option(string, int);
+    callback disk-treemap-resized(float, float);
+    callback disk-treemap-hover(float, float);
+    callback disk-treemap-click(float, float);
+    callback disk-treemap-dblclick(float, float);
+    callback disk-treemap-right-click(float, float);
     callback disk-open-selected();
     callback disk-reveal-selected();
+    callback disk-terminal-selected();
     callback disk-copy-selected();
+    callback disk-copy-info-selected();
     callback disk-trash-selected();
-    callback disk-filter-changed(string);
-    callback disk-pick-ext(string);
-    callback disk-treemap-resized(float, float);
     in-out property <bool> keylog-enabled: true;
     in-out property <int> keylog-tab: 0;
     in-out property <int> keylog-range: 0;
@@ -1172,16 +1222,47 @@ export component MainWindow inherits Window {
                 root-path: root.disk-root-path;
                 zoom-path: root.disk-zoom-path;
                 can-up: root.disk-can-up;
+                can-child: root.disk-can-child;
                 tab <=> root.disk-tab;
+                include-filter <=> root.disk-include-filter;
+                exclude-filter <=> root.disk-exclude-filter;
+                match-path: root.disk-match-path;
                 file-filter <=> root.disk-file-filter;
+                show-folders: root.disk-show-folders;
+                max-files-mode: root.disk-max-files-mode;
+                active-ext: root.disk-active-ext;
+                file-count-label: root.disk-file-count-label;
+                tree-sort-col: root.disk-tree-sort-col;
+                tree-sort-desc: root.disk-tree-sort-desc;
+                file-sort-col: root.disk-file-sort-col;
+                file-sort-desc: root.disk-file-sort-desc;
+                ext-sort-col: root.disk-ext-sort-col;
+                ext-sort-desc: root.disk-ext-sort-desc;
+                unit-mode: root.disk-unit-mode;
+                decimals: root.disk-decimals;
+                palette-mode: root.disk-palette-mode;
+                classic-theme: root.disk-classic-theme;
+                use-allocated: root.disk-use-allocated;
+                show-free-space: root.disk-show-free-space;
+                show-tm-names: root.disk-show-tm-names;
+                gradient: root.disk-gradient;
+                alt-rows: root.disk-alt-rows;
+                horz-lines: root.disk-horz-lines;
+                max-mod-date: root.disk-max-mod-date;
+                show-treemap: root.disk-show-treemap;
+                show-file-types: root.disk-show-file-types;
                 tree-rows: root.disk-tree-rows;
-                treemap-rects: root.disk-treemap-rects;
                 ext-rows: root.disk-ext-rows;
                 file-rows: root.disk-file-rows;
+                treemap-image: root.disk-treemap-image;
+                treemap-labels: root.disk-treemap-labels;
+                treemap-tooltip: root.disk-treemap-tooltip;
                 selected-path <=> root.disk-selected-path;
                 selected-size <=> root.disk-selected-size;
+                selected-alloc <=> root.disk-selected-alloc;
                 selected-color <=> root.disk-selected-color;
                 selected-is-dir <=> root.disk-selected-is-dir;
+                selected-ext <=> root.disk-selected-ext;
                 drive-changed(i) => { root.disk-drive-changed(i); }
                 pick-folder => { root.disk-pick-folder(); }
                 start-scan => { root.disk-start-scan(); }
@@ -1189,25 +1270,34 @@ export component MainWindow inherits Window {
                 export-csv => { root.disk-export-csv(); }
                 clear-memory => { root.disk-clear-memory(); }
                 toggle-dir(i) => { root.disk-toggle-dir(i); }
+                expand-all => { root.disk-expand-all(); }
+                collapse-all => { root.disk-collapse-all(); }
                 zoom-dir(i) => { root.disk-zoom-dir(i); }
                 go-up => { root.disk-go-up(); }
-                select-item(p, s, c, d) => {
-                    root.disk-selected-path = p;
-                    root.disk-selected-size = s;
-                    root.disk-selected-color = c;
-                    root.disk-selected-is-dir = d;
-                }
+                go-child => { root.disk-go-child(); }
+                select-item(i, p, s, a, c, d, e) => { root.disk-select-item(i, p, s, a, c, d, e); }
+                sort-tree(c) => { root.disk-sort-tree(c); }
+                sort-file(c) => { root.disk-sort-file(c); }
+                sort-ext(c) => { root.disk-sort-ext(c); }
+                apply-global-filter => { root.disk-apply-global-filter(); }
+                clear-global-filter => { root.disk-clear-global-filter(); }
+                filter-changed(s) => { root.disk-filter-changed(s); }
+                toggle-match-path => { root.disk-toggle-match-path(); }
+                toggle-show-folders => { root.disk-toggle-show-folders(); }
+                set-max-files(m) => { root.disk-set-max-files(m); }
+                pick-ext(e, j) => { root.disk-pick-ext(e, j); }
+                set-option(k, v) => { root.disk-set-option(k, v); }
+                treemap-resized(w, h) => { root.disk-treemap-resized(w, h); }
+                treemap-hover(nx, ny) => { root.disk-treemap-hover(nx, ny); }
+                treemap-click(nx, ny) => { root.disk-treemap-click(nx, ny); }
+                treemap-dblclick(nx, ny) => { root.disk-treemap-dblclick(nx, ny); }
+                treemap-right-click(nx, ny) => { root.disk-treemap-right-click(nx, ny); }
                 open-selected => { root.disk-open-selected(); }
                 reveal-selected => { root.disk-reveal-selected(); }
+                terminal-selected => { root.disk-terminal-selected(); }
                 copy-selected => { root.disk-copy-selected(); }
+                copy-info-selected => { root.disk-copy-info-selected(); }
                 trash-selected => { root.disk-trash-selected(); }
-                filter-changed(s) => { root.disk-filter-changed(s); }
-                pick-ext(e) => {
-                    root.disk-file-filter = e;
-                    root.disk-tab = 1;
-                    root.disk-filter-changed(e);
-                }
-                treemap-resized(w, h) => { root.disk-treemap-resized(w, h); }
             }
 
             if root.page == 12 : KeylogPanel {
