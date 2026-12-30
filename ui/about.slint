@@ -35,7 +35,7 @@ component SoftBadge inherits Rectangle {
 }
 
 export component AboutPanel inherits ScrollView {
-    in property <string> app-version: "0.28.0";
+    in property <string> app-version: "0.28.3";
     callback copy-bca();
     callback open-github();
 
@@ -146,7 +146,7 @@ export component AboutPanel inherits ScrollView {
                                         }
                                     }
                                     VerticalLayout {
-                                        horizontal-stretch: 1; spacing: 1px; alignment: center;
+                                        horizontal-stretch: 1; min-width: 0px; spacing: 1px; alignment: center;
                                         T {
                                             text: "Natanael Wijaya Tiono";
                                             font-size: 13px; font-weight: 650; color: C.ink;
@@ -157,8 +157,8 @@ export component AboutPanel inherits ScrollView {
                                         }
                                     }
                                     Btn {
-                                        height: 28px;
-                                        label: root.narrow ? "GitHub" : "Buka GitHub";
+                                        height: 30px; horizontal-stretch: 0;
+                                        label: root.width < 960px ? "GitHub" : "Buka GitHub";
                                         glyph: @image-url("icons/launch.svg");
                                         clicked => { root.open-github(); }
                                     }
@@ -398,25 +398,29 @@ export component AboutPanel inherits ScrollView {
                             }
                         }
 
-                        // Pure-white framed scan card (always scannable in Dark & Light mode)
-                        Rectangle {
-                            vertical-stretch: 1;
-                            min-height: root.narrow ? 290px : 332px;
-                            border-radius: 12px;
-                            background: #ffffff;
-                            border-width: 1px;
-                            border-color: C.dark ? #2c383b : #b6c4d4;
-                            drop-shadow-blur: 14px;
-                            drop-shadow-offset-y: 4px;
-                            drop-shadow-color: C.dark ? #00000055 : #0f172a18;
-                            clip: true;
+                        // Pure-white square framed QR code (cropped clean, always scannable)
+                        HorizontalLayout {
+                            alignment: center;
+                            Rectangle {
+                                property <length> qr-sz: root.narrow ? 228px : 268px;
+                                width: self.qr-sz;
+                                height: self.qr-sz;
+                                border-radius: 14px;
+                                background: #ffffff;
+                                border-width: 1px;
+                                border-color: C.dark ? #2c383b : #b6c4d4;
+                                drop-shadow-blur: 14px;
+                                drop-shadow-offset-y: 4px;
+                                drop-shadow-color: C.dark ? #00000055 : #0f172a18;
+                                clip: true;
 
-                            Image {
-                                x: 8px; y: 8px;
-                                width: parent.width - 16px;
-                                height: parent.height - 16px;
-                                source: @image-url("assets/qris-natanael.jpg");
-                                image-fit: contain;
+                                Image {
+                                    x: 2px; y: 2px;
+                                    width: parent.width - 4px;
+                                    height: parent.height - 4px;
+                                    source: @image-url("assets/qris-natanael.png");
+                                    image-fit: contain;
+                                }
                             }
                         }
 

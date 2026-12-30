@@ -244,7 +244,7 @@ export component Btn inherits Rectangle {
     callback clicked();
     property <color> fg: inverse ? #fffefb : danger ? C.coral : primary ? #fffefb : accent ? #1d1912 : active ? C.teal : quiet ? C.muted : C.ink;
     height: 30px;
-    width: label == "" ? 30px : content.preferred-width + 20px;
+    width: label == "" ? 30px : lbl.preferred-width + (root.has-icon ? 21px : 0px) + 24px;
     horizontal-stretch: 0;
     border-radius: 6px;
     opacity: enabled ? 1 : 0.45;
@@ -260,11 +260,15 @@ export component Btn inherits Rectangle {
     accessible-action-default => { if (enabled) { root.clicked(); } }
     content := HorizontalLayout {
         cross-axis-alignment: center;
-        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-        width: min(parent.width - 8px, self.preferred-width); height: 20px;
-        spacing: 6px;
+        alignment: center;
+        x: 0px; y: 0px;
+        width: parent.width; height: parent.height;
+        spacing: root.has-icon && root.label != "" ? 6px : 0px;
         if root.has-icon : Image { width: 15px; height: 15px; source: root.glyph; colorize: root.fg; }
-        if root.label != "" : T { text: root.label; font-weight: 550; font-size: 12.5px; color: root.fg; }
+        lbl := T {
+            visible: root.label != "";
+            text: root.label; font-weight: 550; font-size: 12.5px; color: root.fg;
+        }
     }
     touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
