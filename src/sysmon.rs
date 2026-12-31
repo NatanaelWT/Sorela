@@ -14,6 +14,8 @@ pub struct SysStats {
     pub net_label: String, // "WiFi" or "LAN"
     pub net_speed: String, // e.g. "0.0 Mbps", "1.6 Mbps", "100 Mbps"
     pub net_kbps: i32,
+    pub rx_bps: u64, // bytes/sec, physical interfaces, before rounding
+    pub tx_bps: u64,
 }
 
 /// Format bytes/sec as Mbps (megabits/sec), matching Speedtest and Windows Task Manager units.
@@ -108,6 +110,8 @@ impl SysMon {
             net_label: "WiFi".into(),
             net_speed: "1.6 Mbps".into(),
             net_kbps: 200,
+            rx_bps: 180_000,
+            tx_bps: 20_000,
         }));
         Self {
             stop: Arc::new(AtomicBool::new(false)),
@@ -189,11 +193,8 @@ mod win {
 
     const PDH_FMT_DOUBLE: u32 = 0x0000_0200;
     const PDH_MORE_DATA: u32 = 0x8000_07D2;
-    const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
     const IF_TYPE_ETHERNET_CSMACD: u32 = 6;
     const IF_TYPE_IEEE80211: u32 = 71;
-    const IF_OPER_STATUS_CONNECTED: u32 = 4;
-    const IF_OPER_STATUS_OPERATIONAL: u32 = 5;
 
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
@@ -235,35 +236,6 @@ mod win {
         value: PdhFmtValue,
     }
 
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct MibIfRow {
-        name: [u16; 256],
-        index: u32,
-        dw_type: u32,
-        mtu: u32,
-        speed: u32,
-        phys_addr_len: u32,
-        phys_addr: [u8; 8],
-        admin_status: u32,
-        oper_status: u32,
-        last_change: u32,
-        in_octets: u32,
-        in_ucast_pkts: u32,
-        in_nucast_pkts: u32,
-        in_discards: u32,
-        in_errors: u32,
-        in_unknown_protos: u32,
-        out_octets: u32,
-        out_ucast_pkts: u32,
-        out_nucast_pkts: u32,
-        out_discards: u32,
-        out_errors: u32,
-        out_qlen: u32,
-        descr_len: u32,
-        descr: [u8; 256],
-    }
-
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetSystemTimes(idle: *mut FileTime, kernel: *mut FileTime, user: *mut FileTime) -> i32;
@@ -294,11 +266,6 @@ mod win {
             items: *mut PdhFmtItemW,
         ) -> u32;
         fn PdhCloseQuery(query: *mut c_void) -> u32;
-    }
-
-    #[link(name = "iphlpapi")]
-    unsafe extern "system" {
-        fn GetIfTable(table: *mut u8, size: *mut u32, order: i32) -> u32;
     }
 
     fn wide_z(s: &str) -> Vec<u16> {
@@ -333,40 +300,17 @@ mod win {
         }
     }
 
-    fn read_net_totals(buf: &mut Vec<u8>, out: &mut HashMap<u32, (u32, u64)>) {
+    fn read_net_totals(out: &mut HashMap<u32, (u32, u64, u64)>) {
+        use crate::network::windows_net::interfaces;
         out.clear();
-        let mut size = buf.len() as u32;
-        let mut rc = unsafe { GetIfTable(buf.as_mut_ptr(), &mut size, 0) };
-        if rc == ERROR_INSUFFICIENT_BUFFER || rc == 234 {
-            buf.resize(size as usize + 64, 0);
-            size = buf.len() as u32;
-            rc = unsafe { GetIfTable(buf.as_mut_ptr(), &mut size, 0) };
-        }
-        if rc != 0 || buf.len() < 4 {
-            return;
-        }
-        let count = unsafe { std::ptr::read_unaligned(buf.as_ptr() as *const u32) } as usize;
-        let row_size = size_of::<MibIfRow>();
-        for idx in 0..count {
-            let offset = 4 + idx * row_size;
-            if offset + row_size > buf.len() {
-                break;
+        interfaces::visit(|row| {
+            if matches!(row.Type, IF_TYPE_ETHERNET_CSMACD | IF_TYPE_IEEE80211)
+                && row.OperStatus == windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp
+                && !is_virtual_adapter(&interfaces::wide(&row.Description))
+            {
+                out.insert(row.InterfaceIndex, (row.Type, row.InOctets, row.OutOctets));
             }
-            let row = unsafe { std::ptr::read_unaligned(buf.as_ptr().add(offset) as *const MibIfRow) };
-            if row.dw_type != IF_TYPE_ETHERNET_CSMACD && row.dw_type != IF_TYPE_IEEE80211 {
-                continue;
-            }
-            if row.oper_status != IF_OPER_STATUS_OPERATIONAL && row.oper_status != IF_OPER_STATUS_CONNECTED {
-                continue;
-            }
-            let dlen = (row.descr_len as usize).min(row.descr.len());
-            let desc = String::from_utf8_lossy(&row.descr[..dlen]);
-            if is_virtual_adapter(&desc) {
-                continue;
-            }
-            let total = row.in_octets as u64 + row.out_octets as u64;
-            out.insert(row.index, (row.dw_type, total));
-        }
+        });
     }
 
     pub fn worker(
@@ -389,10 +333,9 @@ mod win {
         }
 
         let mut prev_cpu = read_cpu_times();
-        let mut net_buf = vec![0u8; 8192];
         let mut prev_net = HashMap::new();
         let mut cur_net = HashMap::new();
-        read_net_totals(&mut net_buf, &mut prev_net);
+        read_net_totals(&mut prev_net);
         let mut prev_at = Instant::now();
         let mut gpu_buf = Vec::<u8>::new();
         let mut owned: Vec<(String, f64)> = Vec::new();
@@ -502,24 +445,25 @@ mod win {
                 }
             }
 
-            read_net_totals(&mut net_buf, &mut cur_net);
-            let mut total_delta = 0u64;
+            read_net_totals(&mut cur_net);
+            let (mut rx, mut tx) = (0u64, 0u64);
             let mut best_delta = 0u64;
             let mut best_type = 0u32;
             let mut fallback_bytes = 0u64;
             let mut fallback_type = 0u32;
-            for (idx, &(dtype, bytes)) in &cur_net {
+            for (idx, &(dtype, incoming, outgoing)) in &cur_net {
+                let bytes = incoming.saturating_add(outgoing);
                 if bytes >= fallback_bytes {
                     fallback_bytes = bytes;
                     fallback_type = dtype;
                 }
-                if let Some(&(_, prev_bytes)) = prev_net.get(idx) {
-                    let delta = if bytes >= prev_bytes {
-                        bytes - prev_bytes
-                    } else {
-                        0
-                    };
-                    total_delta = total_delta.saturating_add(delta);
+                if let Some(&(kind, old_rx, old_tx)) = prev_net.get(idx) {
+                    if kind != dtype { continue; }
+                    let dr = incoming.saturating_sub(old_rx);
+                    let dt = outgoing.saturating_sub(old_tx);
+                    rx = rx.saturating_add(dr);
+                    tx = tx.saturating_add(dt);
+                    let delta = dr.saturating_add(dt);
                     if delta > best_delta {
                         best_delta = delta;
                         best_type = dtype;
@@ -533,13 +477,17 @@ mod win {
             } else {
                 "LAN"
             };
-            let bps = (total_delta as f64 / elapsed).round().max(0.0) as u64;
+            let rx_bps = (rx as f64 / elapsed).round() as u64;
+            let tx_bps = (tx as f64 / elapsed).round() as u64;
+            let bps = rx_bps.saturating_add(tx_bps);
             let next = SysStats {
                 cpu_pct,
                 ram_pct,
                 disk_pct,
                 gpu_pct,
                 net_label: net_label.into(),
+                rx_bps,
+                tx_bps,
                 net_speed: format_net_speed(bps),
                 net_kbps: (bps / 1024).min(i32::MAX as u64) as i32,
             };

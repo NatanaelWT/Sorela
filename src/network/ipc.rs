@@ -4,7 +4,7 @@
 #![allow(dead_code)]
 
 use crate::network::core::{IpcRequest, IpcResponse, MAX_IPC_MSG_BYTES};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 
 pub fn send_request(pipe_name: &str, req: &IpcRequest) -> Result<IpcResponse, String> {
     let mut last_err = String::new();
@@ -21,9 +21,14 @@ pub fn send_request(pipe_name: &str, req: &IpcRequest) -> Result<IpcResponse, St
             }
             Err(e) => {
                 let code = e.raw_os_error().unwrap_or(0);
-                last_err = format!("Layanan Sorela Network Service belum terpasang atau tidak berjalan (os={code}).");
+                last_err = format!(
+                    "Layanan Sorela Network Service belum terpasang atau tidak berjalan (os={code})."
+                );
+                // The single-instance server closes the previous handle before
+                // recreating the pipe. A request in that interval sees FILE_NOT_FOUND
+                // rather than PIPE_BUSY. Only retry opening, never resend a payload.
                 if matches!(code, 2 | 231) && attempt < 9 {
-                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    std::thread::sleep(std::time::Duration::from_millis(2 * (attempt + 1)));
                     continue;
                 }
                 break;
@@ -38,7 +43,7 @@ pub fn send_request(pipe_name: &str, req: &IpcRequest) -> Result<IpcResponse, St
     payload.push(b'\n');
     file.write_all(&payload).map_err(|e| e.to_string())?;
     file.flush().map_err(|e| e.to_string())?;
-    let mut reader = BufReader::new(file);
+    let mut reader = BufReader::new(file).take(MAX_IPC_MSG_BYTES as u64 + 1);
     let mut line = String::new();
     let n = reader.read_line(&mut line).map_err(|e| e.to_string())?;
     if n == 0 || line.len() > MAX_IPC_MSG_BYTES {
@@ -123,27 +128,40 @@ where
         fn LocalFree(hmem: *mut c_void) -> *mut c_void;
     }
 
-    // SDDL: Allow SYSTEM (SY), Built-in Administrators (BA), and ONLY the exact owning user SID (or OW fallback)!
-    let sddl = if owner_sid.starts_with("S-1-") {
-        format!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;{owner_sid})")
-    } else {
-        "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)".to_string()
-    };
+    // SDDL: Only SYSTEM and the specified local account may use the pipe.
+    if !owner_sid.starts_with("S-1-")
+        || !owner_sid[4..]
+            .split('-')
+            .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err("SID pemilik layanan tidak valid.".into());
+    }
+    let sddl = format!("D:P(A;;GA;;;SY)(A;;GRGW;;;{owner_sid})");
     let sddl_w: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
     let pipe_w: Vec<u16> = pipe_name.encode_utf16().chain(std::iter::once(0)).collect();
 
     let mut handled: u64 = 0;
     loop {
-        if let Some(max) = max_requests && handled >= max {
+        if let Some(max) = max_requests
+            && handled >= max
+        {
             return Ok(());
         }
         let mut sd_ptr: *mut c_void = null_mut();
         let ok_sd = unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl_w.as_ptr(), 1, &mut sd_ptr, null_mut())
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl_w.as_ptr(),
+                1,
+                &mut sd_ptr,
+                null_mut(),
+            )
         };
+        if ok_sd == 0 || sd_ptr.is_null() {
+            return Err("Windows tidak dapat membatasi akses layanan.".into());
+        }
         let sa = SecurityAttributes {
             n_length: std::mem::size_of::<SecurityAttributes>() as u32,
-            lp_security_descriptor: if ok_sd != 0 { sd_ptr } else { null_mut() },
+            lp_security_descriptor: sd_ptr,
             b_inherit_handle: 0,
         };
         let h = unsafe {
@@ -172,7 +190,9 @@ where
             let mut acc = Vec::new();
             loop {
                 let mut read = 0u32;
-                let ok = unsafe { ReadFile(h, buf.as_mut_ptr(), buf.len() as u32, &mut read, null_mut()) };
+                let ok = unsafe {
+                    ReadFile(h, buf.as_mut_ptr(), buf.len() as u32, &mut read, null_mut())
+                };
                 if ok == 0 || read == 0 {
                     break;
                 }
@@ -194,7 +214,13 @@ where
                         raw.push(b'\n');
                         let mut written = 0u32;
                         unsafe {
-                            let _ = WriteFile(h, raw.as_ptr(), raw.len() as u32, &mut written, null_mut());
+                            let _ = WriteFile(
+                                h,
+                                raw.as_ptr(),
+                                raw.len() as u32,
+                                &mut written,
+                                null_mut(),
+                            );
                             let _ = FlushFileBuffers(h);
                         }
                     }
@@ -240,7 +266,7 @@ mod tests {
                     generation: 1,
                 },
             };
-            run_pipe_server_limited(&pipe_srv, &sid, Some(2), &mut h).unwrap();
+            run_pipe_server_limited(&pipe_srv, &sid, Some(33), &mut h).unwrap();
         });
         std::thread::sleep(std::time::Duration::from_millis(120));
         let ok = send_request(
@@ -252,17 +278,31 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(matches!(ok, IpcResponse::HelloAck { compatible: true, .. }));
-        let bad = send_request(
-            &pipe,
-            &IpcRequest::Hello {
-                proto_version: 999,
-                app_version: "9.9.9".into(),
-                instance_id: "t2".into(),
-            },
-        )
-        .unwrap();
-        assert!(matches!(bad, IpcResponse::HelloAck { compatible: false, .. }));
+        assert!(matches!(
+            ok,
+            IpcResponse::HelloAck {
+                compatible: true,
+                ..
+            }
+        ));
+        for _ in 0..32 {
+            let bad = send_request(
+                &pipe,
+                &IpcRequest::Hello {
+                    proto_version: 999,
+                    app_version: "9.9.9".into(),
+                    instance_id: "t2".into(),
+                },
+            )
+            .unwrap();
+            assert!(matches!(
+                bad,
+                IpcResponse::HelloAck {
+                    compatible: false,
+                    ..
+                }
+            ));
+        }
         thr.join().unwrap();
     }
 }

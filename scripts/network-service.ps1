@@ -1,9 +1,11 @@
 # Manajemen siklus hidup Sorela Network Service (memerlukan Administrator saat Install/Update/Rollback/Uninstall).
 # Aplikasi harian Sorela.exe tetap berjalan sebagai pengguna biasa; skrip ini TIDAK mengubah preferensi Mulai bersama Windows.
 param(
-    [ValidateSet('Status','Install','Update','Rollback','Uninstall')]
+    [ValidateSet('Status','Verify','Install','Update','Rollback','Uninstall')]
     [string]$Action = 'Status',
     [string]$SourceExe = (Join-Path $PSScriptRoot '..\sorela-network-service.exe'),
+    [ValidatePattern('^S-1-5-21-\d+-\d+-\d+-\d+$|^S-1-12-1-\d+-\d+-\d+-\d+$')]
+    [string]$OwnerSid = ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value),
     [switch]$RemoveData
 )
 $ErrorActionPreference = 'Stop'
@@ -23,10 +25,65 @@ function Assert-Admin {
 function Ensure-AdminAcl([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path)) { return }
     # Hanya SYSTEM dan Administrators yang dapat mengubah biner layanan.
-    icacls $Path /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' 'Users:(OI)(CI)RX' | Out-Null
+    icacls.exe $Path /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Gagal melindungi direktori layanan." }
+}
+
+function Test-ServiceBinary([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw 'Berkas layanan tidak ada.' }
+    $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash
+    if (Test-Path -LiteralPath "$Path.sha256" -PathType Leaf) {
+        $expected = ((Get-Content -LiteralPath "$Path.sha256" -Raw) -split '\s+')[0]
+        if ($hash -ne $expected) { throw 'Checksum layanan tidak cocok.' }
+    }
+    $check = & $Path --selftest
+    if ($LASTEXITCODE -ne 0) { throw 'Pemeriksaan mandiri layanan gagal.' }
+    $result = $check | ConvertFrom-Json -ErrorAction Stop
+    if ($result.ok -ne $true -or $result.db_ready -ne $true -or $result.proto_version -ne 2) {
+        throw 'Basis data belum siap atau protokol layanan tidak cocok dengan Sorela.'
+    }
+    return $hash
+}
+
+function Protect-ServiceData {
+    # ProgramData can inherit read access for all users. Only the service and
+    # administrators need filesystem access. The desktop uses the named pipe.
+    foreach ($path in @((Join-Path $env:ProgramData 'Sorela'), $DataRoot)) {
+        if ((Test-Path -LiteralPath $path) -and (Get-Item -Force -LiteralPath $path).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
+            throw "Direktori data yang dialihkan tidak dapat digunakan. $path"
+        }
+    }
+    New-Item -ItemType Directory -Path $DataRoot -Force | Out-Null
+    $acl = New-Object System.Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($id in @('S-1-5-18', 'S-1-5-32-544')) {
+        $sid = [Security.Principal.SecurityIdentifier]::new($id)
+        $rule = [Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'ContainerInherit,ObjectInherit','None','Allow')
+        $acl.AddAccessRule($rule)
+    }
+    Set-Acl -LiteralPath $DataRoot -AclObject $acl
+}
+
+function Stop-InstalledService {
+    $service = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+    if (-not $service -or $service.Status -eq 'Stopped') { return $false }
+    Stop-Service -Name $ServiceName -ErrorAction Stop
+    $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(15))
+    return $true
+}
+
+function Copy-ServiceBinary([string]$Source, [string]$Checksum) {
+    Copy-Item -LiteralPath $Source -Destination $TargetExe -Force
+    if ((Get-FileHash -LiteralPath $TargetExe -Algorithm SHA256).Hash -ne $Checksum) {
+        throw 'Salinan biner berbeda dari berkas yang diperiksa.'
+    }
 }
 
 switch ($Action) {
+    'Verify' {
+        $hash = Test-ServiceBinary $SourceExe
+        Write-Output "STATUS=VERIFIED PROTO=2 SHA256=$hash"
+    }
     'Status' {
         $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
         if (-not $svc) {
@@ -40,59 +97,77 @@ switch ($Action) {
     }
     'Install' {
         Assert-Admin
-        if (-not (Test-Path -LiteralPath $SourceExe)) { throw "File sumber tidak ditemukan: $SourceExe" }
-        New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-        Copy-Item -LiteralPath $SourceExe -Destination $TargetExe -Force
-        Ensure-AdminAcl $InstallDir
-        $binCmd = "`"$TargetExe`" --service"
-        if (-not (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue)) {
-            sc.exe create $ServiceName binPath= $binCmd start= demand DisplayName= "Sorela Network Service" | Out-Null
-        } else {
-            sc.exe config $ServiceName binPath= $binCmd start= demand | Out-Null
+        if (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) {
+            throw 'Layanan sudah ada. Gunakan Update untuk mempertahankan cadangan dan pemilik.'
         }
-        Write-Output "Sorela Network Service terpasang (manual/demand; tidak mengaktifkan pemantauan otomatis)."
+        $hash = Test-ServiceBinary $SourceExe
+        Protect-ServiceData
+        New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+        Ensure-AdminAcl $InstallDir
+        Copy-ServiceBinary $SourceExe $hash
+        $binCmd = '"{0}" --service --owner-sid {1}' -f $TargetExe, $OwnerSid
+        New-Service -Name $ServiceName -BinaryPathName $binCmd -StartupType Manual -DisplayName 'Sorela Network Service' | Out-Null
+        Start-Service -Name $ServiceName -ErrorAction Stop
+        Write-Output 'Layanan terpasang dan siap. Pemantauan mengikuti izin di Sorela.'
     }
     'Update' {
         Assert-Admin
-        if (-not (Test-Path -LiteralPath $SourceExe)) { throw "File baru tidak ditemukan: $SourceExe" }
-        if (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) {
-            Stop-Service -Name $ServiceName -Force -ErrorAction SilentlyContinue
-            Start-Sleep -Milliseconds 500
+        if (-not (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) -or -not (Test-Path -LiteralPath $TargetExe -PathType Leaf)) {
+            throw 'Layanan belum terpasang.'
         }
-        if (Test-Path -LiteralPath $TargetExe) {
-            if (Test-Path -LiteralPath $BackupDir) { Remove-Item -Recurse -Force -LiteralPath $BackupDir }
-            New-Item -ItemType Directory -Force -Path $BackupDir | Out-Null
-            Copy-Item -LiteralPath $TargetExe -Destination (Join-Path $BackupDir 'sorela-network-service.exe') -Force
-        }
-        New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-        Copy-Item -LiteralPath $SourceExe -Destination $TargetExe -Force
-        Ensure-AdminAcl $InstallDir
-        $check = & $TargetExe --selftest
-        if ($LASTEXITCODE -ne 0) {
-            Write-Warning "Verifikasi gagal; memulihkan versi sebelumnya..."
-            if (Test-Path -LiteralPath (Join-Path $BackupDir 'sorela-network-service.exe')) {
-                Copy-Item -LiteralPath (Join-Path $BackupDir 'sorela-network-service.exe') -Destination $TargetExe -Force
+        $hash = Test-ServiceBinary $SourceExe
+        $previous = Join-Path $BackupDir 'sorela-network-service.exe'
+        New-Item -ItemType Directory -Force -Path $BackupDir | Out-Null
+        Ensure-AdminAcl $BackupDir
+        Copy-Item -LiteralPath $TargetExe -Destination $previous -Force
+        $oldHash = (Get-FileHash -LiteralPath $previous).Hash
+        if ((Get-FileHash -LiteralPath $TargetExe).Hash -ne $oldHash) { throw 'Cadangan biner tidak cocok.' }
+        Set-Content -LiteralPath "$previous.sha256" -Encoding Ascii -Value $oldHash
+        $wasRunning = Stop-InstalledService
+        $change = $null
+        try {
+            Protect-ServiceData
+            Ensure-AdminAcl $InstallDir
+            Copy-ServiceBinary $SourceExe $hash
+            # Preserve the configured desktop owner, including when an administrator
+            # performs the update on behalf of a standard user.
+            if ($PSBoundParameters.ContainsKey('OwnerSid')) {
+                $binCmd = '"{0}" --service --owner-sid {1}' -f $TargetExe, $OwnerSid
+                $service = Get-CimInstance -ClassName Win32_Service -Filter "Name='$ServiceName'"
+                $change = Invoke-CimMethod -InputObject $service -MethodName Change -Arguments @{PathName=$binCmd}
+                if ($change.ReturnValue -ne 0) { throw 'Perubahan pemilik layanan gagal.' }
             }
-            throw "Update dibatalkan dan dipulihkan."
+            if ($wasRunning) { Start-Service -Name $ServiceName -ErrorAction Stop }
+        } catch {
+            $failure = $_
+            $null = Stop-InstalledService
+            Copy-ServiceBinary $previous $oldHash
+            if ($null -ne $change -and $change.ReturnValue -eq 0) {
+                $revert = Invoke-CimMethod -InputObject $service -MethodName Change -Arguments @{PathName=$service.PathName}
+                if ($revert.ReturnValue -ne 0) { throw 'Pemulihan pemilik layanan gagal.' }
+            }
+            if ($wasRunning) { Start-Service -Name $ServiceName -ErrorAction Stop }
+            throw $failure
         }
-        Write-Output "Update berhasil dan selftest lulus: $check"
+        Write-Output 'Layanan diperbarui dan status berjalan dipertahankan.'
     }
     'Rollback' {
         Assert-Admin
-        $prev = Join-Path $BackupDir 'sorela-network-service.exe'
-        if (-not (Test-Path -LiteralPath $prev)) { throw "Tidak ada cadangan versi sebelumnya untuk rollback." }
-        if (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) {
-            Stop-Service -Name $ServiceName -Force -ErrorAction SilentlyContinue
-        }
-        Copy-Item -LiteralPath $prev -Destination $TargetExe -Force
+        $previous = Join-Path $BackupDir 'sorela-network-service.exe'
+        $hash = (Get-Content -LiteralPath "$previous.sha256" -Raw).Trim()
+        if ((Get-FileHash -LiteralPath $previous).Hash -ne $hash) { throw 'Cadangan tidak cocok dengan checksum.' }
+        $wasRunning = Stop-InstalledService
+        Copy-ServiceBinary $previous $hash
         Ensure-AdminAcl $InstallDir
-        Write-Output "Rollback ke versi sebelumnya selesai."
+        if ($wasRunning) { Start-Service -Name $ServiceName -ErrorAction Stop }
+        Write-Output 'Versi layanan sebelumnya berhasil dipulihkan.'
     }
     'Uninstall' {
         Assert-Admin
         if (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) {
-            Stop-Service -Name $ServiceName -Force -ErrorAction SilentlyContinue
+            $null = Stop-InstalledService
             sc.exe delete $ServiceName | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "Pencopotan layanan gagal." }
         }
         if (Test-Path -LiteralPath $InstallDir) { Remove-Item -Recurse -Force -LiteralPath $InstallDir }
         if (Test-Path -LiteralPath $BackupDir) { Remove-Item -Recurse -Force -LiteralPath $BackupDir }

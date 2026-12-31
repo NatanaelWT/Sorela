@@ -269,7 +269,7 @@ export component MainWindow inherits Window {
     in-out property <int> ambient-volume: 45;
     in-out property <bool> ambient-follow: true;
     in-out property <bool> autostart: false;
-    in-out property <string> app-version: "0.30.1";
+    in-out property <string> app-version: "0.30.4";
     in-out property <bool> auto-check-updates: true;
     in-out property <string> update-repo: "NatanaelWT/Sorela";
     in-out property <string> update-status: "";
@@ -355,8 +355,11 @@ export component MainWindow inherits Window {
     in-out property <bool> net-hotspot-on: false;
     in-out property <bool> net-hotspot-supported: true;
     in-out property <string> net-hotspot-reason: "";
-    in-out property <int> net-hotspot-clients: 0;
-    in-out property <int> net-hotspot-max: 8;
+    in-out property <int> net-hotspot-clients: -1;
+    in-out property <int> net-hotspot-max: -1;
+    in-out property <string> net-hotspot-from: "—";
+    in-out property <string> net-hotspot-to: "—";
+    in-out property <string> net-hotspot-since: "";
     in-out property <bool> net-laptop-monitor: false;
     in-out property <string> net-rx-label: "0.0 Mbps";
     in-out property <string> net-tx-label: "0.0 Mbps";
@@ -777,6 +780,7 @@ export component MainWindow inherits Window {
     callback toggle-draft-vault();
     // Network & Hotspot callbacks
     callback net-refresh();
+    changed net-tab => { if (root.page == 16) { root.net-filter-changed(); } }
     callback net-toggle-laptop();
     callback net-toggle-hotspot();
     callback net-open-win-hotspot();
@@ -1715,6 +1719,9 @@ export component MainWindow inherits Window {
                 hotspot-reason: root.net-hotspot-reason;
                 hotspot-clients-count: root.net-hotspot-clients;
                 hotspot-max-clients: root.net-hotspot-max;
+                hotspot-from: root.net-hotspot-from;
+                hotspot-to: root.net-hotspot-to;
+                hotspot-since: root.net-hotspot-since;
                 laptop-monitor-on <=> root.net-laptop-monitor;
                 rx-rate-label: root.net-rx-label;
                 tx-rate-label: root.net-tx-label;

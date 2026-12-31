@@ -28,6 +28,35 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub const ARCHIVE_DIR_NAME: &str = "sorela-net-archive";
 pub const DB_FILE_NAME: &str = "network.sqlite3";
 
+/// Export to a sibling file. Preserve an existing destination if the user
+/// revokes access, a segment disappears or a write fails before publication.
+struct StagingFile(PathBuf);
+
+impl Drop for StagingFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+pub struct PendingExport {
+    staging: StagingFile,
+    dest: PathBuf,
+    expires_at: Option<i64>,
+    report: ExportReport,
+}
+
+impl PendingExport {
+    pub fn publish(self, now: i64) -> Result<ExportReport> {
+        if self.expires_at.is_some_and(|expiry| now >= expiry) {
+            return Err(
+                "Paket kedaluwarsa saat diekspor. Pilih ulang rentang yang tersedia.".into(),
+            );
+        }
+        fs::rename(&self.staging.0, &self.dest)?;
+        Ok(self.report)
+    }
+}
+
 pub struct NetworkStore {
     conn: Connection,
     pub base_dir: PathBuf,
@@ -36,6 +65,79 @@ pub struct NetworkStore {
 }
 
 impl NetworkStore {
+    /// Secondary worker connections must never run startup recovery on active sessions.
+    pub fn worker_connection(base_dir: &Path, writable: bool) -> Result<Self> {
+        use rusqlite::OpenFlags;
+        let flags = if writable {
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+        } else {
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+        };
+        let conn = Connection::open_with_flags(base_dir.join(DB_FILE_NAME), flags)?;
+        conn.busy_timeout(std::time::Duration::from_millis(150))?;
+        conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;")?;
+        Ok(Self {
+            conn,
+            base_dir: base_dir.to_path_buf(),
+            archive_dir: base_dir.join(ARCHIVE_DIR_NAME),
+            quota_bytes: PACKET_QUOTA_BYTES,
+        })
+    }
+
+    /// Recheck opt-in inside the same write transaction so a late probe can't
+    /// resurrect a stopped, deleted, or revoked session. Only local TCP endpoints.
+    pub fn record_connections(
+        &mut self,
+        sid: &str,
+        rows: &[FlowView],
+        delta: Option<(i64, i64, u64, u64)>,
+    ) -> Result<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let allowed:bool=tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM net_sessions s JOIN net_permissions p ON p.session_id=s.session_id
+             WHERE s.session_id=? AND s.ended_at IS NULL AND s.read_revoked=0 AND s.source_kind='laptop'
+             AND p.scope='connections' AND p.status='granted' AND p.revoked_at IS NULL)",[sid],|r|r.get(0))?;
+        if !allowed {
+            return Ok(());
+        }
+        if let Some((ts, dt, rx, sent)) = delta {
+            let (rx, sent) = (i64::try_from(rx)?, i64::try_from(sent)?);
+            let n=tx.execute("INSERT OR IGNORE INTO net_buckets(session_id,bucket_ts,interval_secs,rx_bytes,tx_bytes)
+                         VALUES(?,?,?,?,?)",params![sid,ts,dt,rx,sent])?;
+            if n == 1 {
+                tx.execute("UPDATE net_sessions SET rx_bytes=COALESCE(rx_bytes,0)+?, tx_bytes=COALESCE(tx_bytes,0)+? WHERE session_id=?",
+                           params![rx,sent,sid])?;
+            }
+        }
+        {
+            let mut stmt=tx.prepare_cached(
+                "INSERT INTO net_flows(flow_id,session_id,started_at,ended_at,local_ip,local_port,remote_ip,remote_port,proto,app_name,quality)
+                 VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(flow_id) DO UPDATE SET ended_at=excluded.ended_at")?;
+            for f in rows
+                .iter()
+                .filter(|f| f.proto == "TCP" && f.session_id == sid && f.source_kind == "laptop")
+            {
+                stmt.execute(params![
+                    f.flow_id,
+                    sid,
+                    f.started_at,
+                    f.ended_at,
+                    f.local_ip,
+                    f.local_port,
+                    f.remote_ip,
+                    f.remote_port,
+                    f.proto,
+                    f.app_name,
+                    f.quality
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn open(base_dir: &Path) -> Result<Self> {
         Self::open_with_quota(base_dir, PACKET_QUOTA_BYTES)
     }
@@ -155,6 +257,9 @@ impl NetworkStore {
                  reason_code TEXT NOT NULL,
                  detail_code TEXT NOT NULL DEFAULT ''
              );
+             CREATE INDEX IF NOT EXISTS idx_net_flows_end ON net_flows(ended_at DESC);
+             CREATE INDEX IF NOT EXISTS idx_net_domains_time ON net_domains(observed_at DESC);
+             CREATE INDEX IF NOT EXISTS idx_net_packets_time ON net_packet_idx(ts_us DESC);
              CREATE INDEX IF NOT EXISTS idx_net_flows_ses_ts ON net_flows(session_id, started_at DESC);
              CREATE INDEX IF NOT EXISTS idx_net_dom_ses_ts ON net_domains(session_id, observed_at DESC);
              CREATE INDEX IF NOT EXISTS idx_net_dom_name ON net_domains(domain, observed_at DESC);
@@ -171,6 +276,7 @@ impl NetworkStore {
         };
         let now = chrono::Utc::now().timestamp();
         store.recover_on_open(now)?;
+        store.enforce_retention_and_quota(now, 0)?;
         Ok(store)
     }
 
@@ -193,7 +299,8 @@ impl NetworkStore {
             let mut stmt = self.conn.prepare(
                 "SELECT segment_id, file_name FROM net_segments WHERE status IN ('ready','corrupt')",
             )?;
-            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
             for row in rows {
                 let (sid, fname) = row?;
                 if !safe_opaque_filename(&fname) || !self.archive_dir.join(&fname).exists() {
@@ -206,12 +313,22 @@ impl NetworkStore {
                 "UPDATE net_segments SET status='corrupt' WHERE segment_id=?",
                 params![sid],
             )?;
-            self.conn.execute("DELETE FROM net_packet_idx WHERE segment_id=?", params![sid])?;
+            self.conn.execute(
+                "DELETE FROM net_packet_idx WHERE segment_id=?",
+                params![sid],
+            )?;
         }
         Ok(())
     }
 
-    pub fn log_event(&self, ts: i64, session_id: Option<&str>, kind: &str, reason_code: &str, detail_code: &str) -> Result<()> {
+    pub fn log_event(
+        &self,
+        ts: i64,
+        session_id: Option<&str>,
+        kind: &str,
+        reason_code: &str,
+        detail_code: &str,
+    ) -> Result<()> {
         self.conn.execute(
             "INSERT INTO net_events(ts, session_id, kind, reason_code, detail_code) VALUES(?,?,?,?,?)",
             params![ts, session_id, kind, reason_code, detail_code],
@@ -322,7 +439,15 @@ impl NetworkStore {
         Ok(())
     }
 
-    pub fn add_domain(&self, session_id: &str, flow_id: Option<&str>, observed_at: i64, domain: &str, evidence_kind: &str, confidence: &str) -> Result<i64> {
+    pub fn add_domain(
+        &self,
+        session_id: &str,
+        flow_id: Option<&str>,
+        observed_at: i64,
+        domain: &str,
+        evidence_kind: &str,
+        confidence: &str,
+    ) -> Result<i64> {
         self.conn.execute(
             "INSERT INTO net_domains(session_id, flow_id, observed_at, domain, evidence_kind, confidence)
              VALUES(?,?,?,?,?,?)",
@@ -331,7 +456,16 @@ impl NetworkStore {
         Ok(self.conn.last_insert_rowid())
     }
 
-    pub fn upsert_bucket(&self, session_id: &str, bucket_ts: i64, interval_secs: i64, rx: u64, tx: u64, pkts: u64, dropped: u64) -> Result<()> {
+    pub fn upsert_bucket(
+        &self,
+        session_id: &str,
+        bucket_ts: i64,
+        interval_secs: i64,
+        rx: u64,
+        tx: u64,
+        pkts: u64,
+        dropped: u64,
+    ) -> Result<()> {
         self.conn.execute(
             "INSERT INTO net_buckets(session_id, bucket_ts, interval_secs, rx_bytes, tx_bytes, packets, dropped)
              VALUES(?,?,?,?,?,?,?)
@@ -356,14 +490,29 @@ impl NetworkStore {
         if packets.is_empty() {
             return Ok((String::new(), 0));
         }
-        let est_bytes: u64 = packets.iter().map(|(_, _, b)| 32 + b.len() as u64 + 4).sum::<u64>() + 64;
+        let est_bytes: u64 = packets
+            .iter()
+            .map(|(_, _, b)| 32 + b.len() as u64 + 4)
+            .sum::<u64>()
+            + 64;
+        if est_bytes > self.quota_bytes {
+            return Err("Segmen melebihi kuota arsip.".into());
+        }
         self.enforce_retention_and_quota(now, est_bytes)?;
 
         let seg_id = make_opaque_id("seg");
         let file_name = format!("{seg_id}.sng");
         let file_path = self.archive_dir.join(&file_name);
-        let start_ts = packets.iter().map(|(t, _, _)| *t / 1_000_000).min().unwrap_or(now);
-        let end_ts = packets.iter().map(|(t, _, _)| *t / 1_000_000).max().unwrap_or(now);
+        let start_ts = packets
+            .iter()
+            .map(|(t, _, _)| *t / 1_000_000)
+            .min()
+            .unwrap_or(now);
+        let end_ts = packets
+            .iter()
+            .map(|(t, _, _)| *t / 1_000_000)
+            .max()
+            .unwrap_or(now);
         let expires_at = end_ts + PACKET_RETENTION_SECS;
 
         self.conn.execute(
@@ -436,7 +585,11 @@ impl NetworkStore {
 
     /// K08: Expire packets older than 48h post-session, metadata older than 30d per observation,
     /// then evict oldest `ready` segments until `used_bytes + incoming_bytes <= quota_bytes`.
-    pub fn enforce_retention_and_quota(&mut self, now: i64, incoming_bytes: u64) -> Result<(u64, u64)> {
+    pub fn enforce_retention_and_quota(
+        &mut self,
+        now: i64,
+        incoming_bytes: u64,
+    ) -> Result<(u64, u64)> {
         let mut expired_files = 0u64;
         let mut overwritten_files = 0u64;
 
@@ -455,8 +608,14 @@ impl NetworkStore {
             if safe_opaque_filename(&fname) {
                 let _ = fs::remove_file(self.archive_dir.join(&fname));
             }
-            self.conn.execute("DELETE FROM net_packet_idx WHERE segment_id=?", params![seg_id])?;
-            self.conn.execute("UPDATE net_segments SET status='expired', size_bytes=0 WHERE segment_id=?", params![seg_id])?;
+            self.conn.execute(
+                "DELETE FROM net_packet_idx WHERE segment_id=?",
+                params![seg_id],
+            )?;
+            self.conn.execute(
+                "UPDATE net_segments SET status='expired', size_bytes=0 WHERE segment_id=?",
+                params![seg_id],
+            )?;
             expired_files += 1;
         }
 
@@ -487,8 +646,14 @@ impl NetworkStore {
                 if safe_opaque_filename(&fname) {
                     let _ = fs::remove_file(self.archive_dir.join(&fname));
                 }
-                self.conn.execute("DELETE FROM net_packet_idx WHERE segment_id=?", params![seg_id])?;
-                self.conn.execute("UPDATE net_segments SET status='overwritten', size_bytes=0 WHERE segment_id=?", params![seg_id])?;
+                self.conn.execute(
+                    "DELETE FROM net_packet_idx WHERE segment_id=?",
+                    params![seg_id],
+                )?;
+                self.conn.execute(
+                    "UPDATE net_segments SET status='overwritten', size_bytes=0 WHERE segment_id=?",
+                    params![seg_id],
+                )?;
                 used = used.saturating_sub(sz);
                 overwritten_files += 1;
             }
@@ -496,16 +661,33 @@ impl NetworkStore {
 
         // 3) Metadata retention: 30 days per individual observation (even for long sessions!)
         let meta_cutoff = now - META_RETENTION_SECS;
-        self.conn.execute("DELETE FROM net_flows WHERE ended_at < ?", params![meta_cutoff])?;
-        self.conn.execute("DELETE FROM net_domains WHERE observed_at < ?", params![meta_cutoff])?;
-        self.conn.execute("DELETE FROM net_buckets WHERE bucket_ts < ?", params![meta_cutoff])?;
-        self.conn.execute("DELETE FROM net_events WHERE ts < ?", params![meta_cutoff])?;
+        self.conn.execute(
+            "DELETE FROM net_flows WHERE ended_at < ?",
+            params![meta_cutoff],
+        )?;
+        self.conn.execute(
+            "DELETE FROM net_domains WHERE observed_at < ?",
+            params![meta_cutoff],
+        )?;
+        self.conn.execute(
+            "DELETE FROM net_buckets WHERE bucket_ts < ?",
+            params![meta_cutoff],
+        )?;
+        self.conn
+            .execute("DELETE FROM net_events WHERE ts < ?", params![meta_cutoff])?;
+        self.conn.execute("DELETE FROM net_sessions WHERE ended_at IS NOT NULL AND ended_at < ?
+            AND NOT EXISTS (SELECT 1 FROM net_segments g WHERE g.session_id=net_sessions.session_id AND g.status='ready')", [meta_cutoff])?;
 
         Ok((expired_files, overwritten_files))
     }
 
     pub fn storage_state(&self) -> Result<StorageState> {
-        let (used_bytes, segment_count, oldest_ts, newest_ts): (i64, i64, Option<i64>, Option<i64>) = self.conn.query_row(
+        let (used_bytes, segment_count, oldest_ts, newest_ts): (
+            i64,
+            i64,
+            Option<i64>,
+            Option<i64>,
+        ) = self.conn.query_row(
             "SELECT COALESCE(SUM(size_bytes),0), COUNT(*), MIN(started_at), MAX(ended_at)
              FROM net_segments WHERE status='ready'",
             [],
@@ -533,8 +715,17 @@ impl NetworkStore {
         })
     }
 
-    pub fn list_sessions(&self, limit: u32, offset: u32, include_revoked: bool) -> Result<(Vec<SessionView>, u64)> {
-        let where_sql = if include_revoked { "1=1" } else { "read_revoked=0" };
+    pub fn list_sessions(
+        &self,
+        limit: u32,
+        offset: u32,
+        include_revoked: bool,
+    ) -> Result<(Vec<SessionView>, u64)> {
+        let where_sql = if include_revoked {
+            "1=1"
+        } else {
+            "read_revoked=0"
+        };
         let total: i64 = self.conn.query_row(
             &format!("SELECT COUNT(*) FROM net_sessions WHERE {where_sql}"),
             [],
@@ -601,7 +792,14 @@ impl NetworkStore {
         Ok((rows.collect::<rusqlite::Result<_>>()?, total.max(0) as u64))
     }
 
-    pub fn list_flows(&self, session_id: Option<&str>, query: &str, now: i64, limit: u32, offset: u32) -> Result<(Vec<FlowView>, u64)> {
+    pub fn list_flows(
+        &self,
+        session_id: Option<&str>,
+        query: &str,
+        now: i64,
+        limit: u32,
+        offset: u32,
+    ) -> Result<(Vec<FlowView>, u64)> {
         let cutoff = now - META_RETENTION_SECS;
         let q_like = format!("%{}%", query.trim().to_ascii_lowercase());
         let ses_f = session_id.unwrap_or("");
@@ -627,7 +825,18 @@ impl NetworkStore {
              LIMIT ? OFFSET ?",
         )?;
         let rows = stmt.query_map(
-            params![cutoff, ses_f, ses_f, q_like, q_like, q_like, q_like, q_like, limit as i64, offset as i64],
+            params![
+                cutoff,
+                ses_f,
+                ses_f,
+                q_like,
+                q_like,
+                q_like,
+                q_like,
+                q_like,
+                limit as i64,
+                offset as i64
+            ],
             |r| {
                 Ok(FlowView {
                     flow_id: r.get(0)?,
@@ -651,7 +860,14 @@ impl NetworkStore {
         Ok((rows.collect::<rusqlite::Result<_>>()?, total.max(0) as u64))
     }
 
-    pub fn list_domains(&self, session_id: Option<&str>, query: &str, now: i64, limit: u32, offset: u32) -> Result<(Vec<DomainView>, u64)> {
+    pub fn list_domains(
+        &self,
+        session_id: Option<&str>,
+        query: &str,
+        now: i64,
+        limit: u32,
+        offset: u32,
+    ) -> Result<(Vec<DomainView>, u64)> {
         let cutoff = now - META_RETENTION_SECS;
         let q_like = format!("%{}%", query.trim().to_ascii_lowercase());
         let ses_f = session_id.unwrap_or("");
@@ -675,7 +891,16 @@ impl NetworkStore {
              LIMIT ? OFFSET ?",
         )?;
         let rows = stmt.query_map(
-            params![cutoff, ses_f, ses_f, q_like, q_like, q_like, limit as i64, offset as i64],
+            params![
+                cutoff,
+                ses_f,
+                ses_f,
+                q_like,
+                q_like,
+                q_like,
+                limit as i64,
+                offset as i64
+            ],
             |r| {
                 Ok(DomainView {
                     id: r.get(0)?,
@@ -692,7 +917,15 @@ impl NetworkStore {
         Ok((rows.collect::<rusqlite::Result<_>>()?, total.max(0) as u64))
     }
 
-    pub fn list_packets(&self, session_id: Option<&str>, query: &str, proto: &str, now: i64, limit: u32, offset: u32) -> Result<(Vec<PacketView>, u64)> {
+    pub fn list_packets(
+        &self,
+        session_id: Option<&str>,
+        query: &str,
+        proto: &str,
+        now: i64,
+        limit: u32,
+        offset: u32,
+    ) -> Result<(Vec<PacketView>, u64)> {
         let q_like = format!("%{}%", query.trim().to_ascii_lowercase());
         let ses_f = session_id.unwrap_or("");
         let pr_f = proto.trim().to_ascii_uppercase();
@@ -723,7 +956,20 @@ impl NetworkStore {
              LIMIT ? OFFSET ?",
         )?;
         let rows = stmt.query_map(
-            params![now, ses_f, ses_f, pr_f, pr_f, q_like, q_like, q_like, q_like, q_like, limit as i64, offset as i64],
+            params![
+                now,
+                ses_f,
+                ses_f,
+                pr_f,
+                pr_f,
+                q_like,
+                q_like,
+                q_like,
+                q_like,
+                q_like,
+                limit as i64,
+                offset as i64
+            ],
             |r| {
                 Ok(PacketView {
                     id: r.get(0)?,
@@ -790,10 +1036,15 @@ impl NetworkStore {
         let Some((summary, fname, offset, seg_status, ended_at, exp_at)) = row else {
             return Ok(None);
         };
-        if seg_status != "ready" || (ended_at.is_some() && exp_at <= now) || !safe_opaque_filename(&fname) {
+        if seg_status != "ready"
+            || (ended_at.is_some() && exp_at <= now)
+            || !safe_opaque_filename(&fname)
+        {
             return Ok(Some(PacketDetail {
                 summary,
-                protocol_notes: vec!["Paket sudah tertimpa, kedaluwarsa, atau tidak tersedia.".into()],
+                protocol_notes: vec![
+                    "Paket sudah tertimpa, kedaluwarsa, atau tidak tersedia.".into(),
+                ],
                 hex_dump: String::new(),
                 raw_bytes_len: 0,
                 status: seg_status,
@@ -819,62 +1070,94 @@ impl NetworkStore {
         }))
     }
 
-    pub fn usage_summary(&self, start_ts: i64, end_ts: i64, guest_count: u32) -> Result<UsageSummary> {
+    pub fn usage_summary(
+        &self,
+        start_ts: i64,
+        end_ts: i64,
+        guest_count: u32,
+    ) -> Result<UsageSummary> {
         let mut stmt = self.conn.prepare(
             "SELECT s.session_id, s.source_kind, s.display_label,
-                    COALESCE(SUM(b.rx_bytes), s.rx_bytes, 0),
-                    COALESCE(SUM(b.tx_bytes), s.tx_bytes, 0)
+                    COALESCE(SUM(b.rx_bytes), CASE WHEN s.started_at >= ?1 AND COALESCE(s.ended_at,?2) <= ?2 THEN s.rx_bytes END),
+                    COALESCE(SUM(b.tx_bytes), CASE WHEN s.started_at >= ?1 AND COALESCE(s.ended_at,?2) <= ?2 THEN s.tx_bytes END)
              FROM net_sessions s
-             LEFT JOIN net_buckets b ON b.session_id=s.session_id AND b.bucket_ts BETWEEN ? AND ?
+             LEFT JOIN net_buckets b ON b.session_id=s.session_id AND b.bucket_ts BETWEEN ?1 AND ?2
              WHERE s.read_revoked=0 AND s.started_at <= ? AND COALESCE(s.ended_at, ?) >= ?
              GROUP BY s.session_id
              ORDER BY 4 DESC",
         )?;
-        let raw: Vec<(String, String, String, u64, u64)> = stmt
+        let raw: Vec<(String, String, String, Option<u64>, Option<u64>)> = stmt
             .query_map(params![start_ts, end_ts, end_ts, end_ts, start_ts], |r| {
                 Ok((
                     r.get(0)?,
                     r.get(1)?,
                     r.get(2)?,
-                    r.get::<_, i64>(3)?.max(0) as u64,
-                    r.get::<_, i64>(4)?.max(0) as u64,
+                    r.get::<_, Option<i64>>(3)?.map(|v| v.max(0) as u64),
+                    r.get::<_, Option<i64>>(4)?.map(|v| v.max(0) as u64),
                 ))
             })?
             .collect::<rusqlite::Result<_>>()?;
-        let measured_rx_total: u64 = raw.iter().map(|r| r.3).sum();
-        let measured_tx_total: u64 = raw.iter().map(|r| r.4).sum();
+        let missing = raw
+            .iter()
+            .filter(|r| r.3.is_none() || r.4.is_none())
+            .count() as u32;
+        let measured_rx_total: u64 = raw.iter().filter_map(|r| r.3).sum();
+        let measured_tx_total: u64 = raw.iter().filter_map(|r| r.4).sum();
         let items = raw
             .into_iter()
             .map(|(sid, kind, label, rx, tx)| UsageEntry {
                 source_kind: kind,
                 session_id: sid,
                 label,
-                rx_bytes: Some(rx),
-                tx_bytes: Some(tx),
+                rx_bytes: rx,
+                tx_bytes: tx,
                 share_pct: if measured_rx_total > 0 {
-                    Some((rx as f64 / measured_rx_total as f64) * 100.0)
+                    rx.map(|v| (v as f64 / measured_rx_total as f64) * 100.0)
                 } else {
                     None
                 },
             })
             .collect();
         let guest_unmeasured_note = if guest_count > 0 {
-            format!("Persentase hanya dihitung dari sumber terukur (ada {guest_count} perangkat tamu tanpa rekaman detail).")
+            format!(
+                "Persentase hanya dihitung dari sumber terukur (ada {guest_count} perangkat tamu tanpa rekaman detail)."
+            )
         } else {
-            "Persentase hanya berlaku untuk sumber yang berhasil diukur dalam rentang waktu ini.".into()
+            "Persentase hanya berlaku untuk sumber yang berhasil diukur dalam rentang waktu ini."
+                .into()
         };
         Ok(UsageSummary {
             start_ts,
             end_ts,
             measured_rx_total,
             measured_tx_total,
-            unmeasured_sources: guest_count,
+            unmeasured_sources: guest_count.saturating_add(missing),
             guest_unmeasured_note,
             items,
         })
     }
 
-    pub fn export_pcapng(&self, session_ids: &[String], dest: &Path, now: i64) -> Result<ExportReport> {
+    pub fn export_pcapng(
+        &self,
+        session_ids: &[String],
+        dest: &Path,
+        now: i64,
+    ) -> Result<ExportReport> {
+        self.prepare_export(session_ids, dest, now)?.publish(now)
+    }
+
+    pub fn prepare_export(
+        &self,
+        session_ids: &[String],
+        dest: &Path,
+        now: i64,
+    ) -> Result<PendingExport> {
+        if !dest
+            .extension()
+            .is_some_and(|s| s.eq_ignore_ascii_case("pcapng"))
+        {
+            return Err("Pilih berkas .pcapng untuk ekspor.".into());
+        }
         let mut stmt = self.conn.prepare(
             "SELECT g.segment_id, g.session_id, g.file_name, g.status, s.ended_at, g.expires_at
              FROM net_segments g
@@ -884,17 +1167,30 @@ impl NetworkStore {
         )?;
         let all_segs: Vec<(String, String, String, String, Option<i64>, i64)> = stmt
             .query_map([], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
             })?
             .collect::<rusqlite::Result<_>>()?;
         let filtered: Vec<_> = all_segs
             .into_iter()
-            .filter(|(_, sid, _, _, _, _)| session_ids.is_empty() || session_ids.iter().any(|x| x == sid))
+            .filter(|(_, sid, _, _, _, _)| {
+                session_ids.is_empty() || session_ids.iter().any(|x| x == sid)
+            })
             .collect();
         if filtered.is_empty() {
             return Err("Tidak ada segmen paket yang tersedia untuk diekspor.".into());
         }
-        let mut out = BufWriter::new(File::create(dest)?);
+        let path = dest.with_file_name(format!(".{}.partial", make_opaque_id("sorela-export")));
+        let file = File::create_new(&path)?;
+        let staging = StagingFile(path);
+        let mut expires_at: Option<i64> = None;
+        let mut out = BufWriter::new(file);
         let mut bytes_written = 0u64;
         bytes_written += write_shb(&mut out)?;
         bytes_written += write_idb(&mut out, LINKTYPE_RAW, 65535)?;
@@ -906,7 +1202,10 @@ impl NetworkStore {
         let mut max_ts: Option<i64> = None;
 
         for (_, _, fname, status, ended_at, exp_at) in filtered {
-            if status != "ready" || (ended_at.is_some() && exp_at <= now) || !safe_opaque_filename(&fname) {
+            if status != "ready"
+                || (ended_at.is_some() && exp_at <= now)
+                || !safe_opaque_filename(&fname)
+            {
                 skipped += 1;
                 continue;
             }
@@ -914,6 +1213,9 @@ impl NetworkStore {
             if !p.exists() {
                 skipped += 1;
                 continue;
+            }
+            if ended_at.is_some() {
+                expires_at = Some(expires_at.map_or(exp_at, |t| t.min(exp_at)));
             }
             match copy_epbs_from_segment(&p, &mut out) {
                 Ok((cnt, mn, mx)) => {
@@ -926,15 +1228,15 @@ impl NetworkStore {
                         max_ts = Some(max_ts.map_or(b, |cur| cur.max(b)));
                     }
                 }
-                Err(_) => skipped += 1,
+                Err(e) => return Err(e.into()),
             }
         }
         out.flush()?;
-        if seg_ok == 0 {
-            let _ = fs::remove_file(dest);
+        drop(out);
+        if seg_ok == 0 || total_pkts == 0 {
             return Err("Semua segmen paket sudah tertimpa, kedaluwarsa, atau hilang.".into());
         }
-        if let Ok(meta) = fs::metadata(dest) {
+        if let Ok(meta) = fs::metadata(&staging.0) {
             bytes_written = meta.len();
         }
         let warning = if skipped > 0 {
@@ -942,7 +1244,7 @@ impl NetworkStore {
         } else {
             String::new()
         };
-        Ok(ExportReport {
+        let report = ExportReport {
             path: dest.to_string_lossy().to_string(),
             packet_count: total_pkts,
             segment_count: seg_ok,
@@ -951,10 +1253,21 @@ impl NetworkStore {
             end_ts: max_ts.map(|t| t / 1_000_000),
             bytes_written,
             warning,
+        };
+        Ok(PendingExport {
+            staging,
+            dest: dest.to_owned(),
+            expires_at,
+            report,
         })
     }
 
-    pub fn delete_data(&mut self, session_id: Option<&str>, delete_packets: bool, delete_metadata: bool) -> Result<DeleteReport> {
+    pub fn delete_data(
+        &mut self,
+        session_id: Option<&str>,
+        delete_packets: bool,
+        delete_metadata: bool,
+    ) -> Result<DeleteReport> {
         let mut rep = DeleteReport::default();
         if delete_packets {
             let segs: Vec<(String, String, u64)> = {
@@ -968,27 +1281,41 @@ impl NetworkStore {
                 rows.collect::<rusqlite::Result<_>>()?
             };
             for (seg_id, fname, pcnt) in segs {
-                if safe_opaque_filename(&fname) && fs::remove_file(self.archive_dir.join(&fname)).is_ok() {
+                if safe_opaque_filename(&fname)
+                    && fs::remove_file(self.archive_dir.join(&fname)).is_ok()
+                {
                     rep.files_removed += 1;
                 }
-                self.conn.execute("DELETE FROM net_packet_idx WHERE segment_id=?", params![seg_id])?;
-                self.conn.execute("UPDATE net_segments SET status='expired', size_bytes=0 WHERE segment_id=?", params![seg_id])?;
+                self.conn.execute(
+                    "DELETE FROM net_packet_idx WHERE segment_id=?",
+                    params![seg_id],
+                )?;
+                self.conn.execute(
+                    "UPDATE net_segments SET status='expired', size_bytes=0 WHERE segment_id=?",
+                    params![seg_id],
+                )?;
                 rep.packets_removed += pcnt;
             }
         }
         if delete_metadata {
             if let Some(sid) = session_id {
                 let seg_files: Vec<String> = {
-                    let mut stmt = self.conn.prepare("SELECT file_name FROM net_segments WHERE session_id=?")?;
+                    let mut stmt = self
+                        .conn
+                        .prepare("SELECT file_name FROM net_segments WHERE session_id=?")?;
                     let rows = stmt.query_map(params![sid], |r| r.get(0))?;
                     rows.collect::<rusqlite::Result<_>>()?
                 };
                 for fname in seg_files {
-                    if safe_opaque_filename(&fname) && fs::remove_file(self.archive_dir.join(&fname)).is_ok() {
+                    if safe_opaque_filename(&fname)
+                        && fs::remove_file(self.archive_dir.join(&fname)).is_ok()
+                    {
                         rep.files_removed += 1;
                     }
                 }
-                let n = self.conn.execute("DELETE FROM net_sessions WHERE session_id=?", params![sid])?;
+                let n = self
+                    .conn
+                    .execute("DELETE FROM net_sessions WHERE session_id=?", params![sid])?;
                 rep.sessions_affected = n as u64;
                 rep.metadata_removed = n as u64;
             } else {
@@ -998,7 +1325,9 @@ impl NetworkStore {
                     rows.collect::<rusqlite::Result<_>>()?
                 };
                 for fname in seg_files {
-                    if safe_opaque_filename(&fname) && fs::remove_file(self.archive_dir.join(&fname)).is_ok() {
+                    if safe_opaque_filename(&fname)
+                        && fs::remove_file(self.archive_dir.join(&fname)).is_ok()
+                    {
                         rep.files_removed += 1;
                     }
                 }
@@ -1038,13 +1367,23 @@ fn restrict_dir_to_current_user(dir: &Path) {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
     let user = std::env::var("USERNAME").unwrap_or_default();
-    if user.is_empty() || !user.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.')) {
+    if user.is_empty()
+        || !user
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
         return;
     }
     let grant_user = format!("{user}:(OI)(CI)F");
     let _ = Command::new("icacls")
         .arg(dir)
-        .args(["/inheritance:r", "/grant:r", "SYSTEM:(OI)(CI)F", "Administrators:(OI)(CI)F", &grant_user])
+        .args([
+            "/inheritance:r",
+            "/grant:r",
+            "SYSTEM:(OI)(CI)F",
+            "Administrators:(OI)(CI)F",
+            &grant_user,
+        ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -1134,7 +1473,15 @@ mod tests {
             quality: "ok".into(),
         };
         st.add_flow(&flow).unwrap();
-        st.add_domain("S-1", Some("F-1"), now + 5, "media.example", "sni", "terlihat").unwrap();
+        st.add_domain(
+            "S-1",
+            Some("F-1"),
+            now + 5,
+            "media.example",
+            "sni",
+            "terlihat",
+        )
+        .unwrap();
 
         // Write 5 segments forcing older ones to be overwritten while metadata remains!
         for i in 0..5 {
@@ -1146,7 +1493,12 @@ mod tests {
                 443,
                 &payload,
             );
-            st.write_packet_segment("S-1", now + i * 10, &[((now + i * 10) * 1_000_000, 1250, pkt)]).unwrap();
+            st.write_packet_segment(
+                "S-1",
+                now + i * 10,
+                &[((now + i * 10) * 1_000_000, 1250, pkt)],
+            )
+            .unwrap();
         }
         let ss = st.storage_state().unwrap();
         assert!(ss.used_bytes <= 1200);
@@ -1158,6 +1510,13 @@ mod tests {
 
         // Export available segments to PCAPNG
         let exp = dir.join("out.pcapng");
+        fs::write(&exp, b"original").unwrap();
+        let staged = st.prepare_export(&["S-1".into()], &exp, now + 60).unwrap();
+        let partial = staged.staging.0.clone();
+        assert!(partial.is_file());
+        drop(staged);
+        assert!(!partial.exists());
+        assert_eq!(fs::read(&exp).unwrap(), b"original");
         let rep = st.export_pcapng(&["S-1".into()], &exp, now + 60).unwrap();
         assert!(rep.packet_count >= 1);
         assert!(rep.skipped_segments >= 1);
@@ -1165,9 +1524,20 @@ mod tests {
 
         // Close session and test 48h expiry
         st.close_session("S-1", now + 100, "disconnected").unwrap();
-        let (exp_n, _) = st.enforce_retention_and_quota(now + 100 + PACKET_RETENTION_SECS + 1, 0).unwrap();
+        let (exp_n, _) = st
+            .enforce_retention_and_quota(now + 100 + PACKET_RETENTION_SECS + 1, 0)
+            .unwrap();
         assert!(exp_n >= 1);
-        let (_, pkt_after) = st.list_packets(Some("S-1"), "", "", now + 100 + PACKET_RETENTION_SECS + 1, 10, 0).unwrap();
+        let (_, pkt_after) = st
+            .list_packets(
+                Some("S-1"),
+                "",
+                "",
+                now + 100 + PACKET_RETENTION_SECS + 1,
+                10,
+                0,
+            )
+            .unwrap();
         assert_eq!(pkt_after, 0);
 
         // Read revocation blocks flows/domains immediately
@@ -1176,8 +1546,11 @@ mod tests {
         assert_eq!(f_rev, 0);
 
         // 30d metadata expiry removes old flows even on long sessions
-        st.enforce_retention_and_quota(now + META_RETENTION_SECS + 500, 0).unwrap();
-        let (_, d_old) = st.list_domains(None, "", now + META_RETENTION_SECS + 500, 10, 0).unwrap();
+        st.enforce_retention_and_quota(now + META_RETENTION_SECS + 500, 0)
+            .unwrap();
+        let (_, d_old) = st
+            .list_domains(None, "", now + META_RETENTION_SECS + 500, 10, 0)
+            .unwrap();
         assert_eq!(d_old, 0);
 
         let _ = fs::remove_dir_all(&dir);

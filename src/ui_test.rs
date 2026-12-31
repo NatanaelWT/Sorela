@@ -748,7 +748,23 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
             }
             74 => {
                 snapshot(&ui, "v30-tools-hub-light");
+                let mut samples=Vec::new();
+                for _ in 0..8 {
+                    let start=Instant::now();
+                    ui.invoke_navigate(16);
+                    ui.invoke_net_refresh();
+                    assert_eq!(ui.get_net_hotspot_clients(), 2);
+                    assert!(ui.get_net_hotspot_on());
+                    samples.push(start.elapsed().as_micros());
+                    ui.invoke_navigate(14);
+                }
+                let started=Instant::now();
                 ui.invoke_navigate(16);
+                let _=ui.window().take_snapshot().unwrap();
+                let elapsed=started.elapsed();
+                let out=std::path::PathBuf::from(std::env::var_os("RK_SHOTS").unwrap()).join("network-perf.txt");
+                std::fs::write(out, format!("nav_and_refresh_us={samples:?} rendered={elapsed:?}")).unwrap();
+                assert!(samples.iter().all(|v|*v<500_000));
                 ui.set_net_tab(0);
             }
             75 => {
@@ -787,6 +803,9 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                 ui.set_net_tab(2);
             }
             82 => {
+                assert_eq!(ui.get_net_hotspot_from().as_str(), "36.0 MB");
+                assert_eq!(ui.get_net_hotspot_to().as_str(), "480.0 MB");
+                assert!(ui.get_net_hotspot_since().starts_with("Gabungan sejak "));
                 snapshot(&ui, "v30-net-hotspot-dark-940");
                 ui.set_net_tab(4);
             }

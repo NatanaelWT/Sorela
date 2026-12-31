@@ -1,96 +1,94 @@
-# Laporan Implementasi — Manajemen Jaringan & Hotspot Windows di Sorela (v0.30.1)
+# Hasil pengujian Jaringan Sorela 0.30.4
 
-**Tanggal:** 30 Desember 2026 · **Cabang:** `main` · **Versi target:** `0.30.1` (dari acuan `0.29.0` / `e2e3e92c0459`)
+31 Desember 2026 · Windows x64 · Dibandingkan dengan versi 0.30.1
 
-Laporan ini melacak realisasi `RENCANA-IMPLEMENTASI.md` (keputusan **K01–K11**, **Tahap 1–6**, dan matriks penerimaan **U01–U27**) secara jujur berdasarkan hasil pengujian aktual di komputer pengembang (Windows NT `10.0.26300.0`, akun **non-admin** `ADMIN=False`, tanpa dua HP uji fisik terpasang).
+## Temuan di laptop
 
----
+- **Jendela tersendat.** Versi lama menjalankan empat proses PowerShell untuk memeriksa kemampuan Windows dan satu lagi untuk membaca hotspot. Tiga pengukuran gabungan memerlukan 2.701, 2.287 dan 2.327 milidetik. Pekerjaan itu berulang setiap dua detik pada jalur antarmuka. Dua dari empat pemeriksaan respons jendela versi lama kehabisan waktu pada 3,5 detik.
+- **Hotspot menampilkan 0/8.** Saat hotspot aktif, API tethering melaporkan nol dan tidak memberikan baris klien. Adaptor Wi-Fi Direct aktif memperlihatkan satu tetangga IPv4 yang dapat dijangkau. Pada 12 sampel awal, pembaca baru mengembalikan satu baris dan 1/8. Dalam pengujian yang lebih panjang sebelum pemeriksaan ulang ditambahkan, 55 dari 60 pembacaan menunjukkan 1/8. Pemeriksaan khusus terhadap 155 sampel berikutnya menemukan satu peralihan dari status dapat dijangkau ke `Stale` yang menurunkan hitungan sementara ke nol. Pengujian ini tidak membuka sesi perekaman atau mengubah status hotspot.
+- **Laju unggah.** Versi sebelumnya menghitung unggah sebesar 15% dari laju gabungan. Versi baru membaca masing-masing penghitung 64 bit untuk arah masuk dan keluar. Indikator ini mencakup adaptor fisik. Angka tersebut tidak mewakili volume satu HP.
+- **Respons sesudah perbaikan.** Pada jendela Sorela 0.30.2 yang sedang berjalan, 168 pemeriksaan selama delapan detik selesai tanpa kehabisan waktu. Persentil ke-95 sebesar 0,41 ms dan nilai tertinggi 0,83 ms. Pemeriksaan ini mengukur respons antrean pesan Windows. Pengukuran membuka tab tercantum terpisah di bawah.
+- **Trafik hotspot.** Pada 0.30.3, tab Hotspot menampilkan total data dari perangkat dan ke perangkat sejak awal pengamatan. Pengujian langsung mendapati penghitung kedua arah pada adaptor Wi-Fi Direct. Nilai mencakup semua perangkat dan lalu lintas lokal pada adaptor itu. Sorela menyimpan total ini di memori dan menyertakan jumlah serta durasi pengamatan dalam ringkasan AI bila akses diizinkan.
 
-## 1. Matriks Kemampuan Tahap 1 (Lingkungan Uji Aktual)
+## Cara kerja dan batas deteksi
 
-| Kemampuan | Status | Bukti / Catatan Aktual |
+Jendela mengirim permintaan tanpa menunggu Windows. Pembacaan status, komunikasi layanan dan pencarian riwayat memakai pekerja terpisah. Bila pembacaan sebelumnya masih berjalan, penyegaran berkala tidak ditumpuk. Hasil riwayat dengan filter, generasi sesi atau izin yang sudah berubah diabaikan.
+
+Saat hotspot menyala, Sorela mencocokkan daftar klien WinRT dengan [tabel tetangga Windows](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/nf-netioapi-getipnettable2). Jalur tambahan ini hanya dipakai bila ada satu adaptor virtual hotspot aktif dengan alamat gateway privat yang sesuai. Entri dari jaringan utama, alamat lokal, multicast, broadcast dan entri usang diabaikan. Sorela tidak mengirim permintaan ke perangkat untuk mendeteksi keberadaannya.
+
+Untuk mengurangi kedipan angka ke nol, pekerja latar belakang memeriksa kembali hasil kosong bila sebelumnya hanya ada tamu yang terdeteksi lewat adaptor. Jeda pemeriksaan bertahap berjumlah maksimal 1,95 detik di luar waktu respons Windows. Angka hanya dipulihkan jika ada bukti baru. Saat hotspot mati, adaptor tidak terverifikasi atau sudah ada izin maupun dialog izin, pemeriksaan ini dilewati. Jeda pengamatan memutus kelanjutan izin sekalipun HP yang sama muncul kembali. Saat Windows belum dapat memastikan perangkat masih ada, Sorela tidak menganggap entri lama sebagai perangkat aktif.
+
+**Terdeteksi** berarti ada bukti lokal dari adaptor. Perangkat yang diam dapat hilang dari daftar atau terlambat hilang setelah putus. Nama HP tidak selalu diberikan Windows. Alamat IP dan MAC membantu pengguna mengenali perangkat. Identitas yang meragukan tidak cukup untuk memulai perekaman detail. Status **Izin tercatat** menunjukkan keputusan pengguna untuk sambungan saat itu.
+
+Pada pengujian 0.30.3 selanjutnya, adaptor hotspot tetap aktif. Windows memberi status `Incomplete` dan penghitung byte yang diterima tidak bertambah dalam 23 interval pengamatan. Versi tersebut menampilkan 0/8. Hasil tersebut tidak memastikan apakah HP terputus atau sedang diam. Tidak ada tindakan menyalakan ulang hotspot atau memutus perangkat selama pengujian.
+
+Mulai 0.30.4, bila satu-satunya bukti adalah entri privat dengan alamat perangkat yang valid tetapi berstatus `Incomplete` atau `Stale`, jumlah klien ditampilkan sebagai **Belum terbaca**. Sorela tidak membuat baris perangkat atau izin dari entri itu. Dalam pemeriksaan berikutnya, Windows melaporkan `Unreachable` dalam 24 sampel, tanpa pertambahan byte dari perangkat. Angka saat itu 0/8. Belum ada konfirmasi dari sisi HP mengenai status Wi-Fi pada saat pemeriksaan tersebut.
+
+Kartu **Dari perangkat** memakai selisih byte yang diterima adaptor hotspot. **Ke perangkat** memakai selisih byte yang dikirim adaptor. Sampel pertama menetapkan titik awal. Tanda **—** berarti selisih belum dapat diukur. Pengukuran dimulai ulang saat hotspot mati, adaptor berubah, nilai penghitung mundur atau jeda antarsampel melewati enam detik. Membuka tab setelah hotspot dinyalakan tidak memulihkan jumlah byte sebelum pengamatan pertama.
+
+## Bukti dan keterbatasan
+
+| Aspek | Bukti yang tersedia | Batas |
 | --- | --- | --- |
-| Windows version | Terverifikasi | `Microsoft Windows NT 10.0.26300.0` |
-| Hak shell saat pengujian | Non-admin | `ADMIN=False` — layanan admin tidak dipasang paksa tanpa UAC pengguna |
-| Packet Monitor (`PktMon.exe`) | Tersedia | `C:\WINDOWS\system32\PktMon.exe` terdeteksi |
-| Wireshark (`tshark.exe`) | Tersedia | `C:\Program Files\Wireshark\tshark.exe` terdeteksi (siap memvalidasi berkas `.pcapng`) |
-| WinRT Mobile Hotspot API | Tersedia | `NetworkOperatorTetheringManager` mengembalikan status aktual `STATE=Off CLIENTS=0 MAX=8` |
-| Adaptor fisik / virtual | Terdeteksi | `Wi-Fi` (`Intel(R) Wi-Fi 6 AX201 160MHz`, Up, 144.4 Mbps), `Local Area Connection* 10` (Wi-Fi Direct Virtual Adapter #2), `vEthernet (WSL)`, `Tailscale`, `TAP-Windows Adapter V9` |
-| Tabel koneksi laptop (`GetExtendedTcpTable` / `GetExtendedUdpTable`) | Lulus (non-admin) | Membaca socket TCP/UDP lokal beserta PID/nama proses tanpa menebak proses UDP tak terbaca |
-| Pemisahan trafik tamu hotspot di sumber (`PktMon`) | **Belum diuji (fisik)** | Gate keamanan (`build_scoped_pktmon_filters`) **memblokir** perekaman detail klien hotspot sampai verifikasi 2 HP fisik + layanan admin selesai |
+| Antarmuka | Simulasi Slint menghasilkan 83 gambar. Delapan pengukuran buka dan segarkan membutuhkan 1,265–3,382 ms untuk pemrosesan perintah pada 0.30.3. Satu pengukuran hingga penggambaran mengambil 49,21 ms. | Data simulasi. Waktu penggambaran berbeda dari waktu menunggu sampel Windows. |
+| Pencarian riwayat | Uji 100.000 koneksi rekaan dan 501 permintaan filter berturut-turut. Hanya pencarian pertama dan terakhir dijalankan. Hasil terakhir memuat 120 baris sesuai filter. Waktu terlama untuk mengirim permintaan atau memeriksa hasil sebesar 0,161 ms. | Pekerjaan latar belakang selesai dalam 677 ms pada mesin ini. Durasi dapat berubah mengikuti ukuran basis data dan beban komputer. |
+| Pemantauan laptop | Pengaturan awal mati. Sesi laptop berizin menyimpan sampel TCP IPv4 dan IPv6 dan selisih penghitung adaptor saat hotspot terkonfirmasi mati. Pengujian basis data menolak penulisan terlambat dan mencegah penghitungan ganda. | Koneksi singkat dapat luput di antara sampel. Penguraian IPv6 dan penyamaran alamat dengan port diuji menggunakan data rekaan. Saat hotspot menyala atau status belum diketahui, pencatatan laptop dijeda untuk menghindari atribusi trafik tamu. |
+| Izin dan sesi | Uji sambung ulang, cabut izin, penutupan sesi, perubahan identitas, dan waktu deteksi awal. Tombol X mempertahankan sesi berjalan bila ikon tray tersedia. Keluar penuh mengakhiri sesi. | Belum diuji dengan dua HP fisik atau melalui siklus tidur pada perangkat ini. |
+| Layanan | Versi 0.30.4 diuji melalui dua rangkaian masing-masing 22 permintaan serta pemeriksaan langsung dari akun biasa ke layanan Windows. Pengujian 0.30.3 mengulangi 33 permintaan berurutan sebanyak 20 kali. Saat pipa lokal belum siap, aplikasi mencoba membuka koneksi kembali sebelum mengirim isi permintaan. Layanan menolak permintaan tanpa izin dan pemisahan yang belum terbukti. Sesi uji terbatas berakhir sendiri sebelum permintaan berikutnya saat detak aplikasi tidak diterima. | Layanan 0.30.4 terpasang dan berjalan dengan jenis mulai Manual. Pembaruan, pemulihan dan pencopotan melalui Windows Service Control Manager belum diuji. |
+| Arsip dan analisis | Uji kuota kecil, masa simpan, pembacaan HEX, pencabutan hak baca dan ekspor. Ekspor berjalan di latar belakang. Uji pembatalan karena perubahan izin mempertahankan berkas tujuan sebelumnya, menolak ekspor bersamaan dan membersihkan berkas sementara. Tiga paket rekaan dibuka ulang di tshark dengan panjang terekam 63, 63 dan 31 byte. | Kuota 10 GB belum diuji penuh. Sumber paket langsung, pengukuran per HP dan pencatatan otomatis domain dari trafik nyata belum tersedia. |
+| Asisten AI | Alat baca memeriksa izin. Ringkasan disamarkan. Cuplikan yang disetujui dikirim terpisah dari riwayat, tanpa putaran alat lanjutan atau percobaan ulang otomatis. | Enam pengujian lokal menyimulasikan format OpenAI, Gemini, dan Anthropic dengan HTTP 200 dan 503. Setiap kasus menerima satu permintaan tanpa riwayat lama. Layanan AI eksternal tidak dihubungi. |
 
----
+## Hubungan aplikasi dan layanan pada 0.30.4
 
-## 2. Peta Modul yang Diimplementasikan
+Sebelumnya, aplikasi hanya memeriksa versi layanan dan mengirim tanda aktif. Sekarang aplikasi memakai protokol versi 2. Setelah sesi laptop tersimpan dan izin berlaku, aplikasi meminta layanan memulai satu sesi terbatas. Status **sesi laptop** baru muncul setelah layanan memberikan ID sesi. Layanan tidak menerima tanda aktif dari instans lain atau untuk sesi lama. Pengguna yang mencabut akses saat pemeriksaan awal masih berlangsung membatalkan permintaan mulai yang tertunda.
 
-| Modul | Peran & Kepatuhan |
+Uji melalui 22 permintaan lokal ke proses terpisah memeriksa keadaan sebelum izin, mulai, perpanjangan, penolakan kendali dari instans lain, penggantian sesi, penonaktifan, dan keluar aplikasi. Tiga sesi uji ditutup dengan alasan `session_changed`, `user_disabled`, dan `app_exit`. Dalam uji terpisah, layanan menolak permintaan tanpa izin dan pemisahan tamu yang belum terbukti. Sesi yang tidak lagi memperoleh tanda aktif sudah ditutup di basis data layanan sebelum permintaan berikutnya.
+
+Pengujian kedua menghubungkan pengelola desktop dengan proses layanan rilis melalui pipa lokal khusus uji. Pengujian mengaktifkan pemantauan pada basis data rekaan tanpa menjalankan pembaca koneksi. Dua kali mengaktifkan pemantauan tetap menghasilkan satu sesi. Ketiga sesi pada proses layanan ditutup dengan alasan `user_disabled`, `read_revoked`, dan `app_exit`. Saat proses layanan uji berakhir dengan sesi masih aktif, catatan ditutup dengan alasan `service_shutdown`.
+
+Layanan menyimpan status sesi terbatas. Aplikasi desktop masih mengumpulkan metadata TCP laptop dan selisih byte adaptor sesuai izin. Penyimpanan paket langsung belum aktif. Ketika layanan tidak ada, pemantauan lokal tetap dapat dipakai sesuai batas di atas. Dengan persetujuan pengguna, layanan 0.30.4 dipasang melalui Windows Service Control Manager. Hasil verifikasi pada laptop ini meliputi hal berikut.
+
+- Layanan `SorelaNetworkService` berstatus **Running** dengan jenis mulai **Manual** dan pemilik pipa sesuai akun Windows pengguna. Checksum SHA-256 aplikasi serta layanan terpasang cocok dengan hasil build.
+- Akun biasa dapat memeriksa versi dan status melalui pipa lokal. Layanan menolak protokol lama dan menolak permintaan tanpa persetujuan dengan kode `consent_required`.
+- Pada satu putaran berisi 20 permintaan baca lokal, median waktu balasan 5,83 ms dan waktu maksimum 6,11 ms. Jumlah sesi aktif tetap nol sebelum dan sesudah pengujian. Tidak ada lalu lintas pengguna yang direkam dalam pengujian ini.
+- Jenis mulai Manual berarti layanan perlu dijalankan kembali setelah Windows dimulai ulang. Pemasangan tidak mengubah preferensi mulai otomatis aplikasi desktop.
+
+## Hasil uji rilis
+
+Pada 0.30.4, sebanyak 94 pengujian otomatis lulus, terdiri atas 81 pengujian aplikasi dan 13 pengujian layanan. Pemeriksaan langsung Windows dijalankan terpisah karena hasilnya mengikuti perangkat yang tersedia. Uji pemeriksaan ulang membuktikan bahwa angka nol permanen tetap nol, sedangkan angka satu hanya kembali setelah ada pembacaan baru. Pengujian dengan pergantian keadaan Windows yang dikendalikan pada HP fisik masih diperlukan untuk memastikan hasil pada seluruh siklus sambung ulang.
+
+## Mengulangi pemeriksaan
+
+Gunakan direktori build dan direktori uji yang terpisah dari data pengguna. Perintah berikut dijalankan dari akar proyek.
+
+```powershell
+$env:CARGO_TARGET_DIR = Join-Path $env:LOCALAPPDATA 'SorelaBuild\target'
+cargo test --release --locked
+cargo test --release --locked -- --ignored --nocapture --test-threads=1
+.\scripts\network-service.ps1 -Action Status
+.\scripts\network-service.ps1 -Action Verify
+```
+
+Pengujian bertanda `ignored` di atas membaca status perangkat secara lokal dan mencetak jumlah serta waktu. Jalankan hanya pada komputer uji yang diizinkan. Untuk inspeksi tampilan gunakan fitur `ui-test` dengan direktori `RK_SHOTS` tersendiri. Bangun kembali versi produksi tanpa fitur tersebut sebelum mengganti aplikasi pengguna.
+
+Verifikasi biner memeriksa checksum bila tersedia, hasil pemeriksaan mandiri, kesiapan basis data sementara, dan kecocokan protokol. Pengujian menolak checksum yang sengaja dibuat salah. Skrip pemasangan memerlukan administrator. Tindakan `Install` mendaftarkan layanan dengan jenis mulai manual dan menjalankannya untuk sesi Windows saat itu. Tindakan `Update` mempertahankan pemilik dan keadaan berjalan kecuali administrator memilih pemilik lain secara eksplisit. Layanan yang berjalan tetap memerlukan izin pemantauan aplikasi. Pemasangan telah diuji pada SCM asli. Pembaruan dan pemulihan belum dijalankan di laptop ini.
+
+## Peta kode
+
+| Modul | Fungsi |
 | --- | --- |
-| [`src/network/core.rs`](../../src/network/core.rs) | Kontrak protokol IPC berversi (`NETWORK_PROTO_VERSION = 1`), kuota `10_000_000_000` B (10 GB desimal), retensi `48 jam` / `30 hari`, timeout heartbeat `5 dtk`, validasi MAC/IP/nama berkas buram, dan estimasi durasi arsip (K08). |
-| [`src/network/pcapng.rs`](../../src/network/pcapng.rs) | Penulis/pembaca **PCAPNG** murni Rust (SHB, IDB, EPB), *parser* pasif IPv4/IPv6/TCP/UDP/DNS/TLS SNI (tanpa sertifikat/MITM), deteksi `Terpotong`, *HEX dump* gaya Wireshark, dan ekspor rentang tersedia (K09). |
-| [`src/network/store.rs`](../../src/network/store.rs) | Database **`network.sqlite3`** terpisah dari `sorela.sqlite3` dengan foreign key, indeks pencarian, segmen buram (`sorela-net-archive/seg-*.sng`), penimpaan otomatis tertua (10 GB), retensi 48 jam & 30 hari per pengamatan, *crash recovery* tanpa menghidupkan izin lama, `read_revoked`, agregasi lokal, ekspor PCAPNG, dan penghapusan terkontrol (K08, K09). |
-| [`src/network/sessions.rs`](../../src/network/sessions.rs) | Mesin status sesi & persetujuan: default laptop mati, auto-start maks. 1 sesi saat peluncuran jika aktif, tombol berhenti tidak restart saat buka tray, `connection_id` ephemereal baru tiap sambung ulang, pencabutan/hotspot mati/heartbeat > 5 dtk mengakhiri sesi (K01–K07). |
-| [`src/network/windows_net.rs`](../../src/network/windows_net.rs) | Probe kemampuan Windows nyata, status/kontrol Mobile Hotspot via WinRT + pintasan `ms-settings:network-mobilehotspot`, `GetExtendedTcpTable`/`GetExtendedUdpTable`, dan *isolation gate* `pktmon` (K01, K03, K04). |
-| [`src/network/ipc.rs`](../../src/network/ipc.rs) | Named pipe Windows (`PIPE_REJECT_REMOTE_CLIENTS` + SDDL hanya `SYSTEM`, `Administrators`, dan SID pengguna pemilik) dengan batas frame `4 MiB` (K07). |
-| [`src/network/disclosure.rs`](../../src/network/disclosure.rs) | Alias sementara (`Laptop`, `HP A`, ...), penyamaran IPv4/IPv6/MAC/URL/domain/kredensial/hex, pembungkus anti *prompt injection* `[DATA_TAK_TEPERCAYA]`, persetujuan satu kali terikat `(provider, model, endpoint, snippet_hash, access_gen)` (K10, K11). |
+| [`src/network/core.rs`](../../src/network/core.rs) | Kontrak protokol IPC berversi (`NETWORK_PROTO_VERSION = 2`), kuota `10_000_000_000` B (10 GB desimal), retensi `48 jam` / `30 hari`, timeout heartbeat `5 dtk`, validasi MAC/IP/nama berkas buram, dan estimasi durasi arsip. |
+| [`src/network/pcapng.rs`](../../src/network/pcapng.rs) | Penulis/pembaca **PCAPNG** murni Rust (SHB, IDB, EPB), *parser* pasif IPv4/IPv6/TCP/UDP/DNS/TLS SNI (tanpa sertifikat/MITM), deteksi `Terpotong`, *HEX dump* gaya Wireshark, dan ekspor rentang tersedia. |
+| [`src/network/store.rs`](../../src/network/store.rs) | Database **`network.sqlite3`** terpisah dari `sorela.sqlite3` dengan foreign key, indeks pencarian, segmen buram (`sorela-net-archive/seg-*.sng`), penimpaan otomatis tertua (10 GB), retensi 48 jam & 30 hari per pengamatan, *crash recovery* tanpa menghidupkan izin lama, `read_revoked`, agregasi lokal, ekspor PCAPNG, dan penghapusan terkontrol. |
+| [`src/network/sessions.rs`](../../src/network/sessions.rs) | Sesi laptop dimulai saat peluncuran bila sudah diaktifkan. Membuka tray setelah berhenti tidak memulai sesi baru. Tiap sambungan ulang mendapat identitas baru. Pencabutan izin, hotspot mati atau hilangnya detak aplikasi mengakhiri sesi terkait. |
+| [Pemeriksaan Windows](../../src/network/windows_net.rs), [hotspot](../../src/network/hotspot.rs), [adaptor](../../src/network/interfaces.rs) | API WinRT, daftar koneksi dan tabel tetangga Windows. Deteksi lewat adaptor terbatas pada jaringan privat hotspot yang teridentifikasi. |
+| [Pekerja latar belakang](../../src/network/worker.rs) | Pemeriksaan berkala, komunikasi layanan, pembacaan riwayat sesuai tab dan pencatatan metadata ketika diizinkan. |
+| [Pengendali sesi layanan](../../src/network/service_link.rs) | Urutan pemeriksaan, mulai, perpanjangan dan berhenti. Membatalkan permintaan yang tertinggal saat izin berubah. |
+| [`src/network/ipc.rs`](../../src/network/ipc.rs) | Named pipe Windows (`PIPE_REJECT_REMOTE_CLIENTS` + SDDL untuk `SYSTEM` dan SID pengguna pemilik) dengan batas frame `4 MiB`. |
+| [`src/network/disclosure.rs`](../../src/network/disclosure.rs) | Alias sementara (`Laptop`, `HP A`, ...), penyamaran IPv4/IPv6/MAC/URL/domain/kredensial/hex, pembungkus anti *prompt injection* `[DATA_TAK_TEPERCAYA]`, persetujuan satu kali terikat `(provider, model, endpoint, snippet_hash, access_gen)`. |
 | [`src/network/mod.rs`](../../src/network/mod.rs) | Koordinator desktop (`NetworkManager`) dengan mode nyata & simulasi deterministik untuk `ui-test`. |
 | [`src/bin/sorela-network-service.rs`](../../src/bin/sorela-network-service.rs) | Biner layanan pendamping terpisah (`--version`, `--check`, `--selftest`, `--run-pipe`, `--service`). |
-| [`scripts/network-service.ps1`](../../scripts/network-service.ps1) | Skrip admin (`Status`, `Install`, `Update`, `Rollback`, `Uninstall`, `-RemoveData`) ke `C:\Program Files\Sorela\NetworkService` dengan ACL admin-only dan pemulihan otomatis bila selftest gagal. |
+| [`scripts/network-service.ps1`](../../scripts/network-service.ps1) | Skrip admin (`Status`, `Verify`, `Install`, `Update`, `Rollback`, `Uninstall`, `-RemoveData`) ke `C:\Program Files\Sorela\NetworkService` dengan pembatasan akses data, verifikasi biner dan pemulihan jika pembaruan gagal. |
 | [`ui/network.slint`](../../ui/network.slint), [`ui/tools_hub.slint`](../../ui/tools_hub.slint), [`ui/ai.slint`](../../ui/ai.slint), [`ui/app.slint`](../../ui/app.slint) | Halaman **Jaringan** (indeks `16`, kartu ke-5 di Alat Desktop), 7 tab (**Ringkasan, Koneksi, Hotspot, Perangkat, Aktivitas web, Packet Analyzer, Riwayat**), modal izin perangkat, modal pratinjau AI satu kali, modal hapus rekaman, dan kontrol privasi `Akses Jaringan (baca)`. |
-| [`src/native.rs`](../../src/native.rs) | Tooltip & menu tray: indikator sesi jaringan aktif, **`Buka Jaringan`**, dan **`Hentikan perekaman`** (tidak mematikan hotspot) (K06). |
-| [`src/ai.rs`](../../src/ai.rs), [`src/main.rs`](../../src/main.rs) | 5 alat baca saja (`network_overview`, `network_usage`, `network_search`, `network_packet`, `network_evidence`), penyaringan path arsip dari ringkasan Ruang Disk, dan penyamaran riwayat/prompt sebelum dikirim ke penyedia eksternal (K10, K11). |
-
----
-
-## 3. Penelusuran Keputusan K01–K11
-
-| ID | Status | Ringkasan Bukti |
-| --- | --- | --- |
-| K01 | Lulus (arsitektur & simulasi) | Laptop dan klien hotspot dipisah lewat `SourceKind`; pemetaan koneksi laptop berjalan walau hotspot mati. |
-| K02 | Lulus | `Settings.network_monitor_enabled` default `false`; auto-start maks. 1 sesi/peluncuran; tidak menyentuh kunci autostart Windows. |
-| K03 | Lulus (API/probe), Terbatas (live toggle belum dijalankan paksa) | Probe WinRT `NetworkOperatorTetheringManager` mengembalikan status nyata + pintasan Pengaturan Windows tersedia. |
-| K04 | Lulus | Dialog konfirmasi izin manual wajib per sambungan; tamu tampil `Dasar` tanpa rekaman detail. |
-| K05 | Lulus (unit & simulasi) | `connection_id` baru tiap sambung ulang; putus/cabut/hotspot mati mengakhiri sesi; uji unit memvalidasi penolakan dialog usang. |
-| K06 | Lulus | Polling & heartbeat terpisah dari visibilitas UI / Sorela Island; tray memuat `Buka Jaringan` + `Hentikan perekaman`; keluar penuh menghentikan semua sesi. |
-| K07 | Lulus (biner & IPC ACL), Belum dipasang ke SCM | `sorela-network-service.exe` terpisah + named pipe SDDL + `PIPE_REJECT_REMOTE_CLIENTS` + skrip admin `network-service.ps1`. |
-| K08 | Lulus (unit) | Kuota 10 GB desimal menimpa segmen tertua sambil menjaga metadata; retensi 48 jam pascasesi dan 30 hari per pengamatan teruji. |
-| K09 | Lulus (unit & `tshark`) | Tampilan protokol + HEX + label `Terpotong`; ekspor PCAPNG nyata dan diverifikasi kompatibel dengan `tshark`. |
-| K10 | Lulus (unit & UI) | 5 alat baca saja di semua mode chat (`Agent`/`Plan`/`Ask`) + rujukan bukti + hitungan lokal (480 / 600 MB = 80%). |
-| K11 | Lulus (unit & UI) | Penyamaran otomatis prompt/riwayat/tool ke API eksternal + modal pratinjau satu kali terikat tujuan/model/hash/access_gen. |
-
----
-
-## 4. Matriks Penerimaan U01–U27
-
-| Uji | Status | Catatan |
-| --- | --- | --- |
-| U01–U02 | Terbatas | Status WinRT nyata terverifikasi (`STATE=Off`); pintasan Pengaturan Windows aktif. Toggle hidup/mati terhadap klien fisik belum dijalankan otomatis agar tidak mengganggu koneksi pengguna. |
-| U03–U04 | Lulus | Teruji di `sessions::tests::laptop_autostart_and_stop_do_not_double_or_restart`. |
-| U05–U06 | Lulus | Teruji di `sessions::tests::hotspot_reconnect_and_revoke_never_inherit_consent` + modal izin UI. |
-| U07 | Terbatas (fisik Belum diuji) | *Gate* `build_scoped_pktmon_filters` memblokir perekaman klien saat pemisahan tamu belum terverifikasi. Uji fisik 2 HP wajib sebelum mengaktifkan `hotspot_isolation_verified`. |
-| U08 | Lulus (unit) | `handle_network_uncertainty` mengakhiri sesi hotspot dan mewajibkan konfirmasi ulang. |
-| U09 | Lulus (unit & UI) | Mematikan hotspot mengakhiri sesi klien sambil mempertahankan status laptop (`ui-test` memverifikasi tombol `Hentikan perekaman` menjaga hotspot tetap ON). |
-| U10–U12 | Lulus (arsitektur, unit, & E2E Named Pipe) | Tray + `heartbeat_timeout` 5 dtk + uji E2E lintas proses `sorela-network-service.exe --run-pipe` (`PIPE=SorelaNetwork-742c7cf99ff6beb7 EXIT=0`, menolak `consent_required` dan `isolation_unverified`) + SCM dispatcher (`--service`). Uji kill paksa lintas akun admin menunggu instalasi SCM. |
-| U13–U14 | Lulus (unit) | `pcapng::tests` menguji panjang asli vs terpotong, IP/port/proto/encrypted, HEX dump, dan catatan batas DNS/HTTPS. |
-| U15–U18 | Lulus (unit & `tshark`) | Penimpaan kuota bergulir (uji deterministik kuota kecil), batas 48 jam & 30 hari, `read_revoked`, pemulihan crash, dan ekspor PCAPNG terverifikasi. |
-| U19–U23 | Lulus (unit & UI) | Matematika 480/600 MB = 80%, isolasi `[DATA_TAK_TEPERCAYA]`, penyamaran IP/MAC/domain/token, persetujuan satu kali & invalidasi, penyaringan arsip dari Ruang Disk. |
-| U24 | Lulus (unit) | `revoke_read_access` langsung memblokir kueri `flows`/`domains`/paket & membatalkan `pending_disclosure` lewat `access_gen`. |
-| U25 | Lulus (`ui-test` + QA visual) | Teruji pada `940×644` Dark dan `1280×720` Light. |
-| U26 | Belum diuji (admin) | Skrip `scripts/network-service.ps1` sudah dibuat lengkap (`Install`/`Update`/`Rollback`/`Uninstall`), belum dieksekusi karena shell non-admin (`ADMIN=False`). |
-| U27 | Lulus | `cargo test` (`77/77 PASS`) + `ui-test` (`ui-v300b`) + E2E Named Pipe + `tshark.exe` + `build-release.ps1` (`0 warning`, `0 error`) membangun `Sorela.exe` & `sorela-network-service.exe`. |
-
----
-
-## 5. Cara Mengaktifkan Layanan & Uji Fisik Berikutnya
-
-1. **Jalankan tanpa layanan admin (langsung bisa dipakai sekarang):** buka **Alat → Jaringan** untuk melihat status Mobile Hotspot Windows, koneksi TCP/UDP laptop lokal, serta seluruh alur manajemen/AI.
-2. **Pasang layanan terpisah (opsional, butuh PowerShell Administrator):**
-   ```powershell
-   .\scripts\network-service.ps1 -Action Install
-   .\scripts\network-service.ps1 -Action Status
-   ```
-3. **Copot layanan atau rollback kapan saja:**
-   ```powershell
-   .\scripts\network-service.ps1 -Action Rollback
-   .\scripts\network-service.ps1 -Action Uninstall
-   ```
-4. **Sisa validasi perangkat keras:** lakukan uji fisik dengan **2 HP** (1 berizin, 1 tamu) pada adaptor `Wi-Fi` & `Microsoft Wi-Fi Direct Virtual Adapter #2` untuk memverifikasi isolasi sumber `PktMon` sebelum mengubah `hotspot_isolation_verified` menjadi `true`.
+| [`src/native.rs`](../../src/native.rs) | Menu tray menampilkan indikator sesi jaringan aktif, **`Buka Jaringan`**, dan **`Hentikan perekaman`** (tidak mematikan hotspot). |
+| [`src/ai.rs`](../../src/ai.rs), [`src/main.rs`](../../src/main.rs) | 5 alat baca saja (`network_overview`, `network_usage`, `network_search`, `network_packet`, `network_evidence`), penyaringan path arsip dari ringkasan Ruang Disk, dan penyamaran riwayat/prompt sebelum dikirim ke penyedia eksternal. |

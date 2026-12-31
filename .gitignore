@@ -3,6 +3,8 @@
 /RuangKerja.exe
 /Sorela.exe
 /Sorela.exe.sha256
+/sorela-network-service.exe
+/sorela-network-service.exe.sha256
 *.db*
 *.sqlite*
 *.log

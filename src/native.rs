@@ -200,17 +200,18 @@ impl Native {
             }
             fill(&mut d.szTip, "Sorela • Klik untuk membuka");
             self.tray_ok = Shell_NotifyIconW(NIM_ADD, &d) != 0;
+            NET_ACTIVE_SESSIONS.store(0, Ordering::Relaxed);
         }
     }
     pub fn set_network_indicator(&self, active_sessions: u32) {
-        NET_ACTIVE_SESSIONS.store(active_sessions, Ordering::Relaxed);
-        if !self.tray_ok {
+        let previous=NET_ACTIVE_SESSIONS.swap(active_sessions,Ordering::Relaxed);
+        if previous==active_sessions || !self.tray_ok {
             return;
         }
         let mut d = self.nid();
         d.uFlags = NIF_TIP;
         let tip = if active_sessions > 0 {
-            format!("Sorela • Merekam {active_sessions} sesi jaringan")
+            format!("Sorela • {active_sessions} sesi jaringan aktif")
         } else {
             "Sorela • Klik untuk membuka".to_string()
         };

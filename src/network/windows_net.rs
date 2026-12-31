@@ -4,13 +4,18 @@
 
 #![allow(dead_code)]
 
-use crate::network::core::{AdapterInfo, Capabilities, FlowView, HotspotState, HotspotStatusView, NETWORK_APP_VERSION, NETWORK_PROTO_VERSION, SourceKind};
+use crate::network::core::{
+    AdapterInfo, Capabilities, FlowView, HotspotState, HotspotStatusView, NETWORK_APP_VERSION,
+    NETWORK_PROTO_VERSION, SourceKind,
+};
 #[cfg(not(feature = "ui-test"))]
 use std::path::Path;
-use std::process::{Command, Stdio};
-
-#[cfg(target_os = "windows")]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(all(target_os = "windows", not(feature = "ui-test")))]
+#[path = "hotspot.rs"]
+mod hotspot;
+#[cfg(all(target_os = "windows", not(feature = "ui-test")))]
+#[path = "interfaces.rs"]
+pub mod interfaces;
 
 /// Probe real Windows runtime capabilities (read-only, zero elevation, zero packet sniffing).
 pub fn probe_capabilities(service_connected: bool) -> Capabilities {
@@ -19,19 +24,22 @@ pub fn probe_capabilities(service_connected: bool) -> Capabilities {
         let pktmon_available = Path::new(r"C:\Windows\System32\PktMon.exe").exists()
             || Path::new(r"C:\WINDOWS\system32\PktMon.exe").exists();
         let tshark_available = Path::new(r"C:\Program Files\Wireshark\tshark.exe").exists();
-        let is_admin = check_is_admin();
+        let is_admin = unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 };
         let win_ver = query_windows_version();
-        let adapters = query_adapters();
-        let winrt_ok = check_winrt_tethering_available();
+        let adapters = interfaces::adapters();
+        let winrt_ok = hotspot::read_or_change(None).is_ok();
 
         let mut limitations = Vec::new();
-        if !is_admin && !service_connected {
+        if !service_connected {
             limitations.push("Sorela Network Service belum terpasang atau tidak terhubung (berjalan sebagai pengguna biasa).".into());
         }
         if !pktmon_available {
-            limitations.push("Packet Monitor (PktMon.exe) tidak ditemukan pada instalasi Windows ini.".into());
+            limitations.push(
+                "Packet Monitor (PktMon.exe) tidak ditemukan pada instalasi Windows ini.".into(),
+            );
         }
-        limitations.push("Pemisahan trafik tamu hotspot pada adaptor Wi-Fi Direct belum terverifikasi di perangkat fisik (butuh 2 HP uji + layanan admin).".into());
+        limitations
+            .push("Perekaman paket belum aktif. Pemisahan trafik tamu perlu diverifikasi.".into());
         limitations.push("Konten HTTPS terenkripsi tidak dapat dibaca; nama aplikasi di HP tidak ditebak tanpa bukti.".into());
 
         Capabilities {
@@ -46,9 +54,9 @@ pub fn probe_capabilities(service_connected: bool) -> Capabilities {
             hotspot_control: winrt_ok,
             client_list: winrt_ok,
             laptop_connections: true,
-            laptop_capture: pktmon_available && (is_admin || service_connected),
+            laptop_capture: false,
             hotspot_isolation_verified: false, // Honest: requires live 2-phone Stage 1 test!
-            full_packet_capture: pktmon_available && (is_admin || service_connected),
+            full_packet_capture: false,
             pcapng_export: true,
             adapters,
             limitations,
@@ -109,11 +117,19 @@ pub fn build_scoped_pktmon_filters(
             has_scope = true;
         }
         if !has_scope {
-            return Err("Identitas MAC/IP perangkat tidak tersedia untuk membatasi filter di sumber.".into());
+            return Err(
+                "Identitas MAC/IP perangkat tidak tersedia untuk membatasi filter di sumber."
+                    .into(),
+            );
         }
         return Ok(args);
     }
-    Ok(vec!["start".into(), "--capture".into(), "--pkt-size".into(), "0".into()])
+    Ok(vec![
+        "start".into(),
+        "--capture".into(),
+        "--pkt-size".into(),
+        "0".into(),
+    ])
 }
 
 pub fn open_windows_hotspot_settings() {
@@ -143,6 +159,7 @@ pub fn query_hotspot_status() -> HotspotStatusView {
     #[cfg(any(not(target_os = "windows"), feature = "ui-test"))]
     {
         return HotspotStatusView {
+            counters: None,
             state: Some(HotspotState::Off),
             state_raw: "Off".into(),
             client_count: Some(0),
@@ -154,137 +171,27 @@ pub fn query_hotspot_status() -> HotspotStatusView {
     }
     #[cfg(all(target_os = "windows", not(feature = "ui-test")))]
     {
-        let script = r#"
-$ErrorActionPreference='Stop'
-Add-Type -AssemblyName System.Runtime.WindowsRuntime
-$cp=[Windows.Networking.Connectivity.NetworkInformation,Windows.Networking.Connectivity,ContentType=WindowsRuntime]::GetInternetConnectionProfile()
-if($null -eq $cp){ @{ok=$false;state='Unknown';reason='Tidak ada profil koneksi internet aktif.'} | ConvertTo-Json -Compress; exit 0 }
-$tm=[Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager,Windows.Networking.NetworkOperators,ContentType=WindowsRuntime]::CreateFromConnectionProfile($cp)
-$cl=@()
-foreach($c in $tm.GetTetheringClients()){
-  $cl += @{ name=$c.HostNames -join ', '; mac=$c.MacAddress }
-}
-@{ok=$true;state=$tm.TetheringOperationalState.ToString();count=[int]$tm.ClientCount;max=[int]$tm.MaxClientCount;clients=$cl} | ConvertTo-Json -Compress -Depth 4
-"#;
-        match run_ps(script) {
-            Ok(out) => parse_hotspot_json(&out),
-            Err(e) => HotspotStatusView {
-                state: Some(HotspotState::Unknown),
-                state_raw: "Unknown".into(),
-                client_count: None,
-                max_clients: None,
-                control_supported: false,
-                reason: e,
-                clients: Vec::new(),
-            },
-        }
+        hotspot::read_or_change(None).unwrap_or_else(|reason| HotspotStatusView {
+            state: Some(HotspotState::Unknown),
+            state_raw: "Unknown".into(),
+            reason,
+            ..Default::default()
+        })
     }
 }
 
 pub fn set_hotspot_enabled(enable: bool) -> Result<HotspotStatusView, String> {
-    #[cfg(any(not(target_os = "windows"), feature = "ui-test"))]
+    #[cfg(feature = "ui-test")]
     {
-        return Ok(HotspotStatusView {
-            state: Some(if enable { HotspotState::On } else { HotspotState::Off }),
-            state_raw: if enable { "On" } else { "Off" }.into(),
-            client_count: Some(0),
-            max_clients: Some(8),
-            control_supported: true,
-            reason: String::new(),
-            clients: Vec::new(),
-        });
+        let _ = enable;
+        Err("Simulasi".into())
     }
-    #[cfg(all(target_os = "windows", not(feature = "ui-test")))]
+    #[cfg(not(feature = "ui-test"))]
     {
-        let call = if enable { "StartTetheringAsync()" } else { "StopTetheringAsync()" };
-        let script = format!(
-            r#"
-$ErrorActionPreference='Stop'
-Add-Type -AssemblyName System.Runtime.WindowsRuntime
-$asTask=([System.WindowsRuntimeSystemExtensions].GetMethods()|?{{$_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'}})[0]
-$cp=[Windows.Networking.Connectivity.NetworkInformation,Windows.Networking.Connectivity,ContentType=WindowsRuntime]::GetInternetConnectionProfile()
-if($null -eq $cp){{ throw 'Tidak ada koneksi internet aktif untuk Mobile Hotspot.' }}
-$tm=[Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager,Windows.Networking.NetworkOperators,ContentType=WindowsRuntime]::CreateFromConnectionProfile($cp)
-$op=$tm.{call}
-$netTask=$asTask.MakeGenericMethod([Windows.Networking.NetworkOperators.NetworkOperatorTetheringOperationResult]).Invoke($null,@($op))
-$netTask.Wait(15000)|Out-Null
-$res=$netTask.Result
-@{{ok=($res.Status.ToString() -eq 'Success');status=$res.Status.ToString();msg=$res.AdditionalErrorMessage;state=$tm.TetheringOperationalState.ToString();count=[int]$tm.ClientCount;max=[int]$tm.MaxClientCount}} | ConvertTo-Json -Compress
-"#
-        );
-        let raw = run_ps(&script)?;
-        let v: serde_json::Value = serde_json::from_str(raw.trim()).map_err(|_| "Respons hotspot Windows tidak valid.".to_string())?;
-        if v.get("ok").and_then(|x| x.as_bool()) != Some(true) {
-            let st = v.get("status").and_then(|x| x.as_str()).unwrap_or("Gagal");
-            let msg = v.get("msg").and_then(|x| x.as_str()).unwrap_or("");
-            return Err(format!("Kontrol hotspot gagal ({st}). {msg}").trim().to_string());
-        }
-        Ok(query_hotspot_status())
+        hotspot::read_or_change(Some(enable))
     }
 }
 
-fn parse_hotspot_json(raw: &str) -> HotspotStatusView {
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(raw.trim()) else {
-        return HotspotStatusView {
-            state: Some(HotspotState::Unknown),
-            state_raw: "Unknown".into(),
-            control_supported: false,
-            reason: "Respons status hotspot tidak terbaca.".into(),
-            ..Default::default()
-        };
-    };
-    if v.get("ok").and_then(|x| x.as_bool()) != Some(true) {
-        return HotspotStatusView {
-            state: Some(HotspotState::Unsupported),
-            state_raw: v.get("state").and_then(|x| x.as_str()).unwrap_or("Unknown").into(),
-            control_supported: false,
-            reason: v.get("reason").and_then(|x| x.as_str()).unwrap_or("Hotspot tidak tersedia.").into(),
-            ..Default::default()
-        };
-    }
-    let sr = v.get("state").and_then(|x| x.as_str()).unwrap_or("Unknown");
-    let state = match sr {
-        "On" => HotspotState::On,
-        "Off" => HotspotState::Off,
-        "InTransition" => HotspotState::InTransition,
-        _ => HotspotState::Unknown,
-    };
-    let mut clients = Vec::new();
-    if let Some(arr) = v.get("clients").and_then(|x| x.as_array()) {
-        for c in arr {
-            let name = c.get("name").and_then(|x| x.as_str()).unwrap_or("").trim();
-            let mac = c.get("mac").and_then(|x| x.as_str()).unwrap_or("").trim();
-            clients.push(crate::network::core::HotspotClientInfo {
-                connection_id: String::new(),
-                display_name: if name.is_empty() {
-                    format!("Perangkat ({mac})")
-                } else {
-                    name.to_string()
-                },
-                ip: None,
-                mac: (!mac.is_empty()).then(|| mac.to_string()),
-                connected_since: chrono::Utc::now().timestamp(),
-                rx_bytes: None,
-                tx_bytes: None,
-                authorized: false,
-                needs_reconfirm: false,
-                active_session_id: None,
-            });
-        }
-    }
-    HotspotStatusView {
-        state: Some(state),
-        state_raw: sr.into(),
-        client_count: v.get("count").and_then(|x| x.as_u64()).map(|x| x as u32),
-        max_clients: v.get("max").and_then(|x| x.as_u64()).map(|x| x as u32),
-        control_supported: true,
-        reason: String::new(),
-        clients,
-    }
-}
-
-/// Real Win32 `GetExtendedTcpTable` & `GetExtendedUdpTable` mapping active laptop connections
-/// to their owning process executable (never guesses UDP or inaccessible PIDs!).
 pub fn list_laptop_connections(limit: usize) -> Vec<FlowView> {
     #[cfg(any(not(target_os = "windows"), feature = "ui-test"))]
     {
@@ -298,91 +205,81 @@ pub fn list_laptop_connections(limit: usize) -> Vec<FlowView> {
 }
 
 pub fn current_user_sid_string() -> String {
-    #[cfg(target_os = "windows")]
-    {
-        if let Ok(out) = run_ps("[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value") {
-            let s = out.trim();
-            if s.starts_with("S-1-") {
-                return s.to_string();
-            }
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, LocalFree},
+        Security::{
+            Authorization::ConvertSidToStringSidW, GetTokenInformation, TOKEN_QUERY, TOKEN_USER,
+            TokenUser,
+        },
+        System::Threading::{GetCurrentProcess, OpenProcessToken},
+    };
+    // TOKEN_USER is followed by the SID. Align the buffer for the pointer field.
+    unsafe {
+        let mut token = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return String::new();
         }
-    }
-    std::env::var("USERNAME").unwrap_or_else(|_| "default".into())
-}
-
-fn check_is_admin() -> bool {
-    #[cfg(target_os = "windows")]
-    {
-        let script = "([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)";
-        run_ps(script).is_ok_and(|s| s.trim().eq_ignore_ascii_case("true"))
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        false
+        let mut data = [0usize; 64];
+        let mut len = 0;
+        let ok = GetTokenInformation(
+            token,
+            TokenUser,
+            data.as_mut_ptr().cast(),
+            std::mem::size_of_val(&data) as u32,
+            &mut len,
+        );
+        CloseHandle(token);
+        if ok == 0 {
+            return String::new();
+        }
+        let mut ptr = std::ptr::null_mut();
+        if ConvertSidToStringSidW((*data.as_ptr().cast::<TOKEN_USER>()).User.Sid, &mut ptr) == 0 {
+            return String::new();
+        }
+        let sid = windows::core::PCWSTR(ptr).to_string().unwrap_or_default();
+        LocalFree(ptr.cast());
+        sid
     }
 }
 
 fn query_windows_version() -> String {
-    run_ps("[System.Environment]::OSVersion.VersionString")
-        .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| "Windows".into())
-}
-
-fn check_winrt_tethering_available() -> bool {
-    let script = "Add-Type -AssemblyName System.Runtime.WindowsRuntime; $null=[Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager,Windows.Networking.NetworkOperators,ContentType=WindowsRuntime]; 'OK'";
-    run_ps(script).is_ok_and(|s| s.trim() == "OK")
-}
-
-fn query_adapters() -> Vec<AdapterInfo> {
-    let script = "Get-NetAdapter -ErrorAction SilentlyContinue | Select-Object Name,InterfaceDescription,Status,LinkSpeed,Virtual | ConvertTo-Json -Compress";
-    let Ok(raw) = run_ps(script) else {
-        return Vec::new();
-    };
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(raw.trim()) else {
-        return Vec::new();
-    };
-    let arr: Vec<&serde_json::Value> = match &v {
-        serde_json::Value::Array(a) => a.iter().collect(),
-        serde_json::Value::Object(_) => vec![&v],
-        _ => return Vec::new(),
-    };
-    arr.into_iter()
-        .map(|o| AdapterInfo {
-            name: o.get("Name").and_then(|x| x.as_str()).unwrap_or("").into(),
-            description: o.get("InterfaceDescription").and_then(|x| x.as_str()).unwrap_or("").into(),
-            status: o.get("Status").and_then(|x| x.as_str()).unwrap_or("").into(),
-            link_speed: o.get("LinkSpeed").and_then(|x| x.as_str()).unwrap_or("").into(),
-            is_virtual: o.get("Virtual").and_then(|x| x.as_bool()).unwrap_or(false),
-        })
-        .collect()
-}
-
-fn run_ps(script: &str) -> Result<String, String> {
-    let mut cmd = Command::new("powershell.exe");
-    cmd.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+    use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn RtlGetVersion(info: *mut OSVERSIONINFOW) -> i32;
     }
-    let out = cmd.output().map_err(|e| format!("Gagal menjalankan probe Windows: {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if err.is_empty() { "Perintah Windows gagal.".into() } else { err });
+    let mut info = OSVERSIONINFOW {
+        dwOSVersionInfoSize: std::mem::size_of::<OSVERSIONINFOW>() as u32,
+        ..Default::default()
+    };
+    if unsafe { RtlGetVersion(&mut info) } == 0 {
+        format!(
+            "Windows {}.{}.{}",
+            info.dwMajorVersion, info.dwMinorVersion, info.dwBuildNumber
+        )
+    } else {
+        "Windows".into()
     }
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
 #[cfg(all(target_os = "windows", not(feature = "ui-test")))]
 mod win_iphlp {
     use crate::network::core::FlowView;
-    use std::{collections::HashMap, ffi::c_void, net::Ipv4Addr, ptr::null_mut};
+    use std::{
+        collections::HashMap,
+        ffi::c_void,
+        net::{Ipv4Addr, Ipv6Addr},
+        ptr::null_mut,
+    };
     use windows_sys::Win32::{
         Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
-        System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW},
+        System::Threading::{
+            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+        },
+    };
+    use windows_sys::Win32::{
+        NetworkManagement::IpHelper::{MIB_TCP6ROW_OWNER_PID, TCP_TABLE_OWNER_PID_CONNECTIONS},
+        Networking::WinSock::AF_INET6,
     };
 
     const AF_INET: u32 = 2;
@@ -460,6 +357,107 @@ mod win_iphlp {
         u16::from_be((raw & 0xFFFF) as u16)
     }
 
+    fn tcp6_endpoint(row: &MIB_TCP6ROW_OWNER_PID, now: i64, index: usize) -> Option<FlowView> {
+        let remote = Ipv6Addr::from(row.ucRemoteAddr);
+        if remote.is_unspecified()
+            || remote.is_loopback()
+            || remote.to_ipv4_mapped().is_some()
+            || port_be(row.dwRemotePort) == 0
+        {
+            return None;
+        }
+        let local = Ipv6Addr::from(row.ucLocalAddr);
+        Some(FlowView {
+            flow_id: format!("tcp6-{index}-{}", port_be(row.dwLocalPort)),
+            session_id: "laptop-live".into(),
+            source_label: "Laptop".into(),
+            source_kind: "laptop".into(),
+            started_at: now,
+            ended_at: now,
+            local_ip: local.to_string(),
+            local_port: port_be(row.dwLocalPort),
+            remote_ip: remote.to_string(),
+            remote_port: port_be(row.dwRemotePort),
+            proto: "TCP".into(),
+            quality: "live_table".into(),
+            ..Default::default()
+        })
+    }
+
+    fn append_tcp6(
+        out: &mut Vec<FlowView>,
+        cache: &mut HashMap<u32, Option<String>>,
+        now: i64,
+        limit: usize,
+    ) {
+        if out.len() >= limit {
+            return;
+        }
+        let mut size = 0u32;
+        let query = |ptr, size: &mut u32| unsafe {
+            GetExtendedTcpTable(
+                ptr,
+                size,
+                0,
+                AF_INET6 as u32,
+                TCP_TABLE_OWNER_PID_CONNECTIONS as u32,
+                0,
+            )
+        };
+        query(null_mut(), &mut size);
+        for _ in 0..2 {
+            if !(4..=16 * 1024 * 1024).contains(&size) {
+                return;
+            }
+            let mut buf = vec![0u8; size as usize];
+            let result = query(buf.as_mut_ptr().cast(), &mut size);
+            if result == windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER {
+                continue;
+            }
+            if result != 0 {
+                return;
+            }
+            let count = u32::from_ne_bytes(buf[..4].try_into().unwrap()) as usize;
+            for (i, bytes) in buf[4..]
+                .chunks_exact(std::mem::size_of::<MIB_TCP6ROW_OWNER_PID>())
+                .take(count)
+                .enumerate()
+            {
+                if out.len() >= limit {
+                    break;
+                }
+                // Each chunk is one complete row, with no alignment assumption.
+                let row = unsafe {
+                    bytes
+                        .as_ptr()
+                        .cast::<MIB_TCP6ROW_OWNER_PID>()
+                        .read_unaligned()
+                };
+                if let Some(mut flow) = tcp6_endpoint(&row, now, i) {
+                    flow.app_name = pid_to_name(row.dwOwningPid, cache);
+                    out.push(flow);
+                }
+            }
+            break;
+        }
+    }
+
+    #[test]
+    fn ipv6_keeps_addresses_and_ports_but_skips_loopback_and_mapped_ipv4() {
+        let mut r = MIB_TCP6ROW_OWNER_PID::default();
+        r.ucLocalAddr = "2001:db8::42".parse::<Ipv6Addr>().unwrap().octets();
+        r.ucRemoteAddr = "2001:db8::1".parse::<Ipv6Addr>().unwrap().octets();
+        r.dwLocalPort = 51001u16.to_be() as u32;
+        r.dwRemotePort = 443u16.to_be() as u32;
+        let f = tcp6_endpoint(&r, 100, 1).unwrap();
+        assert_eq!((f.local_port, f.remote_port), (51001, 443));
+        assert_eq!(f.remote_ip, "2001:db8::1");
+        for ip in ["::1", "::", "::ffff:192.0.2.7"] {
+            r.ucRemoteAddr = ip.parse::<Ipv6Addr>().unwrap().octets();
+            assert!(tcp6_endpoint(&r, 100, 1).is_none());
+        }
+    }
+
     pub fn read_tables(limit: usize) -> Vec<FlowView> {
         let now = chrono::Utc::now().timestamp();
         let mut cache = HashMap::new();
@@ -467,10 +465,25 @@ mod win_iphlp {
         unsafe {
             // TCP IPv4
             let mut size = 0u32;
-            let _ = GetExtendedTcpTable(null_mut(), &mut size, 0, AF_INET, TCP_TABLE_OWNER_PID_ALL, 0);
+            let _ = GetExtendedTcpTable(
+                null_mut(),
+                &mut size,
+                0,
+                AF_INET,
+                TCP_TABLE_OWNER_PID_ALL,
+                0,
+            );
             if size >= 4 && size <= 16 * 1024 * 1024 {
                 let mut buf = vec![0u8; size as usize];
-                if GetExtendedTcpTable(buf.as_mut_ptr() as *mut c_void, &mut size, 0, AF_INET, TCP_TABLE_OWNER_PID_ALL, 0) == 0 {
+                if GetExtendedTcpTable(
+                    buf.as_mut_ptr() as *mut c_void,
+                    &mut size,
+                    0,
+                    AF_INET,
+                    TCP_TABLE_OWNER_PID_ALL,
+                    0,
+                ) == 0
+                {
                     let num = u32::from_ne_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
                     let row_sz = std::mem::size_of::<MibTcpRowOwnerPid>();
                     let avail = (buf.len().saturating_sub(4)) / row_sz;
@@ -507,12 +520,23 @@ mod win_iphlp {
                 }
             }
 
+            append_tcp6(&mut out, &mut cache, now, limit);
+
             // UDP IPv4 (process shown only if OS returns non-zero readable PID; no remote endpoint guessed!)
             let mut u_size = 0u32;
-            let _ = GetExtendedUdpTable(null_mut(), &mut u_size, 0, AF_INET, UDP_TABLE_OWNER_PID, 0);
+            let _ =
+                GetExtendedUdpTable(null_mut(), &mut u_size, 0, AF_INET, UDP_TABLE_OWNER_PID, 0);
             if u_size >= 4 && u_size <= 8 * 1024 * 1024 && out.len() < limit {
                 let mut ubuf = vec![0u8; u_size as usize];
-                if GetExtendedUdpTable(ubuf.as_mut_ptr() as *mut c_void, &mut u_size, 0, AF_INET, UDP_TABLE_OWNER_PID, 0) == 0 {
+                if GetExtendedUdpTable(
+                    ubuf.as_mut_ptr() as *mut c_void,
+                    &mut u_size,
+                    0,
+                    AF_INET,
+                    UDP_TABLE_OWNER_PID,
+                    0,
+                ) == 0
+                {
                     let num = u32::from_ne_bytes([ubuf[0], ubuf[1], ubuf[2], ubuf[3]]) as usize;
                     let row_sz = std::mem::size_of::<MibUdpRowOwnerPid>();
                     let avail = (ubuf.len().saturating_sub(4)) / row_sz;
@@ -578,11 +602,21 @@ mod tests {
     }
 
     #[test]
-    fn parses_hotspot_json_safely() {
-        let v = parse_hotspot_json(r#"{"ok":true,"state":"On","count":1,"max":8,"clients":[{"name":"HP-Uji","mac":"AA:BB:CC:11:22:33"}]}"#);
-        assert_eq!(v.state, Some(HotspotState::On));
-        assert_eq!(v.client_count, Some(1));
-        assert_eq!(v.clients[0].display_name, "HP-Uji");
-        assert!(v.clients[0].rx_bytes.is_none()); // unmeasured, NOT fake 0!
+    #[ignore = "read-only hardware diagnostic, emits only counts and timings"]
+    fn measure_hotspot() {
+        for _ in 0..3 {
+            let t = std::time::Instant::now();
+            let hs = query_hotspot_status();
+            println!(
+                "state={:?} count={:?} max={:?} rows={} inferred={} elapsed={:?}",
+                hs.state,
+                hs.client_count,
+                hs.max_clients,
+                hs.clients.len(),
+                hs.clients.iter().filter(|c| c.needs_reconfirm).count(),
+                t.elapsed()
+            );
+        }
+        assert!(current_user_sid_string().starts_with("S-1-"));
     }
 }

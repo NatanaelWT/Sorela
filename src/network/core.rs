@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-pub const NETWORK_PROTO_VERSION: u32 = 1;
+pub const NETWORK_PROTO_VERSION: u32 = 2;
 pub const NETWORK_APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// K08: 10 GB decimal rolling quota shared across laptop + authorized hotspot sessions.
@@ -199,8 +199,19 @@ pub struct HotspotClientInfo {
     pub active_session_id: Option<String>,
 }
 
+/// Per-adapter readings stay in memory. These counters include every station
+/// on the private side of ICS and must never be attributed to a single client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HotspotCounters {
+    pub luid: u64,
+    pub incoming: u64,
+    pub outgoing: u64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HotspotStatusView {
+    #[serde(skip)]
+    pub counters: Option<HotspotCounters>,
     pub state: Option<HotspotState>,
     pub state_raw: String,
     pub client_count: Option<u32>,
@@ -386,10 +397,13 @@ pub enum IpcRequest {
     GetCapabilities,
     GetStatus,
     Heartbeat {
+        session_id: String,
         instance_id: String,
         generation: u64,
     },
     StartSession {
+        instance_id: String,
+        proto_version: u32,
         request_id: String,
         source_kind: SourceKind,
         connection_id: String,
@@ -400,12 +414,16 @@ pub enum IpcRequest {
         generation: u64,
     },
     StopSession {
+        instance_id: String,
+        proto_version: u32,
         request_id: String,
         session_id: String,
         reason: String,
         generation: u64,
     },
     StopAll {
+        instance_id: String,
+        proto_version: u32,
         request_id: String,
         reason: String,
         generation: u64,
@@ -561,7 +579,10 @@ pub fn is_valid_ipv4_or_v6(s: &str) -> bool {
 
 pub fn is_valid_mac(s: &str) -> bool {
     let parts: Vec<&str> = s.split([':', '-']).collect();
-    parts.len() == 6 && parts.iter().all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()))
+    parts.len() == 6
+        && parts
+            .iter()
+            .all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 pub fn safe_opaque_filename(name: &str) -> bool {
@@ -570,7 +591,9 @@ pub fn safe_opaque_filename(name: &str) -> bool {
         && !name.contains('/')
         && !name.contains('\\')
         && !name.contains("..")
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
 #[derive(Debug, Clone)]
@@ -589,9 +612,18 @@ mod tests {
     #[test]
     fn quota_duration_and_formats_match_spec() {
         // Ch. 7 table: 10 GB at 10/20/50 Mbps => 8000s / 4000s / 1600s
-        assert_eq!(estimate_retention_secs(PACKET_QUOTA_BYTES, 10.0), Some(8000));
-        assert_eq!(estimate_retention_secs(PACKET_QUOTA_BYTES, 20.0), Some(4000));
-        assert_eq!(estimate_retention_secs(PACKET_QUOTA_BYTES, 50.0), Some(1600));
+        assert_eq!(
+            estimate_retention_secs(PACKET_QUOTA_BYTES, 10.0),
+            Some(8000)
+        );
+        assert_eq!(
+            estimate_retention_secs(PACKET_QUOTA_BYTES, 20.0),
+            Some(4000)
+        );
+        assert_eq!(
+            estimate_retention_secs(PACKET_QUOTA_BYTES, 50.0),
+            Some(1600)
+        );
         assert_eq!(estimate_retention_secs(PACKET_QUOTA_BYTES, 0.0), None);
         assert_eq!(format_bytes_dec(480_000_000), "480.0 MB");
         assert_eq!(format_bytes_dec(10_000_000_000), "10.00 GB");

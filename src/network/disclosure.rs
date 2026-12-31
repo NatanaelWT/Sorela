@@ -252,8 +252,12 @@ fn is_ipv4_token(tok: &str) -> bool {
 }
 
 fn is_ipv6_token(tok: &str) -> bool {
-    let stripped = tok.trim_matches(['[', ']']);
-    stripped.contains(':') && stripped.parse::<std::net::Ipv6Addr>().is_ok()
+    let value=tok.rsplit_once('=').map_or(tok,|(_,v)|v);
+    let stripped=if let Some(inner)=value.strip_prefix('[') {
+        inner.split_once(']').map_or(inner,|(ip,_)|ip)
+    } else { value };
+    let ip=stripped.split(['%','/']).next().unwrap_or_default();
+    ip.contains(':') && ip.parse::<std::net::Ipv6Addr>().is_ok()
 }
 
 fn is_domain_token(tok: &str) -> bool {
@@ -283,6 +287,13 @@ fn is_hex_blob(tok: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ip6_with_port_and_scope_does_not_escape_redaction() {
+        let (masked,_) = redact_sensitive_text("ke [2001:db8::135]:443 tujuan=[fe80::14%8]:53", &[]);
+        assert!(!masked.contains("2001:db8"));
+        assert!(!masked.contains("fe80"));
+    }
 
     #[test]
     fn redacts_ip_mac_domain_names_and_secrets() {

@@ -28,7 +28,7 @@ pub struct SessionManager {
     pub last_heartbeat_ts: i64,
     pub active_sessions: HashMap<String, SessionView>,
     /// Tracks active ephemeral `connection_id` per physical MAC/key solely while continuously connected.
-    connected_conn_ids: HashMap<String, String>,
+    connected_conn_ids: HashMap<String, (String, i64)>,
     revoked_conn_ids: HashSet<String>,
 }
 
@@ -69,9 +69,15 @@ impl SessionManager {
     }
 
     pub fn has_active_laptop(&self) -> bool {
-        self.active_sessions
-            .values()
-            .any(|s| s.source_kind == SourceKind::Laptop && matches!(s.state, SessionStateKind::Preparing | SessionStateKind::Recording | SessionStateKind::Limited))
+        self.active_sessions.values().any(|s| {
+            s.source_kind == SourceKind::Laptop
+                && matches!(
+                    s.state,
+                    SessionStateKind::Preparing
+                        | SessionStateKind::Recording
+                        | SessionStateKind::Limited
+                )
+        })
     }
 
     pub fn start_laptop_session(
@@ -80,7 +86,11 @@ impl SessionManager {
         state: SessionStateKind,
         reason: &str,
     ) -> SessionView {
-        if let Some(existing) = self.active_sessions.values().find(|s| s.source_kind == SourceKind::Laptop) {
+        if let Some(existing) = self
+            .active_sessions
+            .values()
+            .find(|s| s.source_kind == SourceKind::Laptop)
+        {
             return existing.clone();
         }
         self.user_stopped_this_run = false;
@@ -96,17 +106,27 @@ impl SessionManager {
             ended_at: None,
             state,
             stop_reason: reason.into(),
-            quality: if state == SessionStateKind::Limited { "limited".into() } else { "ok".into() },
+            quality: if state == SessionStateKind::Limited {
+                "limited".into()
+            } else {
+                "ok".into()
+            },
             read_revoked: false,
-            rx_bytes: Some(0),
-            tx_bytes: Some(0),
+            rx_bytes: (state != SessionStateKind::Limited).then_some(0),
+            tx_bytes: (state != SessionStateKind::Limited).then_some(0),
             pkts_captured: 0,
             pkts_dropped: 0,
             pkts_truncated: 0,
-            packet_status: "aktif".into(),
+            packet_status: if state == SessionStateKind::Limited {
+                "tidak direkam"
+            } else {
+                "aktif"
+            }
+            .into(),
             retention_until: None,
         };
-        self.active_sessions.insert(ses.session_id.clone(), ses.clone());
+        self.active_sessions
+            .insert(ses.session_id.clone(), ses.clone());
         ses
     }
 
@@ -148,12 +168,18 @@ impl SessionManager {
                 .as_deref()
                 .filter(|m| !m.is_empty())
                 .map(|m| m.to_ascii_lowercase())
-                .unwrap_or_else(|| format!("{}|{}", name.trim().to_ascii_lowercase(), ip.as_deref().unwrap_or("")));
+                .unwrap_or_else(|| {
+                    format!(
+                        "{}|{}",
+                        name.trim().to_ascii_lowercase(),
+                        ip.as_deref().unwrap_or("")
+                    )
+                });
             present_keys.insert(key.clone());
-            let cid = self
+            let (cid, since) = self
                 .connected_conn_ids
                 .entry(key)
-                .or_insert_with(|| make_opaque_id("conn-hs"))
+                .or_insert_with(|| (make_opaque_id("conn-hs"), now))
                 .clone();
             let active_sid = self
                 .active_sessions
@@ -165,7 +191,7 @@ impl SessionManager {
                 display_name: name.clone(),
                 ip: ip.clone(),
                 mac: mac.clone(),
-                connected_since: now,
+                connected_since: since,
                 rx_bytes: None,
                 tx_bytes: None,
                 authorized: active_sid.is_some(),
@@ -183,14 +209,16 @@ impl SessionManager {
             .collect();
         let mut gone_cids = HashSet::new();
         for k in gone_keys {
-            if let Some(cid) = self.connected_conn_ids.remove(&k) {
+            if let Some((cid, _)) = self.connected_conn_ids.remove(&k) {
                 gone_cids.insert(cid);
             }
         }
         let drop_sids: Vec<String> = self
             .active_sessions
             .iter()
-            .filter(|(_, s)| s.source_kind == SourceKind::HotspotClient && gone_cids.contains(&s.connection_id))
+            .filter(|(_, s)| {
+                s.source_kind == SourceKind::HotspotClient && gone_cids.contains(&s.connection_id)
+            })
             .map(|(k, _)| k.clone())
             .collect();
         for sid in drop_sids {
@@ -218,12 +246,26 @@ impl SessionManager {
         // Re-verify identity at confirmation click time!
         let still_here = current_clients
             .iter()
-            .find(|c| c.connection_id == pending.connection_id && c.mac == pending.mac && c.ip == pending.ip)
-            .ok_or_else(|| "Perangkat berubah atau terputus saat dialog terbuka. Silakan konfirmasi ulang.".to_string())?;
+            .find(|c| {
+                c.connection_id == pending.connection_id
+                    && c.mac == pending.mac
+                    && c.ip == pending.ip
+            })
+            .ok_or_else(|| {
+                "Perangkat berubah atau terputus saat dialog terbuka. Silakan konfirmasi ulang."
+                    .to_string()
+            })?;
         if self.revoked_conn_ids.contains(&still_here.connection_id) {
-            return Err("Koneksi ini sebelumnya dicabut. Sambungkan ulang perangkat untuk izin baru.".into());
+            return Err(
+                "Koneksi ini sebelumnya dicabut. Sambungkan ulang perangkat untuk izin baru."
+                    .into(),
+            );
         }
-        if let Some(existing) = self.active_sessions.values().find(|s| s.connection_id == still_here.connection_id) {
+        if let Some(existing) = self
+            .active_sessions
+            .values()
+            .find(|s| s.connection_id == still_here.connection_id)
+        {
             return Ok(existing.clone());
         }
         self.bump_gen();
@@ -238,21 +280,36 @@ impl SessionManager {
             ended_at: None,
             state,
             stop_reason: String::new(),
-            quality: if state == SessionStateKind::Limited { "limited".into() } else { "ok".into() },
+            quality: if state == SessionStateKind::Limited {
+                "limited".into()
+            } else {
+                "ok".into()
+            },
             read_revoked: false,
-            rx_bytes: Some(0),
-            tx_bytes: Some(0),
+            rx_bytes: (state != SessionStateKind::Limited).then_some(0),
+            tx_bytes: (state != SessionStateKind::Limited).then_some(0),
             pkts_captured: 0,
             pkts_dropped: 0,
             pkts_truncated: 0,
-            packet_status: "aktif".into(),
+            packet_status: if state == SessionStateKind::Limited {
+                "tidak direkam"
+            } else {
+                "aktif"
+            }
+            .into(),
             retention_until: None,
         };
-        self.active_sessions.insert(ses.session_id.clone(), ses.clone());
+        self.active_sessions
+            .insert(ses.session_id.clone(), ses.clone());
         Ok(ses)
     }
 
-    pub fn stop_session(&mut self, session_id: &str, reason: &str, now: i64) -> Option<SessionView> {
+    pub fn stop_session(
+        &mut self,
+        session_id: &str,
+        reason: &str,
+        now: i64,
+    ) -> Option<SessionView> {
         let mut s = self.active_sessions.remove(session_id)?;
         s.ended_at = Some(now);
         s.state = SessionStateKind::Stopped;
@@ -314,7 +371,9 @@ impl SessionManager {
     }
 
     pub fn check_heartbeat_expired(&mut self, now: i64) -> Vec<SessionView> {
-        if !self.active_sessions.is_empty() && now - self.last_heartbeat_ts >= HEARTBEAT_TIMEOUT_SECS {
+        if !self.active_sessions.is_empty()
+            && now - self.last_heartbeat_ts >= HEARTBEAT_TIMEOUT_SECS
+        {
             return self.stop_all("heartbeat_timeout", now);
         }
         Vec::new()
@@ -332,11 +391,22 @@ mod tests {
     #[test]
     fn laptop_autostart_and_stop_do_not_double_or_restart() {
         let mut sm = SessionManager::new(100);
-        assert!(sm.maybe_auto_start_laptop(false, 100, SessionStateKind::Recording).is_none());
-        let s1 = sm.maybe_auto_start_laptop(true, 101, SessionStateKind::Recording).unwrap();
-        assert!(sm.maybe_auto_start_laptop(true, 102, SessionStateKind::Recording).is_none());
+        assert!(
+            sm.maybe_auto_start_laptop(false, 100, SessionStateKind::Recording)
+                .is_none()
+        );
+        let s1 = sm
+            .maybe_auto_start_laptop(true, 101, SessionStateKind::Recording)
+            .unwrap();
+        assert!(
+            sm.maybe_auto_start_laptop(true, 102, SessionStateKind::Recording)
+                .is_none()
+        );
         sm.stop_all("user_stop", 110);
-        assert!(sm.maybe_auto_start_laptop(true, 120, SessionStateKind::Recording).is_none());
+        assert!(
+            sm.maybe_auto_start_laptop(true, 120, SessionStateKind::Recording)
+                .is_none()
+        );
         assert_eq!(s1.source_kind, SourceKind::Laptop);
         assert_eq!(sm.active_count(), 0);
     }
@@ -344,7 +414,11 @@ mod tests {
     #[test]
     fn hotspot_reconnect_and_revoke_never_inherit_consent() {
         let mut sm = SessionManager::new(100);
-        let obs = vec![("HP A".into(), Some("192.168.137.12".into()), Some("AA:BB:CC:00:00:0A".into()))];
+        let obs = vec![(
+            "HP A".into(),
+            Some("192.168.137.12".into()),
+            Some("AA:BB:CC:00:00:0A".into()),
+        )];
         let (clients1, _) = sm.reconcile_hotspot_clients(true, &obs, 100);
         let c1 = &clients1[0];
         let pend = PendingConsent {
@@ -354,8 +428,14 @@ mod tests {
             mac: c1.mac.clone(),
             opened_at: 100,
         };
-        let ses = sm.grant_client_consent(&pend, &clients1, 101, SessionStateKind::Recording).unwrap();
+        let ses = sm
+            .grant_client_consent(&pend, &clients1, 101, SessionStateKind::Recording)
+            .unwrap();
         assert_eq!(sm.active_count(), 1);
+
+        let (refresh, _) = sm.reconcile_hotspot_clients(true, &obs, 108);
+        assert_eq!(refresh[0].connected_since, 100);
+        assert!(refresh[0].authorized);
 
         // Disconnect HP A
         let (_, ended) = sm.reconcile_hotspot_clients(true, &[], 110);
@@ -367,7 +447,10 @@ mod tests {
         assert_ne!(clients2[0].connection_id, c1.connection_id);
         assert!(!clients2[0].authorized);
         // Stale consent dialog must fail!
-        assert!(sm.grant_client_consent(&pend, &clients2, 121, SessionStateKind::Recording).is_err());
+        assert!(
+            sm.grant_client_consent(&pend, &clients2, 121, SessionStateKind::Recording)
+                .is_err()
+        );
 
         // Hotspot off terminates remaining sessions
         let pend2 = PendingConsent {
@@ -377,7 +460,8 @@ mod tests {
             mac: clients2[0].mac.clone(),
             opened_at: 122,
         };
-        sm.grant_client_consent(&pend2, &clients2, 122, SessionStateKind::Recording).unwrap();
+        sm.grant_client_consent(&pend2, &clients2, 122, SessionStateKind::Recording)
+            .unwrap();
         let (_, ended2) = sm.reconcile_hotspot_clients(false, &[], 130);
         assert_eq!(ended2.len(), 1);
         assert_eq!(ended2[0].stop_reason, "hotspot_off");
