@@ -7,6 +7,8 @@
 mod capture;
 #[path = "../network/core.rs"]
 mod core;
+#[path = "../network/dissect.rs"]
+mod dissect;
 #[path = "../network/ipc.rs"]
 mod ipc;
 #[path = "../network/pcapng.rs"]
@@ -20,6 +22,7 @@ mod windows_net;
 
 mod network {
     pub(crate) use crate::core;
+    pub(crate) use crate::dissect;
     pub(crate) use crate::pcapng;
     pub(crate) use crate::store;
     pub(crate) use crate::windows_net;
@@ -540,7 +543,8 @@ fn serve_pipe(
                     if !owner_instance.as_ref().is_some_and(|app| app == &instance_id)
                         || generation != sm.generation
                         || session_ids.is_empty()
-                        || !session_ids.iter().all(|id| sm.active_sessions.contains_key(id))
+                        || session_ids.len() != sm.active_sessions.len()
+                        || !sm.active_sessions.keys().all(|id| session_ids.contains(id))
                     {
                         return reject(
                             sm.generation,
@@ -715,6 +719,7 @@ fn serve_pipe(
                     summary: store
                         .usage_summary(start_ts, end_ts, guest_count)
                         .unwrap_or_default(),
+                    archive: store.archive_summary().unwrap_or_default(),
                     generation: sm.generation,
                 },
                 IpcRequest::DeleteData {
@@ -811,70 +816,108 @@ fn serve_pipe(
                 IpcRequest::ListFlows {
                     session_id,
                     query,
+                    protos,
+                    state_filter,
                     limit,
+                    cursor,
                     offset,
                 } => {
-                    let (rows, total) = store
-                        .list_flows(
+                    let (rows, total, next_cursor, has_more) = store
+                        .list_flows_paged(
                             session_id.as_deref(),
                             query.as_deref().unwrap_or(""),
-                            now,
-                            limit.min(200),
+                            &protos,
+                            state_filter.as_deref().unwrap_or(""),
+                            limit.min(500),
+                            cursor,
                             offset,
                         )
                         .unwrap_or_default();
                     IpcResponse::Flows {
                         rows,
                         total,
+                        next_cursor,
+                        has_more,
                         generation: sm.generation,
                     }
                 }
                 IpcRequest::ListDomains {
                     session_id,
                     query,
+                    evidence,
+                    confidence,
                     limit,
+                    cursor,
                     offset,
                 } => {
-                    let (rows, total) = store
-                        .list_domains(
+                    let (rows, total, next_cursor, has_more) = store
+                        .list_domains_paged(
                             session_id.as_deref(),
                             query.as_deref().unwrap_or(""),
-                            now,
-                            limit.min(200),
+                            evidence.as_deref().unwrap_or(""),
+                            confidence.as_deref().unwrap_or(""),
+                            limit.min(500),
+                            cursor,
                             offset,
                         )
                         .unwrap_or_default();
                     IpcResponse::Domains {
                         rows,
                         total,
+                        next_cursor,
+                        has_more,
                         generation: sm.generation,
                     }
                 }
                 IpcRequest::ListPackets {
                     session_id,
+                    flow_key,
                     query,
+                    protos,
                     proto,
                     limit,
+                    cursor,
                     offset,
                 } => {
-                    let (rows, total) = store
-                        .list_packets(
+                    let merged_protos: Vec<String> = if !protos.is_empty() {
+                        protos
+                    } else {
+                        proto
+                            .as_deref()
+                            .unwrap_or("")
+                            .split(',')
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect()
+                    };
+                    let (rows, total, next_cursor, has_more) = store
+                        .list_packets_paged(
                             session_id.as_deref(),
+                            flow_key.as_deref().unwrap_or(""),
                             query.as_deref().unwrap_or(""),
-                            proto.as_deref().unwrap_or(""),
-                            now,
-                            limit.min(200),
+                            &merged_protos,
+                            limit.min(500),
+                            cursor,
                             offset,
                         )
                         .unwrap_or_default();
                     IpcResponse::Packets {
                         rows,
                         total,
+                        next_cursor,
+                        has_more,
                         generation: sm.generation,
                     }
                 }
-                IpcRequest::GetPacketDetail { packet_id } => {
-                    let detail = store.get_packet_detail(packet_id, now).ok().flatten();
+                IpcRequest::GetPacketDetail {
+                    packet_id,
+                    max_hex_bytes,
+                } => {
+                    let max_hex = max_hex_bytes.unwrap_or(4096) as usize;
+                    let detail = store
+                        .get_packet_detail_with_max(packet_id, now, max_hex)
+                        .ok()
+                        .flatten();
                     let status = detail
                         .as_ref()
                         .map(|d| d.status.clone())
@@ -885,13 +928,25 @@ fn serve_pipe(
                         generation: sm.generation,
                     }
                 }
-                IpcRequest::ReadHistory { limit, offset } => {
-                    let (sessions, total) = store
-                        .list_sessions(limit.min(200), offset, false)
+                IpcRequest::ReadHistory {
+                    query,
+                    source_filter,
+                    limit,
+                    offset,
+                } => {
+                    let (sessions, total, has_more) = store
+                        .list_sessions_paged(
+                            query.as_deref().unwrap_or(""),
+                            source_filter.as_deref().unwrap_or(""),
+                            limit.min(500),
+                            offset,
+                            false,
+                        )
                         .unwrap_or_default();
                     IpcResponse::History {
                         sessions,
                         total,
+                        has_more,
                         generation: sm.generation,
                     }
                 }

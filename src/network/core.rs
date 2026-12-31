@@ -6,14 +6,16 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-pub const NETWORK_PROTO_VERSION: u32 = 3;
+pub const NETWORK_PROTO_VERSION: u32 = 4;
 pub const NETWORK_APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// K08: 10 GB decimal rolling quota shared across laptop + authorized hotspot sessions.
+/// No time-based expiry: packets stay until manually deleted or evicted by this 10 GB FIFO cap.
 pub const PACKET_QUOTA_BYTES: u64 = 10_000_000_000;
-/// K08 proposal: packets expire at most 48 hours after their session ends.
+/// Disabled by default per user policy (keep data until manual delete or 10 GB FIFO cap).
+pub const TIME_EXPIRY_ENABLED: bool = false;
+/// Legacy constants kept only for reference / opt-in tests.
 pub const PACKET_RETENTION_SECS: i64 = 48 * 3600;
-/// K08 proposal: metadata expires 30 days after each individual observation.
 pub const META_RETENTION_SECS: i64 = 30 * 24 * 3600;
 /// Target deadline for stopping capture after desktop heartbeat loss (Ch. 4 & 10).
 pub const HEARTBEAT_TIMEOUT_SECS: i64 = 5;
@@ -117,6 +119,7 @@ impl HotspotState {
 pub enum EvidenceKind {
     Dns,
     TlsSni,
+    HttpHost,
     IpOnly,
     Unknown,
 }
@@ -126,21 +129,32 @@ impl EvidenceKind {
         match self {
             Self::Dns => "dns",
             Self::TlsSni => "sni",
+            Self::HttpHost => "http_host",
             Self::IpOnly => "ip_only",
             Self::Unknown => "unknown",
+        }
+    }
+    pub fn from_raw(s: &str) -> Self {
+        match s {
+            "dns" => Self::Dns,
+            "sni" | "tls_sni" => Self::TlsSni,
+            "http_host" => Self::HttpHost,
+            "ip_only" => Self::IpOnly,
+            _ => Self::Unknown,
         }
     }
     pub fn label_id(self) -> &'static str {
         match self {
             Self::Dns => "DNS (perkiraan)",
             Self::TlsSni => "Nama server (SNI)",
+            Self::HttpHost => "HTTP Host",
             Self::IpOnly => "Hanya IP",
             Self::Unknown => "Tidak terlihat",
         }
     }
     pub fn confidence_label(self) -> &'static str {
         match self {
-            Self::TlsSni => "terlihat",
+            Self::TlsSni | Self::HttpHost => "terlihat",
             Self::Dns => "perkiraan",
             Self::IpOnly | Self::Unknown => "tidak terlihat",
         }
@@ -257,6 +271,10 @@ pub struct FlowView {
     pub remote_ip: String,
     pub remote_port: u16,
     pub proto: String,
+    #[serde(default)]
+    pub app_proto: String,
+    #[serde(default)]
+    pub domain_hint: String,
     /// Only populated for local laptop connections when PID + start time match.
     pub app_name: Option<String>,
     pub rx_bytes: Option<u64>,
@@ -277,6 +295,24 @@ pub struct DomainView {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PacketField {
+    pub name: String,
+    pub value: String,
+    pub byte_offset: u32,
+    pub byte_len: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PacketLayer {
+    pub id: String,
+    pub title: String,
+    pub summary: String,
+    pub byte_offset: u32,
+    pub byte_len: u32,
+    pub fields: Vec<PacketField>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PacketView {
     pub id: i64,
     pub session_id: String,
@@ -288,6 +324,20 @@ pub struct PacketView {
     pub dst_ip: String,
     pub dst_port: u16,
     pub proto: String,
+    #[serde(default)]
+    pub app_proto: String,
+    #[serde(default)]
+    pub info: String,
+    #[serde(default)]
+    pub src_mac: String,
+    #[serde(default)]
+    pub dst_mac: String,
+    #[serde(default)]
+    pub host_hint: String,
+    #[serde(default)]
+    pub tcp_flags: u8,
+    #[serde(default)]
+    pub link_type: u16,
     pub orig_len: u32,
     pub cap_len: u32,
     pub truncated: bool,
@@ -299,9 +349,35 @@ pub struct PacketView {
 pub struct PacketDetail {
     pub summary: PacketView,
     pub protocol_notes: Vec<String>,
+    #[serde(default)]
+    pub layers: Vec<PacketLayer>,
     pub hex_dump: String,
     pub raw_bytes_len: usize,
+    #[serde(default)]
+    pub full_len: usize,
+    #[serde(default)]
+    pub hex_truncated: bool,
     pub status: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProtocolStat {
+    pub proto: String,
+    pub packet_count: u64,
+    pub bytes: u64,
+    pub share_pct: f64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ArchiveSummary {
+    pub total_sessions: u64,
+    pub total_flows: u64,
+    pub total_domains: u64,
+    pub total_packets: u64,
+    pub total_measured_rx: u64,
+    pub total_measured_tx: u64,
+    pub protocols: Vec<ProtocolStat>,
+    pub top_domains: Vec<(String, u64)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -454,26 +530,54 @@ pub enum IpcRequest {
     ListFlows {
         session_id: Option<String>,
         query: Option<String>,
+        #[serde(default)]
+        protos: Vec<String>,
+        #[serde(default)]
+        state_filter: Option<String>,
         limit: u32,
+        #[serde(default)]
+        cursor: Option<(i64, String)>,
+        #[serde(default)]
         offset: u32,
     },
     ListDomains {
         session_id: Option<String>,
         query: Option<String>,
+        #[serde(default)]
+        evidence: Option<String>,
+        #[serde(default)]
+        confidence: Option<String>,
         limit: u32,
+        #[serde(default)]
+        cursor: Option<(i64, i64)>,
+        #[serde(default)]
         offset: u32,
     },
     ListPackets {
         session_id: Option<String>,
+        #[serde(default)]
+        flow_key: Option<String>,
         query: Option<String>,
+        #[serde(default)]
+        protos: Vec<String>,
+        #[serde(default)]
         proto: Option<String>,
         limit: u32,
+        #[serde(default)]
+        cursor: Option<(i64, i64)>,
+        #[serde(default)]
         offset: u32,
     },
     GetPacketDetail {
         packet_id: i64,
+        #[serde(default)]
+        max_hex_bytes: Option<u32>,
     },
     ReadHistory {
+        #[serde(default)]
+        query: Option<String>,
+        #[serde(default)]
+        source_filter: Option<String>,
         limit: u32,
         offset: u32,
     },
@@ -511,16 +615,28 @@ pub enum IpcResponse {
     Flows {
         rows: Vec<FlowView>,
         total: u64,
+        #[serde(default)]
+        next_cursor: Option<(i64, String)>,
+        #[serde(default)]
+        has_more: bool,
         generation: u64,
     },
     Domains {
         rows: Vec<DomainView>,
         total: u64,
+        #[serde(default)]
+        next_cursor: Option<(i64, i64)>,
+        #[serde(default)]
+        has_more: bool,
         generation: u64,
     },
     Packets {
         rows: Vec<PacketView>,
         total: u64,
+        #[serde(default)]
+        next_cursor: Option<(i64, i64)>,
+        #[serde(default)]
+        has_more: bool,
         generation: u64,
     },
     Packet {
@@ -531,10 +647,14 @@ pub enum IpcResponse {
     History {
         sessions: Vec<SessionView>,
         total: u64,
+        #[serde(default)]
+        has_more: bool,
         generation: u64,
     },
     Usage {
         summary: UsageSummary,
+        #[serde(default)]
+        archive: ArchiveSummary,
         generation: u64,
     },
     Deleted {

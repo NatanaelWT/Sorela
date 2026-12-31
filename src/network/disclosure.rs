@@ -63,7 +63,7 @@ pub fn redact_sensitive_text(input: &str, known_names: &[(String, String)]) -> (
     }
 
     // 2) Mask token/password/cookie key=value patterns
-    for secret_key in ["password=", "passwd=", "token=", "apikey=", "api_key=", "cookie:", "authorization:", "bearer "] {
+    for secret_key in ["password=", "passwd=", "token=", "apikey=", "api_key=", "cookie:", "set-cookie:", "authorization:", "proxy-authorization:", "bearer "] {
         if let Some(masked) = mask_secret_after(&text, secret_key) {
             text = masked;
             findings.push("kredensial/token".into());

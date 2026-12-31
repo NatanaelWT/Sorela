@@ -1,4 +1,119 @@
-# Hasil pengujian Jaringan Sorela 0.31.0
+# Pembaruan Jaringan Sorela 0.32.0
+
+31 Desember 2026 · Windows 11 · Rombak penuh antarmuka, arsip FIFO 10 GB tanpa kedaluwarsa waktu, protokol IPC v4, dan dissector pasif L2–L7
+
+## Ringkasan Perubahan 0.32.0
+
+- **Retensi tanpa batas waktu (FIFO 10 GB):** Menetapkan `TIME_EXPIRY_ENABLED = false` sehingga paket, koneksi, domain, dan sesi tidak pernah terhapus berdasarkan usia (`48 jam` / `30 hari`). Data hanya terhapus bila dihapus manual atau segmen tertua tertimpa saat kuota paket bersama `10_000_000_000` B penuh.
+- **Dissector pasif L2–L7 (`src/network/dissect.rs`):** Klasifikasi dan pohon lapisan terstruktur untuk `Frame`, `Ethernet II` (termasuk VLAN 802.1Q), `ARP`, `IPv4`/`IPv6`, `ICMP`/`ICMPv6`, `TCP` (flag + opsi), `UDP`, `HTTP`/`WebSocket`, `TLS` (ClientHello SNI/ALPN), `QUIC`, `DNS` (kompresi nama `0xC0` aman dari siklus), `mDNS`, `DHCP`, `SSDP`, `NTP`, `SSH`, dll. Nilai `Cookie`, `Set-Cookie`, `Authorization`, dan `Proxy-Authorization` disembunyikan di pohon HTTP lokal (byte mentah tetap di HEX lokal dan tidak dikirim ke AI).
+- **Skema arsip v2 & IPC v4 (`NETWORK_PROTO_VERSION = 4`):** Migrasi aman (`PRAGMA table_info`) menambahkan `link_type`, `app_proto`, `domain_hint`, `info`, `src_mac`, `dst_mac`, `host_hint`, dan `tcp_flags`, menormalisasi label lama `tls_sni` → `sni`, serta menyediakan indeks paginasi kursor `(ts, id)` tanpa batas 100–200 baris. Ekspor `.pcapng` mendukung segmen campuran `LINKTYPE_RAW` dan `LINKTYPE_ETHERNET`.
+- **Rombak 7 tab Jaringan + `PacketDetailModal`:** Header dan badge responsif, grafik laju dengan sumbu Y/timestamp, distribusi protokol klik-untuk-filter, kartu `Laptop (Perangkat ini)` tersemat di `Perangkat`, filter multi-protokol 24 protokol (`+ Protokol ▾`), inspektor L2–L7 + HEX/ASCII top-left (dengan toggle `Pohon | HEX` di layar sempit `940×644`), centang sesi untuk ekspor terarah di `Riwayat`, dan jendela **Detail Penuh** hingga `64 KB`.
+- **Catatan layanan SCM:** Setelah memperbarui `Sorela.exe` ke `v0.32.0`, jalankan `.\scripts\network-service.ps1 -Action Update` dari PowerShell Administrator agar layanan Windows ikut naik dari protokol `3` ke protokol `4`.
+
+---
+
+# Hasil pengujian Jaringan Sorela 0.31.1
+
+31 Desember 2026 · Windows 11 · Pembaruan lokal pada aplikasi dan layanan
+
+## Tindak lanjut saat perekaman dijeda
+
+Setelah aplikasi dibuka ulang, layanan menerima sesi HP. Pemeriksaan sebelumnya keliru
+mengenali daftar kosong yang ditampilkan Windows sebagai `Packet Filters:` diikuti
+`None`. Layanan telah diperbarui dan berhasil memulai Packet Monitor pada sesi berizin.
+Sebanyak 17 uji layanan lulus, termasuk uji format daftar kosong dan daftar yang berisi
+filter lain. Hotspot tetap aktif selama pembaruan.
+
+Pemeriksaan berikutnya menunjukkan bahwa Packet Monitor sudah memilih adaptor Wi-Fi
+Direct yang aktif dan memasang filter HP, tetapi penghitungnya tetap nol. Lima ping
+uji ke HP berhasil. Npcap yang sudah tersedia di komputer membaca kesepuluh frame
+permintaan dan balasan pada adaptor yang sama saat memakai filter khusus HP tersebut.
+Layanan yang diperbarui mengutamakan Npcap untuk hotspot jika pustaka tersedia, dengan
+verifikasi adaptor dan sambungan sebelum membaca dan sebelum menyimpan. Build ini
+lulus 17 uji layanan dan terpasang dengan checksum yang cocok.
+
+Setelah HP tersambung kembali dan izinnya dikonfirmasi, layanan mulai menyimpan
+paket pukul 16.43. Penghitung HP naik dari 0 ke 21, lalu ke 86. Unduh dan unggah
+tercatat, Riwayat menunjukkan **tersedia**, dan 13 aliran diberi sumber `npcap`.
+Pemeriksaan lanjutan membaca 8.932 paket di arsip. Penghitung paket laptop tetap
+nol saat hotspot aktif. Uji berjalan tanpa mematikan hotspot atau membuka isi paket.
+
+### Pembacaan arsip oleh Tanya AI
+
+Saat layanan tersambung, alat Tanya AI membaca ringkasan, pemakaian, sesi,
+koneksi, domain, serta metadata paket dari arsip layanan. Pembacaan berjalan
+di latar belakang dan mengikuti pengaturan privasi Jaringan. Hasil dari
+permintaan yang izinnya berubah dibuang sebelum diteruskan ke model. Model
+eksternal menerima bidang yang disamarkan secara bawaan. Rincian sensitif
+yang dipilih mengikuti dialog persetujuan.
+
+Build desktop lulus 83 uji otomatis dan dua uji Windows yang dijalankan
+terpisah. Uji Windows mendeteksi 1/8 perangkat dan mengukur p95 pengambilan
+hasil sebesar 14 µs. Berkas desktop dan layanan terpasang cocok dengan
+checksum di akar proyek.
+
+### Verifikasi setelah Sorela dibuka ulang
+
+Build desktop yang baru terpasang mulai berjalan pukul 17.01. Setelah izin HP
+dikonfirmasi ulang, layanan membuat sesi HP baru dan Riwayat kembali menampilkan
+**tersedia**. Arsip menyimpan paket dari dua arah dengan kuota 10 GB.
+Pengamatan berikutnya mendapati satu jeda verifikasi sambungan. Status kembali
+aktif pada sampel dua detik berikutnya, dan jumlah paket kemudian bertambah
+dengan izin yang sama. Layanan melaporkan 89 paket terbuang pada pengamatan ini.
+
+Pembacaan 15 panel terhadap arsip yang sedang terisi membutuhkan paling lama
+175,81 ms di pekerja latar belakang, pada Packet Analyzer. Antrean dan
+pengambilan hasil memiliki p95 2 µs dan maksimum 29 µs. Pengukuran render
+sebelumnya sebesar 38,75 ms dilakukan pada data simulasi.
+
+Uji endpoint AI tiruan di loopback menggunakan transport AI produksi dan
+pembaca arsip layanan. Permintaan alat mengambil metadata paket, lalu endpoint
+menerima jumlah sampel dan mengembalikan jawaban. Uji ini tidak memakai
+penyedia eksternal atau membaca isi mentah paket.
+
+## Temuan terbaru
+
+| Pemeriksaan | Hasil |
+| --- | --- |
+| Ubin Windows | Windows menampilkan 0/8. [ClientCount](https://learn.microsoft.com/en-us/uwp/api/windows.networking.networkoperators.networkoperatortetheringmanager.clientcount) dan daftar klien dari WinRT juga mengembalikan nol. |
+| Sisi privat hotspot | Satu adaptor Wi-Fi Direct aktif. Satu perangkat berstatus `Reachable`. Penghitung byte dari dan ke perangkat bertambah. Hotspot, berbagi internet dan WLAN AutoConfig berjalan. Belum ada bukti bahwa pengacakan MAC, driver atau sambungan internet menyebabkan selisih hitungan. |
+| Izin dan layanan | Aplikasi 0.31.1 memakai protokol 3. Layanan lama 0.30.4 hanya mendukung protokol 2. Izin tersimpan lokal, tetapi layanan lama tidak dapat memulai sesi perekaman. |
+| Pembaruan | Setelah persetujuan administrator, layanan diperbarui menjadi 0.31.1 dengan protokol 3. Status Windows `Running`, jenis mulai `Manual`. Salinan terpasang cocok dengan checksum hasil build. Akun biasa dapat menghubungi layanan. |
+| Sesi terdahulu | Sesi HP berakhir dengan alasan `identity_changed` sebelum layanan diperbarui. Sorela tidak menerapkan kembali izinnya. Saat hanya sesi laptop aktif dan hotspot menyala, layanan mengembalikan `laptop_paused_hs`. |
+
+## Perbaikan
+
+- Perubahan keterjangkauan saja tidak memindahkan identitas perangkat. Perubahan alamat atau bukti koneksi ulang hanya membatalkan sesi HP terkait. Penggantian adaptor tetap membatalkan sesi hotspot. Entri yang hanya tersisa di cache tidak dapat dipakai untuk memberikan izin.
+- Status **Merekam** mengikuti konfirmasi sesi dan kesehatan perekam. Aplikasi membedakan sesi yang memperoleh izin, perekaman yang dijeda, dan layanan dengan protokol berbeda.
+- Layanan memeriksa ulang bukti sambungan dan membatalkan perekaman jika filter izin gagal. Layanan menolak memulai pada status Packet Monitor yang tidak dikenal. Pekerjaan yang selesai setelah izin dicabut tidak diteruskan ke arsip.
+- [Dokumentasi Windows tentang status tetangga](https://learn.microsoft.com/en-us/windows/win32/api/nldef/ne-nldef-nl_neighbor_state) menjelaskan mengapa entri `Stale` tidak dapat menjadi satu-satunya bukti perangkat masih aktif.
+
+## Memeriksa HP setelah pembaruan
+
+1. Simpan pekerjaan lalu pilih **Keluar** dari ikon Sorela di tray. Tombol X hanya menyembunyikan jendela. Buka lagi Sorela agar proses memakai pembaruan. Hotspot boleh tetap menyala.
+2. Di **Jaringan → Perangkat**, cocokkan HP yang terhubung. Untuk HP yang memang diizinkan, pilih **Catat izin… → Konfirmasi izin** sekali untuk sambungan itu. Bila perangkat belum terverifikasi, gunakan internet lewat Wi-Fi HP agar Windows memperbarui informasi sambungannya.
+3. **Izin tercatat** berarti izin tersimpan. **Merekam** berarti layanan telah mengonfirmasi sesi dan perekam aktif. Periksa kembali setelah ada aktivitas dan satu siklus penyimpanan. Di **Riwayat**, cari baris HP dengan waktu mulai yang baru dan status paket **tersedia**. Status **tanpa paket** berarti belum ada paket tersimpan untuk sesi itu.
+4. Jika hanya sesi laptop yang aktif dan hotspot menyala, perekaman paket laptop dijeda untuk menghindari pencampuran trafik. Bila sesi HP berakhir, periksa kembali sambungan sebelum mengizinkan pemantauan. Izin yang sudah berakhir tidak dipulihkan otomatis.
+
+## Verifikasi terkini
+
+| Pengujian 0.31.1 | Hasil pada mesin uji |
+| --- | --- |
+| Build rilis terkunci | 82 uji aplikasi dan 16 uji layanan lulus. Tiga uji perangkat keras yang dijalankan terpisah juga lulus. |
+| Deteksi saat hotspot menyala | Kedua komponen membaca 1/8 dan satu baris perangkat dalam pemeriksaan langsung. Jalur pemantauan latar belakang memperoleh penghitung adaptor. Uji ini tidak memberi izin perekaman. |
+| Pengambilan hasil di utas antarmuka | Pada 12 siklus pemeriksaan, persentil ke-95 untuk mengambil hasil dari pekerja latar belakang adalah 16 µs, maksimum 125 µs. Pengukuran ini tidak mencakup waktu menggambar halaman. |
+| Uji antarmuka terisolasi | 89 tangkapan layar. Delapan kali navigasi dan penyegaran memerlukan 1,12–2,20 ms per pemanggilan. Satu pengukuran hingga gambar siap memerlukan 38,75 ms. Data simulasi, tanpa mengubah izin perangkat fisik. |
+| Alur izin simulasi | Dialog bisa dibatalkan, lalu dibuka lagi. Konfirmasi menambah sesi dan membuat catatan riwayat aktif. Pencabutan izin menutup sesi yang sama dan memperbarui tampilan. |
+
+**Pemeriksaan awal pukul 14.50.** Windows melaporkan nol klien saat adaptor menunjukkan satu perangkat yang baru terjangkau dan lalu lintas dua arah. Sesi HP lama tersimpan secara lokal dari pukul 14.22 hingga 14.29 dengan nol paket. Hasil perekaman setelah pembaruan tercatat di bagian tindak lanjut.
+
+**Berkas terpasang.** Aplikasi dan layanan di komputer cocok dengan salinan rilis dan berkas SHA-256 di akar proyek. Protokol tetap versi 3.
+
+Uji pada dua klien rekaan mencakup perubahan status sementara, koneksi ulang dengan alamat yang sama, dan penggantian IP. Uji layanan menolak perangkat yang tidak terkonfirmasi dan alamat yang berubah. Uji sesi fisik perlu dibedakan dari pengujian ini. Keberhasilan pemeriksaan layanan saja tidak membuktikan paket telah tersimpan.
+
+---
+
+# Riwayat 0.31.0
 
 31 Desember 2026 · Windows x64 · Peningkatan di atas 0.30.4
 
@@ -7,10 +122,10 @@
 - **Deteksi perangkat stabil (hilang-muncul diperbaiki).** Sebelumnya `interfaces.rs` membuang tetangga `NlnsStale`, sehingga HP yang diam ~15–45 detik langsung dianggap `disconnected` (`S-...` berhenti dalam 0–9 detik di `network.sqlite3`). Sekarang Sorela:
   - Membaca `Microsoft-Windows-WLAN-AutoConfig/Operational` (`EventID 20019` asosiasi + `11004`/`8003`/`8008` berhenti) langsung lewat API `wevtapi.dll` tanpa PowerShell, sehingga perangkat terdeteksi terus dan waktu mulai sambungan (`connected_since`) sesuai realitas.
   - Mempertahankan status `NlnsStale` dan *grace window* 90 detik pada adaptor hotspot `LUID` yang sama.
-  - Catatan jujur: ubin Quick Settings Windows (`0/8 - FLIP`) merupakan keterbatasan API WinRT `NetworkOperatorTetheringManager` pada adaptor Wi-Fi Direct dengan MAC acak; Sorela sendiri mendeteksi stabil **12/12 sampel `count=1 max=8 rows=1 inferred=0`** (`32.7–55.3 ms`, UI drain `p95=21 µs`).
+  - Ketika ubin Windows menunjukkan 0/8, pembaca Sorela mendeteksi satu perangkat pada 12 sampel. Penyebab Windows melaporkan nol belum diketahui.
 - **Perekaman trafik nyata per perangkat (`PktMon.exe`).**
   - Menambahkan `src/network/capture.rs` di `sorela-network-service.exe` (`NETWORK_PROTO_VERSION = 3`).
-  - Memfilter di tingkat kernel (`pktmon filter add -m <MAC>`) dan verifikasi header Ethernet per MAC sehingga perangkat tamu tanpa izin dibuang dan tidak pernah dicampur.
+  - Memfilter di tingkat kernel (`pktmon filter add -m <MAC>`) dan verifikasi header Ethernet per MAC untuk membatasi paket ke perangkat berizin. Keberhasilan pemisahan pada dua HP fisik masih perlu dibuktikan.
   - Mendukung pembacaan PCAPNG (`if_tsresol` µs/ns) untuk `pktmon etl2pcap`, menghitung `rx_bytes`/`tx_bytes` IP akurat, aliran 5-tuple, DNS, TLS SNI, nama DHCPv4 Option 12, dan arsip segmen bergulir 10 GB.
   - Menghubungkan `ServiceLink` multi-sesi (`Laptop` + semua `HotspotClient` berizin) serta pembacaan data, hapus, cabut akses, dan ekspor PCAPNG terpotong (*chunked*) dari layanan lewat Named Pipe.
   - Memperbaiki *race* startup sehingga sesi laptop otomatis promosi ke `Merekam` setelah layanan merespons.
@@ -19,7 +134,7 @@
 
 ---
 
-# Hasil pengujian Jaringan Sorela 0.30.4
+# Riwayat 0.30.4
 
 31 Desember 2026 · Windows x64 · Dibandingkan dengan versi 0.30.1
 

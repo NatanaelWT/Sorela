@@ -304,6 +304,14 @@ impl SessionManager {
         Ok(ses)
     }
 
+    /// Invalidate only the single binding whose address or WLAN association
+    /// changed. A second phone must never end the first phone's session.
+    pub fn forget_connection(&mut self, connection_id:&str,now:i64)->Option<SessionView> {
+        self.connected_conn_ids.retain(|_, (cid,_)| cid!=connection_id);
+        let sid=self.active_sessions.values().find(|s| s.source_kind==SourceKind::HotspotClient && s.connection_id==connection_id)?.session_id.clone();
+        self.stop_session(&sid,"identity_changed",now)
+    }
+
     pub fn stop_session(
         &mut self,
         session_id: &str,

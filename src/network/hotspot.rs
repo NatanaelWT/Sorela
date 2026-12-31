@@ -38,7 +38,7 @@ fn device(
         display_name: name,
         ip,
         mac,
-        connected_since: connected_since.unwrap_or_else(|| chrono::Utc::now().timestamp()),
+        connected_since: connected_since.unwrap_or(0),
         rx_bytes: None,
         tx_bytes: None,
         authorized: false,
@@ -70,7 +70,7 @@ fn merge_neighbors(status: &mut HotspotStatusView, peers: Vec<interfaces::Observ
                 client.ip = peer.ip;
             }
             if let Some(ts) = peer.connected_since {
-                client.connected_since = client.connected_since.min(ts);
+                client.connected_since = ts;
             }
         } else if !peer
             .ip
@@ -88,7 +88,7 @@ fn merge_neighbors(status: &mut HotspotStatusView, peers: Vec<interfaces::Observ
         }
     }
     if inferred {
-        status.reason = "Perangkat terdeteksi lewat adaptor Wi-Fi Direct & log WLAN Windows (ikon 0/8 Windows sering tidak menampilkan perangkat bermac acak).".into();
+        status.reason = "Perangkat terdeteksi melalui Wi-Fi Direct. Jumlah dari Windows bisa berbeda. Izin berlaku selama sambungan ini.".into();
     }
     if !status.clients.is_empty() {
         status.client_count = Some(

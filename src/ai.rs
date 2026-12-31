@@ -539,11 +539,11 @@ pub fn sorela_tools() -> Vec<ToolSpec> {
         ToolSpec {
             name: "network_search",
             read_only: true,
-            description: "Cari sesi, aliran koneksi, atau bukti domain tersamarkan yang masih tersedia dan diizinkan (mode baca saja).",
+            description: "Cari sesi, koneksi, domain, atau metadata paket yang masih tersedia dan diizinkan. Hasil menyertakan rujukan bukti.",
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "kind": { "type": "string", "enum": ["sessions", "flows", "domains"] },
+                    "kind": { "type": "string", "enum": ["sessions", "flows", "domains", "packets"] },
                     "query": { "type": "string" },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
                 }

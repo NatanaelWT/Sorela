@@ -6,7 +6,7 @@
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom, Write},
-    net::{Ipv4Addr, Ipv6Addr},
+    net::Ipv4Addr,
     path::Path,
 };
 
@@ -19,15 +19,23 @@ pub const BYTE_ORDER_MAGIC: u32 = 0x1A2B_3C4D;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ParsedPacket {
+    pub src_mac: String,
+    pub dst_mac: String,
     pub src_ip: String,
     pub src_port: u16,
     pub dst_ip: String,
     pub dst_port: u16,
     pub proto: String,
+    pub app_proto: String,
+    pub info: String,
+    pub tcp_flags: u8,
     pub truncated: bool,
     pub encrypted: bool,
     pub dns_query: Option<String>,
     pub tls_sni: Option<String>,
+    pub http_host: Option<String>,
+    pub dhcp_hostname: Option<String>,
+    pub host_hint: Option<String>,
     pub notes: Vec<String>,
 }
 
@@ -125,8 +133,13 @@ pub fn read_epb_at(path: &Path, file_offset: u64) -> std::io::Result<(i64, u32, 
     Ok((((ts_high << 32) | ts_low) as i64, orig_len, data))
 }
 
-/// Stream every EPB from `src_segment` into an already-opened PCAPNG export writer (with SHB+IDB written).
-pub fn copy_epbs_from_segment<W: Write>(src_segment: &Path, dst: &mut W) -> std::io::Result<(u64, Option<i64>, Option<i64>)> {
+/// Stream every EPB from `src_segment` into an already-opened PCAPNG export writer,
+/// remapping `interface_id` so mixed `LINKTYPE_RAW` (0) and `LINKTYPE_ETHERNET` (1) exports open cleanly in Wireshark.
+pub fn copy_epbs_from_segment_remapped<W: Write>(
+    src_segment: &Path,
+    dst: &mut W,
+    target_if_id: u32,
+) -> std::io::Result<(u64, Option<i64>, Option<i64>)> {
     let mut f = File::open(src_segment)?;
     let mut count = 0u64;
     let mut min_ts: Option<i64> = None;
@@ -149,6 +162,7 @@ pub fn copy_epbs_from_segment<W: Write>(src_segment: &Path, dst: &mut W) -> std:
         let mut rest = vec![0u8; total - 8];
         f.read_exact(&mut rest)?;
         if btype == EPB_TYPE && rest.len() >= 24 {
+            rest[0..4].copy_from_slice(&target_if_id.to_le_bytes());
             let ts_high = u32::from_le_bytes([rest[4], rest[5], rest[6], rest[7]]) as u64;
             let ts_low = u32::from_le_bytes([rest[8], rest[9], rest[10], rest[11]]) as u64;
             let ts = ((ts_high << 32) | ts_low) as i64;
@@ -160,6 +174,14 @@ pub fn copy_epbs_from_segment<W: Write>(src_segment: &Path, dst: &mut W) -> std:
         }
     }
     Ok((count, min_ts, max_ts))
+}
+
+/// Stream every EPB from `src_segment` into an already-opened PCAPNG export writer (with SHB+IDB written).
+pub fn copy_epbs_from_segment<W: Write>(
+    src_segment: &Path,
+    dst: &mut W,
+) -> std::io::Result<(u64, Option<i64>, Option<i64>)> {
+    copy_epbs_from_segment_remapped(src_segment, dst, 0)
 }
 
 pub fn format_hex_dump(bytes: &[u8], max_bytes: usize) -> String {
@@ -192,103 +214,27 @@ pub fn format_hex_dump(bytes: &[u8], max_bytes: usize) -> String {
 }
 
 pub fn parse_packet_summary(raw: &[u8], orig_len: u32, link_type: u16) -> ParsedPacket {
-    let mut p = ParsedPacket {
-        truncated: (raw.len() as u32) < orig_len,
-        proto: "RAW".into(),
-        ..Default::default()
-    };
-    let ip_slice = if link_type == LINKTYPE_ETHERNET {
-        if raw.len() < 14 {
-            p.notes.push("Frame Ethernet terlalu pendek.".into());
-            return p;
-        }
-        let ethertype = u16::from_be_bytes([raw[12], raw[13]]);
-        if ethertype == 0x0806 {
-            p.proto = "ARP".into();
-            p.notes.push("Frame resolusi alamat lokal (ARP).".into());
-            return p;
-        }
-        if ethertype != 0x0800 && ethertype != 0x86DD {
-            p.proto = format!("ETH-0x{ethertype:04X}");
-            return p;
-        }
-        &raw[14..]
-    } else {
-        raw
-    };
-    if ip_slice.is_empty() {
-        return p;
+    let d = crate::network::dissect::dissect_packet(raw, orig_len, link_type, 0, "", "", false);
+    ParsedPacket {
+        src_mac: d.src_mac,
+        dst_mac: d.dst_mac,
+        src_ip: d.src_ip,
+        src_port: d.src_port,
+        dst_ip: d.dst_ip,
+        dst_port: d.dst_port,
+        proto: d.proto,
+        app_proto: d.app_proto,
+        info: d.info,
+        tcp_flags: d.tcp_flags,
+        truncated: d.truncated,
+        encrypted: d.encrypted,
+        dns_query: d.dns_query,
+        tls_sni: d.tls_sni,
+        http_host: d.http_host,
+        dhcp_hostname: d.dhcp_hostname,
+        host_hint: d.host_hint,
+        notes: d.notes,
     }
-    let ver = ip_slice[0] >> 4;
-    let (ip_proto, transport) = if ver == 4 && ip_slice.len() >= 20 {
-        let ihl = ((ip_slice[0] & 0x0F) as usize) * 4;
-        if ihl < 20 || ip_slice.len() < ihl {
-            return p;
-        }
-        p.src_ip = Ipv4Addr::new(ip_slice[12], ip_slice[13], ip_slice[14], ip_slice[15]).to_string();
-        p.dst_ip = Ipv4Addr::new(ip_slice[16], ip_slice[17], ip_slice[18], ip_slice[19]).to_string();
-        (ip_slice[9], &ip_slice[ihl..])
-    } else if ver == 6 && ip_slice.len() >= 40 {
-        let mut s = [0u8; 16];
-        let mut d = [0u8; 16];
-        s.copy_from_slice(&ip_slice[8..24]);
-        d.copy_from_slice(&ip_slice[24..40]);
-        p.src_ip = Ipv6Addr::from(s).to_string();
-        p.dst_ip = Ipv6Addr::from(d).to_string();
-        (ip_slice[6], &ip_slice[40..])
-    } else {
-        p.notes.push("Header IP tidak lengkap atau tidak didukung.".into());
-        return p;
-    };
-
-    match ip_proto {
-        6 => {
-            p.proto = "TCP".into();
-            if transport.len() >= 4 {
-                p.src_port = u16::from_be_bytes([transport[0], transport[1]]);
-                p.dst_port = u16::from_be_bytes([transport[2], transport[3]]);
-            }
-            if transport.len() >= 13 {
-                let data_off = ((transport[12] >> 4) as usize) * 4;
-                if data_off >= 20 && transport.len() > data_off {
-                    let payload = &transport[data_off..];
-                    if p.dst_port == 443 || p.src_port == 443 {
-                        p.encrypted = true;
-                        p.tls_sni = parse_tls_sni(payload);
-                        p.notes.push("Port 443 biasanya terenkripsi; nomor port saja tidak memastikan protokol aplikasi.".into());
-                    }
-                }
-            }
-            if p.dst_port == 443 || p.src_port == 443 {
-                p.encrypted = true;
-            }
-        }
-        17 => {
-            p.proto = "UDP".into();
-            if transport.len() >= 8 {
-                p.src_port = u16::from_be_bytes([transport[0], transport[1]]);
-                p.dst_port = u16::from_be_bytes([transport[2], transport[3]]);
-                let payload = &transport[8..];
-                if p.dst_port == 53 || p.src_port == 53 {
-                    p.dns_query = parse_dns_qname(payload);
-                    p.notes.push("Pencarian DNS bukan bukti kunjungan halaman web.".into());
-                } else if p.dst_port == 443 || p.src_port == 443 {
-                    p.encrypted = true;
-                    p.notes.push("UDP port 443 (kemungkinan QUIC/HTTP3 terenkripsi). Isi tidak dapat dibaca.".into());
-                }
-            }
-        }
-        1 => p.proto = "ICMP".into(),
-        58 => p.proto = "ICMPv6".into(),
-        other => p.proto = format!("IP-{other}"),
-    }
-    if p.truncated {
-        p.notes.push(format!(
-            "Terpotong: panjang asli {orig_len} B, tersimpan {} B.",
-            raw.len()
-        ));
-    }
-    p
 }
 
 fn parse_dns_qname(payload: &[u8]) -> Option<String> {

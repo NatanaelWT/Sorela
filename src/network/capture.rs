@@ -1,7 +1,7 @@
-//! Real elevated Windows Packet Monitor (`PktMon.exe`) capture coordinator for `sorela-network-service`.
+//! Windows packet capture coordinator for the Sorela Network Service.
 //! Runs strictly on authorized sessions:
-//! - Hotspot guests are isolated on the dedicated Wi-Fi Direct virtual adapter component ID AND filtered
-//!   at both kernel level (`pktmon filter add -m <MAC>`) and user-space Ethernet header check.
+//! - Hotspot guests are isolated on the dedicated Wi-Fi Direct adapter and filtered
+//!   both by the capture backend and by the Ethernet header before storage.
 //! - Laptop traffic is captured on the active physical uplink only when hotspot is OFF so ICS NAT
 //!   rewritten guest packets can never leak into Laptop packet archives. When hotspot is ON, Laptop
 //!   still tracks exact non-hotspot byte deltas + PID-owned TCP/UDP sockets.
@@ -23,6 +23,10 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+
+#[cfg(windows)]
+#[path = "npcap.rs"]
+mod npcap;
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -56,9 +60,12 @@ pub struct AttributedBatch {
     pub tx_bytes: u64,
     pub pkts_dropped: u64,
     pub discovered_name: Option<String>,
-    pub flows: HashMap<(String, u16, String, u16, String), (u64, u64, i64, i64)>, // (rx, tx, min_ts, max_ts)
+    pub link_type: u16,
+    /// (rx, tx, min_ts, max_ts, app_proto, domain_hint)
+    pub flows: HashMap<(String, u16, String, u16, String), (u64, u64, i64, i64, String, String)>,
     pub domains: Vec<(i64, String, &'static str, &'static str)>, // (ts, domain, evidence, confidence)
-    pub packets: Vec<(i64, u32, Vec<u8>)>, // (ts_us, orig_len, raw_ip_bytes)
+    /// (ts_us, orig_len, raw_frame_bytes) — preserves full Ethernet II header when available!
+    pub packets: Vec<(i64, u32, Vec<u8>)>,
     pub raw_bytes_acc: usize,
 }
 
@@ -127,6 +134,17 @@ pub fn attribute_frame_batch(
     laptop_mac: Option<[u8; 6]>,
     hotspot_active: bool,
 ) -> std::io::Result<HashMap<String, AttributedBatch>> {
+    collect_batches(targets, laptop_mac, hotspot_active, |accept| {
+        read_pcapng_packets(pcap_path, accept).map(|_| ())
+    })
+}
+
+fn collect_batches(
+    targets: &[CaptureTarget],
+    laptop_mac: Option<[u8; 6]>,
+    hotspot_active: bool,
+    read: impl FnOnce(&mut dyn FnMut(i64, u32, u16, &[u8])) -> std::io::Result<()>,
+) -> std::io::Result<HashMap<String, AttributedBatch>> {
     let mut batches: HashMap<String, AttributedBatch> = HashMap::new();
     let guest_targets: Vec<&CaptureTarget> = targets
         .iter()
@@ -141,7 +159,7 @@ pub fn attribute_frame_batch(
     };
     let mut seen_domains: HashMap<(String, String, i64), ()> = HashMap::new();
 
-    read_pcapng_packets(pcap_path, |ts_us, orig_len, lt, raw| {
+    read(&mut |ts_us, orig_len, lt, raw| {
         let (src_mac, dst_mac, ip_slice, ethertype) = if lt == LINKTYPE_ETHERNET {
             let Some(eth) = parse_ethernet_frame(raw) else {
                 return;
@@ -150,10 +168,11 @@ pub fn attribute_frame_batch(
         } else {
             (None, None, raw, 0x0800)
         };
-        if ethertype != 0x0800 && ethertype != 0x86DD {
+        // Keep IPv4 (0x0800), IPv6 (0x86DD), and ARP (0x0806) for full L2-L7 inspection.
+        if ethertype != 0x0800 && ethertype != 0x86DD && ethertype != 0x0806 {
             return;
         }
-        if ip_slice.len() < 20 {
+        if ethertype != 0x0806 && ip_slice.len() < 20 {
             return;
         }
         // Match authorized hotspot guest strictly by MAC first (100% L2 isolation).
@@ -184,71 +203,95 @@ pub fn attribute_frame_batch(
             return;
         };
 
-        let eth_hdr = if lt == LINKTYPE_ETHERNET { 14 } else { 0 };
-        let parsed = parse_packet_summary(ip_slice, orig_len.saturating_sub(eth_hdr), LINKTYPE_RAW);
-        if parsed.src_ip.is_empty() || parsed.dst_ip.is_empty() {
+        let parsed = parse_packet_summary(raw, orig_len, lt);
+        if parsed.src_ip.is_empty() && parsed.dst_ip.is_empty() && ethertype != 0x0806 {
             return;
         }
-        // Ignore hotspot-local gateway/broadcast chatter inside laptop captures.
         let batch = batches
             .entry(target.session_id.clone())
             .or_default();
-        let ip_len = orig_len.saturating_sub(eth_hdr).max(ip_slice.len() as u32) as u64;
-        if is_download {
-            batch.rx_bytes = batch.rx_bytes.saturating_add(ip_len);
+        batch.link_type = lt;
+        let eth_hdr = if lt == LINKTYPE_ETHERNET && ethertype != 0x0806 { 14 } else { 0 };
+        let counted_len = if ethertype == 0x0806 {
+            orig_len.max(raw.len() as u32) as u64
         } else {
-            batch.tx_bytes = batch.tx_bytes.saturating_add(ip_len);
+            orig_len.saturating_sub(eth_hdr).max(ip_slice.len() as u32) as u64
+        };
+        if ethertype != 0x0806 {
+            if is_download {
+                batch.rx_bytes = batch.rx_bytes.saturating_add(counted_len);
+            } else {
+                batch.tx_bytes = batch.tx_bytes.saturating_add(counted_len);
+            }
         }
         let ts_s = (ts_us / 1_000_000).max(0);
-        let (lip, lp, rip, rp) = if is_download {
-            (parsed.dst_ip.clone(), parsed.dst_port, parsed.src_ip.clone(), parsed.src_port)
-        } else {
-            (parsed.src_ip.clone(), parsed.src_port, parsed.dst_ip.clone(), parsed.dst_port)
-        };
-        let fkey = (lip, lp, rip, rp, parsed.proto.clone());
-        let fe = batch.flows.entry(fkey).or_insert((0, 0, ts_s, ts_s));
-        if is_download {
-            fe.0 = fe.0.saturating_add(ip_len);
-        } else {
-            fe.1 = fe.1.saturating_add(ip_len);
+        if ethertype != 0x0806 && !parsed.src_ip.is_empty() && !parsed.dst_ip.is_empty() {
+            let (lip, lp, rip, rp) = if is_download {
+                (parsed.dst_ip.clone(), parsed.dst_port, parsed.src_ip.clone(), parsed.src_port)
+            } else {
+                (parsed.src_ip.clone(), parsed.src_port, parsed.dst_ip.clone(), parsed.dst_port)
+            };
+            let fkey = (lip, lp, rip, rp, parsed.proto.clone());
+            let fe = batch
+                .flows
+                .entry(fkey)
+                .or_insert_with(|| (0, 0, ts_s, ts_s, parsed.app_proto.clone(), String::new()));
+            if is_download {
+                fe.0 = fe.0.saturating_add(counted_len);
+            } else {
+                fe.1 = fe.1.saturating_add(counted_len);
+            }
+            fe.2 = fe.2.min(ts_s);
+            fe.3 = fe.3.max(ts_s);
+            if matches!(fe.4.as_str(), "" | "TCP" | "UDP") && !matches!(parsed.app_proto.as_str(), "" | "TCP" | "UDP") {
+                fe.4 = parsed.app_proto.clone();
+            }
+            if fe.5.is_empty() {
+                if let Some(ref h) = parsed.tls_sni.as_ref().or(parsed.http_host.as_ref()).or(parsed.dns_query.as_ref()) {
+                    fe.5 = (*h).clone();
+                }
+            }
         }
-        fe.2 = fe.2.min(ts_s);
-        fe.3 = fe.3.max(ts_s);
 
+        let bucket = ts_s / 10;
         if let Some(ref dns) = parsed.dns_query {
-            let bucket = ts_s / 10;
             if !dns.is_empty()
                 && seen_domains
                     .insert((target.session_id.clone(), dns.to_ascii_lowercase(), bucket), ())
                     .is_none()
             {
-                batch.domains.push((ts_s, dns.clone(), "dns", "terlihat"));
+                batch.domains.push((ts_s, dns.clone(), "dns", "perkiraan"));
             }
         }
         if let Some(ref sni) = parsed.tls_sni {
-            let bucket = ts_s / 10;
             if !sni.is_empty()
                 && seen_domains
                     .insert((target.session_id.clone(), sni.to_ascii_lowercase(), bucket), ())
                     .is_none()
             {
-                batch.domains.push((ts_s, sni.clone(), "tls_sni", "terlihat"));
+                batch.domains.push((ts_s, sni.clone(), "sni", "terlihat"));
             }
         }
-        if target.source_kind == SourceKind::HotspotClient && batch.discovered_name.is_none() {
+        if let Some(ref host) = parsed.http_host {
+            if !host.is_empty()
+                && seen_domains
+                    .insert((target.session_id.clone(), host.to_ascii_lowercase(), bucket), ())
+                    .is_none()
+            {
+                batch.domains.push((ts_s, host.clone(), "http_host", "terlihat"));
+            }
+        }
+        if target.source_kind == SourceKind::HotspotClient && batch.discovered_name.is_none() && ethertype == 0x0800 {
             if let Some(host) = parse_dhcp_hostname(ip_slice) {
                 batch.discovered_name = Some(host);
             }
         }
+        // Preserve full original frame (Ethernet II when available) so MAC, VLAN, and ARP survive in PCAPNG!
         if batch.packets.len() < MAX_PACKETS_PER_BATCH
-            && batch.raw_bytes_acc + ip_slice.len() <= MAX_BYTES_PER_BATCH
+            && batch.raw_bytes_acc + raw.len() <= MAX_BYTES_PER_BATCH
         {
-            batch.raw_bytes_acc += ip_slice.len();
-            batch.packets.push((
-                ts_us,
-                orig_len.saturating_sub(if lt == LINKTYPE_ETHERNET { 14 } else { 0 }).max(ip_slice.len() as u32),
-                ip_slice.to_vec(),
-            ));
+            batch.raw_bytes_acc += raw.len();
+            batch.packets.push((ts_us, orig_len.max(raw.len() as u32), raw.to_vec()));
         } else {
             batch.pkts_dropped = batch.pkts_dropped.saturating_add(1);
         }
@@ -272,9 +315,69 @@ fn pktmon_cmd(args: &[&str]) -> Result<String, String> {
     }
 }
 
-fn stop_pktmon_quiet() {
-    let _ = pktmon_cmd(&["stop"]);
-    let _ = pktmon_cmd(&["filter", "remove"]);
+// PktMon is shared by the machine. Do not stop a trace at startup or
+// inherit filters left by another diagnostic application.
+fn filters_empty(output: &str) -> bool {
+    let mut lines = output.lines().map(str::trim).filter(|line| !line.is_empty());
+    let Some(mut line) = lines.next() else {
+        return true;
+    };
+    if line.eq_ignore_ascii_case("Packet Filters:") {
+        let Some(body) = lines.next() else {
+            return false;
+        };
+        line = body;
+    }
+    lines.next().is_none()
+        && matches!(
+            line.trim_end_matches('.').to_ascii_lowercase().as_str(),
+            "none" | "no filters configured" | "no packet filters specified" | "no active filters"
+        )
+}
+
+fn require_idle()->Result<(),String>{
+    let status=pktmon_cmd(&["status"]).unwrap_or_else(|s|s).to_ascii_lowercase();
+    if !status.contains("not running") && !status.contains("stopped") && !status.contains("no active") {
+        return Err("Packet Monitor sedang dipakai atau statusnya belum terverifikasi.".into());
+    }
+    if !filters_empty(&pktmon_cmd(&["filter","list"])?) {
+        return Err("Filter Packet Monitor lain terdeteksi. Sorela tidak mengubahnya.".into());
+    }
+    Ok(())
+}
+
+fn clear_installed_filters() {
+    // Reached only following an empty-set check and our own successful add.
+    if let Ok(list)=pktmon_cmd(&["filter","list"])
+        && list.to_ascii_lowercase().contains("sorela-g") {
+        let _=pktmon_cmd(&["filter","remove"]);
+    }
+}
+
+fn stop_owned_trace(hotspot:bool)->Result<(),String>{
+    pktmon_cmd(&["stop"])?;
+    if hotspot {clear_installed_filters();}
+    Ok(())
+}
+
+fn allowed_guest(target:&CaptureTarget, peer:&windows_net::interfaces::ObservedPeer)->bool {
+    target.source_kind==SourceKind::HotspotClient && peer.stable &&
+        target.mac.is_some() && target.mac==parse_mac_bytes(&peer.mac) &&
+        target.ip.as_ref().is_none_or(|ip|peer.ip.as_ref()==Some(ip))
+}
+
+fn verified_guest_link(
+    guests: &[&CaptureTarget],
+) -> Result<windows_net::interfaces::HotspotLink, String> {
+    let link = windows_net::interfaces::hotspot_link_with_wlan(false)
+        .ok_or("Adaptor hotspot belum dapat diverifikasi.")?;
+    if guests.is_empty()
+        || guests.len() > 16
+        || guests.iter().any(|target| !link.peers.iter().any(|peer| allowed_guest(target, peer)))
+    {
+        return Err("Menunggu konfirmasi sambungan perangkat berizin.".into());
+    }
+    Ok(link)
 }
 
 pub struct CaptureHandle {
@@ -329,7 +432,6 @@ impl CaptureHandle {
         if let Some(h) = self.thread.take() {
             let _ = h.join();
         }
-        stop_pktmon_quiet();
     }
 }
 
@@ -350,7 +452,7 @@ fn start_pktmon_for_targets(
     etl_path: &Path,
     targets: &[CaptureTarget],
 ) -> Result<(Option<[u8; 6]>, bool), String> {
-    stop_pktmon_quiet();
+    require_idle()?;
     let comps_raw = pktmon_cmd(&["comp", "list"])?;
     let comps = parse_pktmon_components(&comps_raw);
 
@@ -364,6 +466,13 @@ fn start_pktmon_for_targets(
         .filter(|t| t.source_kind == SourceKind::HotspotClient && t.mac.is_some())
         .collect();
     let want_laptop = !hs_on && targets.iter().any(|t| t.source_kind == SourceKind::Laptop);
+
+    if !guest_targets.is_empty() {
+        verified_guest_link(&guest_targets)?;
+    }
+    if want_laptop && windows_net::query_hotspot_status().state!=Some(crate::network::core::HotspotState::Off) {
+        return Err("Perekaman laptop dijeda sampai hotspot terkonfirmasi mati.".into());
+    }
 
     let mut comp_ids: Vec<String> = Vec::new();
     if !guest_targets.is_empty()
@@ -391,7 +500,10 @@ fn start_pktmon_for_targets(
             if let Some(m) = gt.mac {
                 let mac_s = format_mac(m).replace(':', "-");
                 let fname = format!("sorela-g{idx}");
-                let _ = pktmon_cmd(&["filter", "add", &fname, "-m", &mac_s]);
+                if pktmon_cmd(&["filter", "add", &fname, "-m", &mac_s]).is_err() {
+                    if idx>0 { clear_installed_filters(); }
+                    return Err("Filter izin gagal diterapkan. Perekaman dibatalkan.".into());
+                }
             }
         }
     }
@@ -413,7 +525,10 @@ fn start_pktmon_for_targets(
     for id in &comp_ids {
         args.push(id.as_str());
     }
-    pktmon_cmd(&args)?;
+    if let Err(error)=pktmon_cmd(&args) {
+        if !guest_targets.is_empty() {clear_installed_filters();}
+        return Err(error);
+    }
     Ok((laptop_mac, hs_on))
 }
 
@@ -442,7 +557,15 @@ fn flush_etl_to_store(
         .map_err(|e| format!("Gagal membaca PCAPNG sementara: {e}"));
     let _ = fs::remove_file(pcap_path);
     let batches = batches?;
+    store_batches(batches, state, discovered, "pktmon")
+}
 
+fn store_batches(
+    batches: HashMap<String, AttributedBatch>,
+    state: &Mutex<(crate::sessions::SessionManager, NetworkStore)>,
+    discovered: &Mutex<HashMap<String, String>>,
+    quality: &str,
+) -> Result<(), String> {
     if batches.is_empty() {
         return Ok(());
     }
@@ -450,6 +573,7 @@ fn flush_etl_to_store(
     let mut guard = state.lock().map_err(|_| "State layanan terkunci.".to_string())?;
     let (sm, store) = &mut *guard;
     for (sid, b) in batches {
+        if !sm.active_sessions.get(&sid).is_some_and(|s|!s.read_revoked) {continue;}
         if let Some(ref host) = b.discovered_name {
             if let Ok(mut nm) = discovered.lock() {
                 nm.insert(sid.clone(), host.clone());
@@ -462,7 +586,7 @@ fn flush_etl_to_store(
         let flow_views: Vec<FlowView> = b
             .flows
             .into_iter()
-            .map(|((lip, lp, rip, rp, proto), (rx, tx, t0, t1))| FlowView {
+            .map(|((lip, lp, rip, rp, proto), (rx, tx, t0, t1, app_proto, domain_hint))| FlowView {
                 flow_id: format!("fl-{sid}-{lip}-{lp}-{rip}-{rp}-{proto}-{t0}"),
                 session_id: sid.clone(),
                 source_label: String::new(),
@@ -474,13 +598,16 @@ fn flush_etl_to_store(
                 remote_ip: rip,
                 remote_port: rp,
                 proto,
+                app_proto,
+                domain_hint,
                 app_name: None,
                 rx_bytes: Some(rx),
                 tx_bytes: Some(tx),
-                quality: "pktmon".into(),
+                quality: quality.into(),
             })
             .collect();
-        if let Err(e) = store.record_captured_batch(
+        let link_type = if b.link_type == 0 { LINKTYPE_RAW } else { b.link_type };
+        if let Err(e) = store.record_captured_batch_with_link(
             &sid,
             now,
             b.rx_bytes,
@@ -489,6 +616,7 @@ fn flush_etl_to_store(
             &flow_views,
             &b.domains,
             &b.packets,
+            link_type,
         ) {
             return Err(e.to_string());
         }
@@ -498,6 +626,64 @@ fn flush_etl_to_store(
             ses.pkts_captured = ses.pkts_captured.saturating_add(b.packets.len() as u64);
             ses.pkts_dropped = ses.pkts_dropped.saturating_add(b.pkts_dropped);
         }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn run_npcap_hotspot(
+    api: &npcap::Npcap,
+    desired: &[CaptureTarget],
+    targets: &Mutex<Vec<CaptureTarget>>,
+    stop: &std::sync::atomic::AtomicBool,
+    state: &Mutex<(crate::sessions::SessionManager, NetworkStore)>,
+    status: &Mutex<String>,
+    last_error: &Mutex<String>,
+    discovered: &Mutex<HashMap<String, String>>,
+) -> Result<(), String> {
+    let guests: Vec<_> = desired
+        .iter()
+        .filter(|target| target.source_kind == SourceKind::HotspotClient)
+        .collect();
+    let link = verified_guest_link(&guests)?;
+    let macs: Vec<_> = guests.iter().filter_map(|target| target.mac).collect();
+    let mut reader = api.open(&link.guid, &macs)?;
+    let still_authorized = || {
+        !stop.load(std::sync::atomic::Ordering::Acquire)
+            && targets.lock().is_ok_and(|current| current.as_slice() == desired)
+    };
+    if let Ok(mut value) = status.lock() {
+        *value = "active".into();
+    }
+    if let Ok(mut value) = last_error.lock() {
+        value.clear();
+    }
+    while still_authorized() {
+        let started = Instant::now();
+        let batches = collect_batches(desired, None, true, |accept| {
+            while started.elapsed() < FLUSH_INTERVAL && still_authorized() {
+                // Bound each read burst so a busy link cannot defer revocation.
+                for _ in 0..128 {
+                    let Some((time, length, bytes)) =
+                        reader.next_packet().map_err(std::io::Error::other)?
+                    else {
+                        std::thread::sleep(Duration::from_millis(20));
+                        break;
+                    };
+                    accept(time, length, LINKTYPE_ETHERNET, bytes);
+                }
+            }
+            Ok(())
+        })
+        .map_err(|error| error.to_string())?;
+        if !still_authorized() {
+            break;
+        }
+        let current = verified_guest_link(&guests)?;
+        if current.guid != link.guid || current.counters.luid != link.counters.luid {
+            return Err("Adaptor hotspot berubah. Menunggu konfirmasi sambungan perangkat.".into());
+        }
+        store_batches(batches, state, discovered, "npcap")?;
     }
     Ok(())
 }
@@ -524,10 +710,34 @@ fn capture_loop(
     let mut running_ctx: Option<(Option<[u8; 6]>, bool)> = None;
     let mut last_flush = Instant::now();
 
+    #[cfg(windows)]
+    let npcap = npcap::Npcap::load();
+
     while !stop.load(std::sync::atomic::Ordering::Acquire) {
         let desired = targets.lock().map(|g| g.clone()).unwrap_or_default();
+        #[cfg(windows)]
+        let use_npcap = npcap.is_some()
+            && desired.iter().any(|target| target.source_kind == SourceKind::HotspotClient);
+        #[cfg(not(windows))]
+        let use_npcap = false;
+        #[cfg(windows)]
+        if use_npcap && running_ctx.is_none() && let Some(api) = npcap.as_ref() {
+            running_targets.clone_from(&desired);
+            if let Err(error) = run_npcap_hotspot(
+                api, &desired, &targets, &stop, &state, &status, &last_error, &discovered,
+            ) {
+                if let Ok(mut value) = status.lock() {
+                    *value = "error".into();
+                }
+                if let Ok(mut value) = last_error.lock() {
+                    *value = error;
+                }
+                std::thread::sleep(Duration::from_millis(1200));
+            }
+            continue;
+        }
         let hs_on = windows_net::interfaces::hotspot_adapter_meta().is_some();
-        let need_pktmon = !desired.is_empty()
+        let need_pktmon = !use_npcap
             && desired.iter().any(|t| {
                 (t.source_kind == SourceKind::HotspotClient && t.mac.is_some())
                     || (t.source_kind == SourceKind::Laptop && !hs_on)
@@ -539,7 +749,13 @@ fn capture_loop(
         if state_changed || (running_ctx.is_some() && last_flush.elapsed() >= FLUSH_INTERVAL) {
             if running_ctx.is_some() {
                 let (lm, prev_hs) = running_ctx.take().unwrap();
-                let _ = pktmon_cmd(&["stop"]);
+                if let Err(e)=stop_owned_trace(prev_hs) {
+                    running_ctx=Some((lm,prev_hs));
+                    if let Ok(mut st)=status.lock(){*st="error".into();}
+                    if let Ok(mut er)=last_error.lock(){*er=e;}
+                    std::thread::sleep(Duration::from_millis(350));
+                    continue;
+                }
                 let _ = fs::rename(&active_etl, &flush_etl);
                 let prev_targets = std::mem::take(&mut running_targets);
                 if need_pktmon {
@@ -565,7 +781,6 @@ fn capture_loop(
                         }
                     }
                 } else {
-                    stop_pktmon_quiet();
                     if let Ok(mut st) = status.lock() {
                         *st = if desired.is_empty() { "idle" } else { "laptop_paused_hs" }.into();
                     }
@@ -613,7 +828,7 @@ fn capture_loop(
     }
 
     if let Some((lm, prev_hs)) = running_ctx.take() {
-        stop_pktmon_quiet();
+        let _=stop_owned_trace(prev_hs);
         let _ = fs::rename(&active_etl, &flush_etl);
         let _ = flush_etl_to_store(
             &flush_etl,
@@ -624,8 +839,6 @@ fn capture_loop(
             &state,
             &discovered,
         );
-    } else {
-        stop_pktmon_quiet();
     }
     let _ = fs::remove_file(&active_etl);
     let _ = fs::remove_file(&flush_etl);
@@ -637,6 +850,28 @@ mod tests {
     use super::*;
     use crate::network::pcapng::{build_synthetic_ipv4_udp, write_epb, write_idb, write_shb};
     use std::{fs::File, net::Ipv4Addr};
+
+    #[test]
+    fn reads_the_windows_packet_filter_list_with_an_empty_header() {
+        assert!(filters_empty("Packet Filters:\r\n    None\r\n"));
+        assert!(filters_empty("No packet filters specified.\r\n"));
+        assert!(!filters_empty("Packet Filters:\r\n"));
+        assert!(!filters_empty("Packet Filters:\r\n    Diagnostic\r\n"));
+        assert!(!filters_empty("Packet Filters:\r\n    None\r\n    Diagnostic\r\n"));
+    }
+
+    #[test]
+    fn unknown_filters_and_stale_or_reassigned_clients_fail_closed() {
+        assert!(filters_empty("No filters configured."));
+        assert!(!filters_empty("Existing monitor"));
+        let mut peer=windows_net::interfaces::ObservedPeer{mac:"02:00:00:00:00:01".into(),ip:Some("192.0.2.1".into()),stable:false,connected_since:None};
+        let t=CaptureTarget{source_kind:SourceKind::HotspotClient,session_id:"test".into(),mac:Some([2,0,0,0,0,1]),ip:peer.ip.clone(),label:"client".into()};
+        assert!(!allowed_guest(&t,&peer));
+        peer.stable=true;
+        assert!(allowed_guest(&t,&peer));
+        peer.ip=Some("192.0.2.9".into());
+        assert!(!allowed_guest(&t,&peer));
+    }
 
     fn eth_frame(src_mac: [u8; 6], dst_mac: [u8; 6], ip: &[u8]) -> Vec<u8> {
         let mut f = Vec::with_capacity(14 + ip.len());

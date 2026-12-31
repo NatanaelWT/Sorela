@@ -7,6 +7,7 @@
 
 pub mod core;
 pub mod disclosure;
+pub mod dissect;
 pub mod ipc;
 pub mod pcapng;
 mod service_link;
@@ -84,6 +85,7 @@ pub struct NetworkManager {
     pub service_session_active: bool,
     pub service_checked: bool,
     pub capture_health: core::CaptureHealth,
+    confirmed_sessions: std::collections::HashSet<String>,
     reader: worker::Worker<worker::Selection, Result<worker::Panel, String>>,
     next_panel: Option<worker::Selection>,
     export: Option<std::sync::mpsc::Receiver<(u64, Result<(PathBuf, PathBuf, ExportReport), String>)>>,
@@ -128,6 +130,7 @@ impl NetworkManager {
             aliases: AliasBook::default(),
             access_gen: 1,
             sampler: worker::samplers(base_dir.to_owned()),
+            confirmed_sessions: Default::default(),
             service: service_link::ServiceLink::new(pipe_name.clone(), instance_id.clone()),
             service_session_active: false,
             service_checked: simulated,
@@ -267,6 +270,7 @@ impl NetworkManager {
                     self.service_error.clear();
                     self.capture_health = snap.health;
                     self.service_session_active = !snap.sessions.is_empty();
+                    self.confirmed_sessions = snap.sessions.iter().map(|(id,_)|id.clone()).collect();
                     // Promote active sessions to Recording and sync live captured byte counts + DHCP hostnames.
                     for (local_id, remote) in snap.sessions {
                         if let Some(ses) = self.sessions.active_sessions.get_mut(&local_id) {
@@ -302,11 +306,17 @@ impl NetworkManager {
                         }
                     }
                     self.hotspot.clients = self.clients.clone();
-                    if self.sessions.active_count() > 0 && self.caps.full_packet_capture {
-                        self.last_status_msg = format!(
-                            "Merekam {} sesi aktif (terisolasi per perangkat).",
-                            self.sessions.active_count()
-                        );
+                    if self.sessions.active_count()>0 {
+                        self.last_status_msg = match self.capture_health.state.as_str() {
+                            "laptop_paused_hs" => "Paket laptop dijeda selama hotspot aktif. Untuk merekam HP, konfirmasi izin di Perangkat.".into(),
+                            "error" if self.capture_health.last_gap_reason.contains("konfirmasi sambungan") => "Menunggu sambungan HP terverifikasi. Coba gunakan internet dari HP.".into(),
+                            "error" if self.capture_health.last_gap_reason.contains("Npcap") => "Perekaman dijeda karena Npcap belum bisa membaca adaptor hotspot.".into(),
+                            "error" if self.capture_health.last_gap_reason.contains("Filter Packet Monitor lain") => "Perekaman dijeda karena sudah ada filter di Packet Monitor Windows.".into(),
+                            "error" => "Perekaman dijeda. Periksa status adaptor dan Packet Monitor Windows.".into(),
+                            "active" if !self.capture_health.last_gap_reason.is_empty() => "Perekaman mengalami kendala saat menyimpan paket. Periksa riwayat.".into(),
+                            "active" if self.recording_count()>0 => format!("Perekaman paket aktif untuk {} sumber berizin.",self.recording_count()),
+                            _ => "Izin tercatat. Menunggu konfirmasi perekaman dari layanan.".into()
+                        };
                     }
                 }
                 Err(e) => {
@@ -316,6 +326,11 @@ impl NetworkManager {
                     self.caps.full_packet_capture = false;
                     self.caps.hotspot_isolation_verified = false;
                     self.service_session_active = false;
+                    self.confirmed_sessions.clear();
+                    self.capture_health=Default::default();
+                    self.last_status_msg=if e.to_ascii_lowercase().contains("protokol") {
+                        format!("Versi layanan tidak cocok. Perbarui Sorela Network Service ke protokol {}.",core::NETWORK_PROTO_VERSION)
+                    } else { "Layanan belum tersambung. Paket belum direkam.".into() };
                     self.service_error = e;
                 }
             }
@@ -386,6 +401,23 @@ impl NetworkManager {
         true
     }
 
+    pub fn is_recording(&self,sid:&str)->bool {
+        if self.simulated {return self.sessions.active_sessions.contains_key(sid);}
+        if !self.caps.service_connected || !self.confirmed_sessions.contains(sid)
+            || self.capture_health.state!="active" || !self.capture_health.last_gap_reason.is_empty(){return false;}
+        self.sessions.active_sessions.get(sid).is_some_and(|s| {
+            !s.read_revoked && s.state==SessionStateKind::Recording && match s.source_kind {
+                SourceKind::Laptop => self.hotspot.state==Some(HotspotState::Off),
+                SourceKind::HotspotClient => self.hotspot.state==Some(HotspotState::On) && self.clients.iter()
+                    .any(|c|c.active_session_id.as_deref()==Some(sid) && !c.needs_reconfirm)
+            }
+        })
+    }
+
+    pub fn recording_count(&self)->usize {
+        self.sessions.active_sessions.keys().filter(|id|self.is_recording(id)).count()
+    }
+
     fn apply_hotspot(&mut self, mut hs: HotspotStatusView, now: i64) {
         let observations = hs
             .clients
@@ -393,31 +425,35 @@ impl NetworkManager {
             .map(|c| (c.display_name.clone(), c.ip.clone(), c.mac.clone()))
             .collect::<Vec<_>>();
         let on = hs.state == Some(HotspotState::On);
-        // An IP reassignment or a change between inferred and reported identity
-        // breaks continuity. Do not reuse permission across an ambiguous change.
-        let reset = self
-            .hotspot_meter
-            .observe(if on { hs.counters } else { None }, now);
-        let changed = (reset && on)
-            || self.clients.iter().any(|a| {
-                hs.clients.iter().any(|b| {
-                    a.mac.is_some()
-                        && a.mac == b.mac
-                        && (a.ip != b.ip || a.needs_reconfirm != b.needs_reconfirm)
-                })
-            });
-        if changed {
-            self.pending_consent = None;
-            let ended = self
-                .sessions
-                .handle_network_uncertainty("identity_changed", now);
-            self.close_ended(ended, now);
+        // Cache freshness is not device identity. An unchanged MAC/IP pair on
+        // the same adapter may transition between Reachable and Stale. The
+        // service separately enforces live evidence before each capture.
+        let reset = self.hotspot_meter.observe(if on {hs.counters} else {None},now);
+        let mut changed_sessions=Vec::new();
+        if reset && on {
+            self.pending_consent=None;
+            changed_sessions=self.sessions.handle_network_uncertainty("adapter_changed",now);
+        } else if on {
+            for old in &self.clients {
+                let Some(next)=hs.clients.iter().find(|n|old.mac.is_some() && old.mac==n.mac) else {continue;};
+                if old.ip!=next.ip || next.connected_since>old.connected_since
+                    || (next.needs_reconfirm && next.ip.is_none()) {
+                    if let Some(ended)=self.sessions.forget_connection(&old.connection_id,now) {
+                        changed_sessions.push(ended);
+                    }
+                }
+            }
         }
+        let identity_ended=!changed_sessions.is_empty();
+        self.close_ended(changed_sessions,now);
         let (mut clients, ended) = self
             .sessions
             .reconcile_hotspot_clients(on, &observations, now);
         for (c, original) in clients.iter_mut().zip(&hs.clients) {
             c.needs_reconfirm = original.needs_reconfirm;
+            if original.connected_since>0 && original.connected_since<=now {
+                c.connected_since=original.connected_since;
+            }
             // Preserve live captured bytes & discovered DHCP name from active service session.
             if let Some(ref sid) = c.active_session_id
                 && let Some(ses) = self.sessions.active_sessions.get(sid)
@@ -431,8 +467,8 @@ impl NetworkManager {
         }
         let had_ended = !ended.is_empty();
         self.close_ended(ended, now);
-        if had_ended {
-            self.sync_service("disconnected");
+        if had_ended || identity_ended {
+            self.sync_service(if identity_ended {"identity_changed"} else {"disconnected"});
         }
         if self
             .pending_consent
@@ -573,6 +609,9 @@ impl NetworkManager {
             .iter()
             .find(|x| x.connection_id == connection_id)
             .ok_or_else(|| "Perangkat tidak lagi terhubung.".to_string())?;
+        if c.needs_reconfirm && c.ip.is_none() {
+            return Err("Perangkat belum terkonfirmasi. Gunakan internet di HP lalu coba lagi.".into());
+        }
         let pend = PendingConsent {
             connection_id: c.connection_id.clone(),
             display_name: c.display_name.clone(),
@@ -598,7 +637,10 @@ impl NetworkManager {
         {
             return Err("Status sambungan belum dikonfirmasi. Periksa perangkat kembali.".into());
         }
-        let state = if self.caps.hotspot_isolation_verified && self.caps.service_connected {
+        if !self.simulated && self.clients.iter().any(|c|c.connection_id==pend.connection_id && c.needs_reconfirm && c.ip.is_none()){
+            return Err("Sambungan belum terkonfirmasi. Periksa kembali HP.".into());
+        }
+        let state = if self.simulated && self.caps.hotspot_isolation_verified && self.caps.service_connected {
             SessionStateKind::Recording
         } else {
             SessionStateKind::Limited
@@ -630,7 +672,7 @@ impl NetworkManager {
                 )
             } else {
                 format!(
-                    "Izin {} tercatat. Paket belum direkam karena layanan belum siap.",
+                    "Izin {} tercatat. Menunggu konfirmasi perekaman dari layanan.",
                     ses.display_label
                 )
             }
@@ -809,10 +851,22 @@ impl NetworkManager {
     }
 
     pub fn packet_detail(&self, packet_id: i64) -> Option<PacketDetail> {
+        self.packet_detail_with_max(packet_id, 4096)
+    }
+
+    pub fn packet_detail_with_max(
+        &self,
+        packet_id: i64,
+        max_hex_bytes: usize,
+    ) -> Option<PacketDetail> {
+        let cap = max_hex_bytes.clamp(256, 65_536) as u32;
         if !self.simulated && self.caps.service_connected && !self.pipe_name.is_empty() {
             if let Ok(core::IpcResponse::Packet { detail: Some(d), .. }) = ipc::send_request(
                 &self.pipe_name,
-                &core::IpcRequest::GetPacketDetail { packet_id },
+                &core::IpcRequest::GetPacketDetail {
+                    packet_id,
+                    max_hex_bytes: Some(cap),
+                },
             ) {
                 return Some(d);
             }
@@ -820,7 +874,14 @@ impl NetworkManager {
         let now = chrono::Utc::now().timestamp();
         self.store
             .as_ref()
-            .and_then(|s| s.get_packet_detail(packet_id, now).ok().flatten())
+            .and_then(|s| s.get_packet_detail_with_max(packet_id, now, cap as usize).ok().flatten())
+    }
+
+    pub fn archive_summary(&self) -> core::ArchiveSummary {
+        self.store
+            .as_ref()
+            .and_then(|s| s.archive_summary().ok())
+            .unwrap_or_default()
     }
 
     pub fn list_history(&self) -> Vec<SessionView> {
@@ -843,6 +904,14 @@ impl NetworkManager {
     }
 
     pub fn start_export(&mut self, dest: PathBuf) -> Result<(), String> {
+        self.start_export_sessions(Vec::new(), dest)
+    }
+
+    pub fn start_export_sessions(
+        &mut self,
+        session_ids: Vec<String>,
+        dest: PathBuf,
+    ) -> Result<(), String> {
         if self.export.is_some() {
             return Err("Ekspor paket masih berjalan.".into());
         }
@@ -855,12 +924,12 @@ impl NetworkManager {
             .name("sorela-network-export".into())
             .spawn(move || {
                 let result = if let Some(pipe) = use_pipe {
-                    export_via_service(&pipe, &dest)
+                    export_via_service(&pipe, &session_ids, &dest)
                 } else {
                     let partial = dest.with_file_name(format!(".{}.partial.pcapng", make_opaque_id("sorela-export")));
                     NetworkStore::worker_connection(&dir, false)
                         .and_then(|db| {
-                            db.prepare_export(&[], &partial, chrono::Utc::now().timestamp())
+                            db.prepare_export(&session_ids, &partial, chrono::Utc::now().timestamp())
                                 .and_then(|p| p.publish(chrono::Utc::now().timestamp()))
                         })
                         .map(|mut rep| {
@@ -1059,6 +1128,8 @@ impl NetworkManager {
                 remote_ip: "203.0.113.20".into(),
                 remote_port: 443,
                 proto: "TCP".into(),
+                app_proto: "HTTPS".into(),
+                domain_hint: "api.example".into(),
                 app_name: Some("browser.exe".into()),
                 rx_bytes: Some(74_000_000),
                 tx_bytes: Some(8_000_000),
@@ -1074,8 +1145,10 @@ impl NetworkManager {
                 local_ip: "192.168.1.10".into(),
                 local_port: 51208,
                 remote_ip: "203.0.113.44".into(),
-                remote_port: 443,
+                remote_port: 80,
                 proto: "TCP".into(),
+                app_proto: "HTTP".into(),
+                domain_hint: "cdn.example".into(),
                 app_name: Some("sync.exe".into()),
                 rx_bytes: Some(31_000_000),
                 tx_bytes: Some(6_000_000),
@@ -1093,69 +1166,197 @@ impl NetworkManager {
                 remote_ip: "203.0.113.20".into(),
                 remote_port: 443,
                 proto: "UDP".into(),
+                app_proto: "QUIC".into(),
+                domain_hint: "media.example".into(),
                 app_name: None,
                 rx_bytes: Some(480_000_000),
                 tx_bytes: Some(36_000_000),
                 quality: "ok".into(),
             });
-            let _ = st.add_domain(
-                "S-0007",
-                Some("F-L1"),
-                now - 200,
-                "api.example",
-                "dns",
-                "perkiraan",
+            // Extra historical sessions & flows so infinite-scroll pagination works cleanly in ui-test.
+            for idx in 1..=10i64 {
+                let sid = format!("S-00{:02}", 20 + idx);
+                let is_lap = idx % 2 == 0;
+                let s_old = SessionView {
+                    session_id: sid.clone(),
+                    source_kind: if is_lap { SourceKind::Laptop } else { SourceKind::HotspotClient },
+                    connection_id: format!("conn-hist-{idx}"),
+                    display_label: if is_lap { "Laptop".into() } else { "HP A".into() },
+                    ip: (!is_lap).then(|| "192.168.137.12".into()),
+                    mac: (!is_lap).then(|| "AA:BB:CC:00:00:0A".into()),
+                    started_at: now - (idx * 86_400) - 3600,
+                    ended_at: Some(now - (idx * 86_400)),
+                    state: SessionStateKind::Stopped,
+                    stop_reason: "session_end".into(),
+                    quality: "ok".into(),
+                    read_revoked: false,
+                    rx_bytes: Some((15 + idx * 7) as u64 * 1_000_000),
+                    tx_bytes: Some((2 + idx) as u64 * 1_000_000),
+                    pkts_captured: 4,
+                    pkts_dropped: 0,
+                    pkts_truncated: 0,
+                    packet_status: "tersedia".into(),
+                    retention_until: None,
+                };
+                let _ = st.insert_session(&s_old, false);
+                let (lp, rp, l4, ap, hint) = match idx % 5 {
+                    0 => (51300 + idx as u16, 443, "TCP", "HTTPS", "docs.example"),
+                    1 => (51300 + idx as u16, 80, "TCP", "HTTP", "status.example"),
+                    2 => (51300 + idx as u16, 853, "TCP", "TLS", "dns.quad9.net"),
+                    3 => (51300 + idx as u16, 53, "UDP", "DNS", "api.example"),
+                    _ => (51300 + idx as u16, 22, "TCP", "SSH", ""),
+                };
+                let _ = st.add_flow(&FlowView {
+                    flow_id: format!("F-H{idx}"),
+                    session_id: sid.clone(),
+                    source_label: s_old.display_label.clone(),
+                    source_kind: s_old.source_kind.as_str().into(),
+                    started_at: now - (idx * 3600) - 300,
+                    ended_at: now - (idx * 3600),
+                    local_ip: if is_lap { "192.168.1.10".into() } else { "192.168.137.12".into() },
+                    local_port: lp,
+                    remote_ip: format!("203.0.113.{}", 50 + idx),
+                    remote_port: rp,
+                    proto: l4.into(),
+                    app_proto: ap.into(),
+                    domain_hint: hint.into(),
+                    app_name: is_lap.then(|| "chrome.exe".into()),
+                    rx_bytes: Some((3 + idx * 2) as u64 * 1_000_000),
+                    tx_bytes: Some((1 + idx) as u64 * 500_000),
+                    quality: "ok".into(),
+                });
+            }
+            let _ = st.add_domain("S-0007", Some("F-L1"), now - 200, "api.example", "dns", "perkiraan");
+            let _ = st.add_domain("S-0008", Some("F-A1"), now - 180, "media.example", "sni", "terlihat");
+            let _ = st.add_domain("S-0007", Some("F-L2"), now - 150, "cdn.example", "http_host", "terlihat");
+            let _ = st.add_domain("S-0008", None, now - 120, "203.0.113.77", "ip_only", "tidak terlihat");
+            for idx in 1..=18i64 {
+                let (dom, ev, conf) = match idx % 4 {
+                    0 => (format!("app{idx}.example"), "sni", "terlihat"),
+                    1 => (format!("search{idx}.example"), "dns", "perkiraan"),
+                    2 => (format!("static{idx}.example"), "http_host", "terlihat"),
+                    _ => (format!("203.0.113.{}", 100 + idx), "ip_only", "tidak terlihat"),
+                };
+                let _ = st.add_domain("S-0007", None, now - 300 - idx * 35, &dom, ev, conf);
+            }
+
+            // Build diverse synthetic L2-L7 packets (140+ total for infinite-scroll QA).
+            let wrap_eth = |src_mac: [u8; 6], dst_mac: [u8; 6], ethertype: u16, payload: &[u8]| {
+                let mut f = Vec::with_capacity(14 + payload.len());
+                f.extend_from_slice(&dst_mac);
+                f.extend_from_slice(&src_mac);
+                f.extend_from_slice(&ethertype.to_be_bytes());
+                f.extend_from_slice(payload);
+                f
+            };
+            let build_tcp_ipv4 = |src: [u8; 4], dst: [u8; 4], sp: u16, dp: u16, flags: u8, payload: &[u8]| {
+                let tcp_len = 20 + payload.len();
+                let ip_len = (20 + tcp_len) as u16;
+                let mut p = Vec::with_capacity(ip_len as usize);
+                p.extend_from_slice(&[0x45, 0x00, (ip_len >> 8) as u8, ip_len as u8, 0x33, 0x44, 0x40, 0x00, 64, 6, 0, 0]);
+                p.extend_from_slice(&src);
+                p.extend_from_slice(&dst);
+                p.extend_from_slice(&sp.to_be_bytes());
+                p.extend_from_slice(&dp.to_be_bytes());
+                p.extend_from_slice(&0x0011_2233u32.to_be_bytes());
+                p.extend_from_slice(&0x0044_5566u32.to_be_bytes());
+                p.extend_from_slice(&[0x50, flags, 0xFA, 0xF0, 0, 0, 0, 0]);
+                p.extend_from_slice(payload);
+                p
+            };
+            let http_req = b"GET /api/v1/status HTTP/1.1\r\nHost: cdn.example\r\nUser-Agent: Sorela/0.32\r\nCookie: sid=rahasia123\r\nAuthorization: Bearer secret999\r\n\r\n";
+            let http_ip = build_tcp_ipv4([192, 168, 1, 10], [203, 0, 113, 44], 51208, 80, 0x18, http_req);
+            let https_sni = {
+                let sni = b"media.example";
+                let mut ext = vec![0x00, 0x00];
+                let ext_len = (5 + sni.len()) as u16;
+                ext.extend_from_slice(&ext_len.to_be_bytes());
+                ext.extend_from_slice(&((3 + sni.len()) as u16).to_be_bytes());
+                ext.push(0x00);
+                ext.extend_from_slice(&(sni.len() as u16).to_be_bytes());
+                ext.extend_from_slice(sni);
+                let mut hs = vec![0x03, 0x03];
+                hs.extend_from_slice(&[0xAB; 32]);
+                hs.push(0x00);
+                hs.extend_from_slice(&[0x00, 0x02, 0x13, 0x01]);
+                hs.extend_from_slice(&[0x01, 0x00]);
+                hs.extend_from_slice(&(ext.len() as u16).to_be_bytes());
+                hs.extend_from_slice(&ext);
+                let mut rec = vec![0x16, 0x03, 0x01];
+                rec.extend_from_slice(&((4 + hs.len()) as u16).to_be_bytes());
+                rec.push(0x01);
+                let hl = hs.len();
+                rec.extend_from_slice(&[((hl >> 16) & 0xFF) as u8, ((hl >> 8) & 0xFF) as u8, (hl & 0xFF) as u8]);
+                rec.extend_from_slice(&hs);
+                build_tcp_ipv4([192, 168, 137, 12], [203, 0, 113, 20], 50120, 443, 0x18, &rec)
+            };
+            let tls_alt_ip = build_tcp_ipv4([192, 168, 1, 10], [9, 9, 9, 9], 51290, 853, 0x18, &https_sni[40..]);
+            let dns_q = pcapng::build_synthetic_ipv4_udp(
+                std::net::Ipv4Addr::new(192, 168, 1, 10),
+                std::net::Ipv4Addr::new(8, 8, 8, 8),
+                54321,
+                53,
+                b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x03api\x07example\x00\x00\x01\x00\x01",
             );
-            let _ = st.add_domain(
-                "S-0008",
-                Some("F-A1"),
-                now - 180,
-                "media.example",
-                "sni",
-                "terlihat",
-            );
-            let _ = st.add_domain(
-                "S-0008",
-                None,
-                now - 120,
-                "203.0.113.77",
-                "ip_only",
-                "tidak terlihat",
-            );
-            let pkt1 = pcapng::build_synthetic_ipv4_udp(
+            let quic_pkt = pcapng::build_synthetic_ipv4_udp(
                 std::net::Ipv4Addr::new(192, 168, 137, 12),
                 std::net::Ipv4Addr::new(203, 0, 113, 20),
                 49902,
                 443,
-                b"QUIC-SYNTHETIC-ENCRYPTED-STREAM-001",
+                b"\xC3\x00\x00\x00\x01QUIC-SYNTHETIC-ENCRYPTED-STREAM-001",
             );
-            let pkt2 = pcapng::build_synthetic_ipv4_udp(
-                std::net::Ipv4Addr::new(203, 0, 113, 20),
-                std::net::Ipv4Addr::new(192, 168, 137, 12),
-                443,
-                49902,
-                b"ACK",
-            );
-            let _ = st.write_packet_segment(
-                "S-0008",
-                now,
-                &[
-                    ((now - 180) * 1_000_000, 1250, pkt1.clone()),
-                    ((now - 179) * 1_000_000, 1250, pkt1),
-                    ((now - 178) * 1_000_000, pkt2.len() as u32, pkt2),
-                ],
-            );
+            let icmp_pkt = {
+                let mut p = vec![0x45, 0x00, 0x00, 0x20, 0x10, 0x01, 0x40, 0x00, 64, 1, 0, 0];
+                p.extend_from_slice(&[192, 168, 1, 10, 1, 1, 1, 1]);
+                p.extend_from_slice(&[8, 0, 0, 0, 0x00, 0x01, 0x00, 0x07, b'p', b'i', b'n', b'g']);
+                p
+            };
+            let arp_payload = {
+                let mut a = vec![0x00, 0x01, 0x08, 0x00, 6, 4, 0x00, 0x01];
+                a.extend_from_slice(&[0xAA, 0xBB, 0xCC, 0x00, 0x00, 0x0A]);
+                a.extend_from_slice(&[192, 168, 137, 12]);
+                a.extend_from_slice(&[0; 6]);
+                a.extend_from_slice(&[192, 168, 137, 1]);
+                a
+            };
+            let mut eth_batch = Vec::new();
+            eth_batch.push(((now - 10) * 1_000_000, (14 + https_sni.len()) as u32, wrap_eth([0xAA,0xBB,0xCC,0x00,0x00,0x0A], [0x00,0x11,0x22,0x33,0x44,0x55], 0x0800, &https_sni)));
+            eth_batch.push(((now - 11) * 1_000_000, (14 + http_ip.len()) as u32, wrap_eth([0x10,0x20,0x30,0x40,0x50,0x60], [0x00,0x11,0x22,0x33,0x44,0x55], 0x0800, &http_ip)));
+            eth_batch.push(((now - 12) * 1_000_000, (14 + arp_payload.len()) as u32, wrap_eth([0xAA,0xBB,0xCC,0x00,0x00,0x0A], [0xFF; 6], 0x0806, &arp_payload)));
+            eth_batch.push(((now - 13) * 1_000_000, (14 + dns_q.len()) as u32, wrap_eth([0x10,0x20,0x30,0x40,0x50,0x60], [0x00,0x11,0x22,0x33,0x44,0x55], 0x0800, &dns_q)));
+            eth_batch.push(((now - 14) * 1_000_000, (14 + tls_alt_ip.len()) as u32, wrap_eth([0x10,0x20,0x30,0x40,0x50,0x60], [0x00,0x11,0x22,0x33,0x44,0x55], 0x0800, &tls_alt_ip)));
+            let _ = st.write_packet_segment_with_link("S-0008", now, &eth_batch, pcapng::LINKTYPE_ETHERNET);
+
+            let mut raw_batch = Vec::new();
+            for i in 0..135i64 {
+                let ts_us = (now - 20 - i) * 1_000_000 + (i * 17_321) % 900_000;
+                let (orig_len, raw) = match i % 7 {
+                    0 => (1250, quic_pkt.clone()),
+                    1 => (http_ip.len() as u32, http_ip.clone()),
+                    2 => (https_sni.len() as u32, https_sni.clone()),
+                    3 => (dns_q.len() as u32, dns_q.clone()),
+                    4 => (icmp_pkt.len() as u32, icmp_pkt.clone()),
+                    5 => (128, build_tcp_ipv4([192, 168, 1, 10], [198, 51, 100, 12], 52000 + i as u16, 22, 0x10, b"SSH-2.0-OpenSSH_9.6\r\n")),
+                    _ => (64, build_tcp_ipv4([203, 0, 113, 20], [192, 168, 137, 12], 443, 50120, 0x10, b"")),
+                };
+                raw_batch.push((ts_us, orig_len, raw));
+            }
+            let _ = st.write_packet_segment("S-0008", now - 20, &raw_batch);
         }
         self.last_status_msg = "Simulasi aktif: Laptop & HP A merekam, HP B tamu (Dasar).".into();
     }
 }
 
-fn export_via_service(pipe: &str, dest: &Path) -> Result<(PathBuf, PathBuf, ExportReport), String> {
+fn export_via_service(
+    pipe: &str,
+    session_ids: &[String],
+    dest: &Path,
+) -> Result<(PathBuf, PathBuf, ExportReport), String> {
     use std::io::Write;
     let (export_id, report) = match ipc::send_request(
         pipe,
         &core::IpcRequest::ExportPrepare {
-            session_ids: Vec::new(),
+            session_ids: session_ids.to_vec(),
         },
     )? {
         core::IpcResponse::ExportReady {
@@ -1210,6 +1411,45 @@ fn export_via_service(pipe: &str, dest: &Path) -> Result<(PathBuf, PathBuf, Expo
 mod tests {
     use super::*;
     #[test]
+    fn cache_transitions_preserve_identical_binding_but_reconnect_only_resets_affected_phone() {
+        let dir=std::env::temp_dir().join(make_opaque_id("sorela-binding"));
+        let mut m=NetworkManager::new(&dir,false);
+        // Isolated fixture. No Windows IPC, no network data or packet reading.
+        m.simulated=true;
+        let peer=|i:u8|HotspotClientInfo {
+            mac:Some(format!("02:00:00:00:00:{i:02X}")),ip:Some(format!("192.0.2.{i}")),
+            display_name:format!("Sample {i}"),connected_since:100,..Default::default()
+        };
+        let mut status=HotspotStatusView{
+            state:Some(HotspotState::On),clients:vec![peer(3),peer(4)],
+            counters:Some(core::HotspotCounters{luid:10,incoming:12,outgoing:14}),..Default::default()
+        };
+        m.apply_hotspot(status.clone(),100);
+        for i in 0..2 {
+            let id=m.clients[i].connection_id.clone();
+            m.open_consent_for_client(&id).unwrap();
+            m.confirm_pending_consent().unwrap();
+        }
+        let old=m.clients[0].connection_id.clone();
+        status.clients[0].needs_reconfirm=true;
+        m.apply_hotspot(status.clone(),101);
+        assert_eq!(m.clients[0].connection_id,old);
+        assert_eq!(m.sessions.active_count(),2);
+        status.clients[0].needs_reconfirm=false;
+        m.apply_hotspot(status.clone(),102);
+        assert!(m.clients.iter().all(|c|c.authorized));
+        status.clients[0].connected_since=103;
+        m.apply_hotspot(status.clone(),103);
+        assert_ne!(m.clients[0].connection_id,old);
+        assert!(!m.clients[0].authorized && m.clients[1].authorized);
+        status.clients[1].ip=Some("192.0.2.99".into());
+        m.apply_hotspot(status,104);
+        assert_eq!(m.sessions.active_count(),0);
+        drop(m);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn background_export_checks_access_before_replacing_a_file() {
         fn wait(mgr: &mut NetworkManager) -> Result<ExportReport, String> {
             let start = Instant::now();
@@ -1234,7 +1474,7 @@ mod tests {
             assert_eq!(std::fs::read(&path).unwrap(), b"previous");
             mgr.start_export(path.clone()).unwrap();
             let report = wait(&mut mgr).unwrap();
-            assert_eq!(report.packet_count, 3);
+            assert_eq!(report.packet_count, 140);
             assert_eq!(
                 std::fs::metadata(&path).unwrap().len(),
                 report.bytes_written

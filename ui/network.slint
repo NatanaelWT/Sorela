@@ -6,15 +6,41 @@ export struct NetRateBar {
     tx-frac: float,
 }
 
+export struct NetProtoStat {
+    label: string,
+    count-label: string,
+    bytes-label: string,
+    frac: float,
+    tone-color: color,
+}
+
+export struct NetTopDomain {
+    domain: string,
+    count-label: string,
+}
+
+export struct NetProtoChip {
+    label: string,
+    key: string,
+    active: bool,
+}
+
 export struct NetFlowItem {
     flow-id: string,
     session-id: string,
     source-label: string,
     app-label: string,
     remote-label: string,
+    domain-hint: string,
     proto: string,
+    app-proto: string,
+    rx-label: string,
+    tx-label: string,
     volume-label: string,
+    time-label: string,
+    flow-key: string,
     quality: string,
+    active: bool,
 }
 
 export struct NetClientItem {
@@ -26,6 +52,7 @@ export struct NetClientItem {
     volume-label: string,
     authorized: bool,
     needs-reconfirm: bool,
+    recording: bool,
 }
 
 export struct NetDomainItem {
@@ -34,6 +61,7 @@ export struct NetDomainItem {
     source-label: string,
     time-label: string,
     domain: string,
+    evidence-kind: string,
     evidence-label: string,
     confidence: string,
 }
@@ -46,38 +74,147 @@ export struct NetPacketItem {
     src-label: string,
     dst-label: string,
     proto: string,
+    app-proto: string,
+    info: string,
+    src-mac: string,
+    dst-mac: string,
+    host-hint: string,
     orig-len: int,
     cap-len: int,
     truncated: bool,
     encrypted: bool,
+    source-label: string,
+    flow-key: string,
+}
+
+export struct NetDissectRow {
+    id: string,
+    is-layer: bool,
+    expanded: bool,
+    name: string,
+    value: string,
+    byte-offset: int,
+    byte-len: int,
 }
 
 export struct NetSessionItem {
     session-id: string,
     source-label: string,
+    source-kind: string,
     time-label: string,
     state-label: string,
     packet-status: string,
+    packet-count-label: string,
     volume-label: string,
     read-revoked: bool,
+    selected: bool,
+    has-packets: bool,
 }
 
 component NetBadge inherits Rectangle {
     in property <string> label;
-    in property <int> tone: 0; // 0=neutral, 1=teal, 2=amber, 3=danger
+    in property <int> tone: 0; // 0=neutral, 1=teal, 2=amber, 3=danger, 4=sky, 5=violet
+    in property <bool> live-dot: false;
     height: 22px;
-    width: b-txt.preferred-width + 14px;
+    width: b-txt.preferred-width + (root.live-dot ? 32px : 18px);
     horizontal-stretch: 0;
     border-radius: 11px;
     border-width: 1px;
-    background: tone == 1 ? C.pale : (tone == 2 ? C.amber-bg : (tone == 3 ? C.danger-bg : C.subtle));
-    border-color: tone == 1 ? C.teal : (tone == 2 ? C.amber : (tone == 3 ? C.coral : C.line));
-    b-txt := T {
+    background: tone == 1 ? C.pale
+        : (tone == 2 ? C.amber-bg
+        : (tone == 3 ? C.danger-bg
+        : (tone == 4 ? (C.dark ? #0c4a6e66 : #e0f2fe)
+        : (tone == 5 ? (C.dark ? #3b076466 : #f3e8ff)
+        : C.subtle))));
+    border-color: tone == 1 ? C.teal
+        : (tone == 2 ? C.amber
+        : (tone == 3 ? C.coral
+        : (tone == 4 ? (C.dark ? #38bdf8 : #0284c7)
+        : (tone == 5 ? (C.dark ? #c084fc : #7c3aed)
+        : C.line))));
+    HorizontalLayout {
+        padding-left: 8px; padding-right: 8px;
+        spacing: 5px; alignment: center; cross-axis-alignment: center;
+        if root.live-dot : Rectangle {
+            width: 6px; height: 6px; border-radius: 3px;
+            horizontal-stretch: 0;
+            background: tone == 1 ? C.teal : (tone == 2 ? C.amber : C.muted);
+        }
+        b-txt := T {
+            text: root.label; font-size: 10.5px; font-weight: 600;
+            horizontal-stretch: 0;
+            overflow: clip;
+            color: tone == 1 ? C.teal
+                : (tone == 2 ? C.amber-fg
+                : (tone == 3 ? C.coral
+                : (tone == 4 ? (C.dark ? #7dd3fc : #0369a1)
+                : (tone == 5 ? (C.dark ? #d8b4fe : #6d28d9)
+                : (C.dark ? #cbd5e1 : #475569)))));
+            vertical-alignment: center;
+        }
+    }
+}
+
+component ProtoTag inherits Rectangle {
+    in property <string> label;
+    height: 19px;
+    width: max(38px, p-lbl.preferred-width + 10px);
+    border-radius: 4px;
+    border-width: 1px;
+    property <bool> is-https: root.label == "HTTPS" || root.label == "TLS";
+    property <bool> is-http: root.label == "HTTP" || root.label == "WebSocket";
+    property <bool> is-quic: root.label == "QUIC" || root.label == "STUN";
+    property <bool> is-dns: root.label == "DNS" || root.label == "mDNS" || root.label == "DHCP" || root.label == "SSDP" || root.label == "NTP";
+    property <bool> is-arp: root.label == "ARP";
+    property <bool> is-icmp: root.label == "ICMP" || root.label == "ICMPv6";
+    background: is-https ? (C.dark ? #064e3b88 : #d1fae5)
+        : (is-http ? (C.dark ? #78350f88 : #fef3c7)
+        : (is-quic ? (C.dark ? #4c1d9588 : #ede9fe)
+        : (is-dns ? (C.dark ? #0c4a6e88 : #e0f2fe)
+        : (is-arp ? (C.dark ? #7c2d1288 : #ffedd5)
+        : (is-icmp ? (C.dark ? #88133788 : #ffe4e6)
+        : C.soft)))));
+    border-color: is-https ? (C.dark ? #10b98166 : #6ee7b7)
+        : (is-http ? (C.dark ? #f59e0b66 : #fcd34d)
+        : (is-quic ? (C.dark ? #8b5cf666 : #c4b5fd)
+        : (is-dns ? (C.dark ? #0ea5e966 : #7dd3fc)
+        : (is-arp ? (C.dark ? #f9731666 : #fdba74)
+        : (is-icmp ? (C.dark ? #f43f5e66 : #fda4af)
+        : C.line)))));
+    p-lbl := Mono {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
-        text: root.label; font-size: 10.5px; font-weight: 600;
-        color: tone == 1 ? C.teal : (tone == 2 ? C.amber-fg : (tone == 3 ? C.coral : (C.dark ? #cbd5e1 : #475569)));
+        text: root.label == "" ? "—" : root.label;
+        font-size: 9.5px; font-weight: 700;
+        color: is-https ? (C.dark ? #6ee7b7 : #047857)
+            : (is-http ? (C.dark ? #fcd34d : #b45309)
+            : (is-quic ? (C.dark ? #c4b5fd : #6d28d9)
+            : (is-dns ? (C.dark ? #7dd3fc : #0369a1)
+            : (is-arp ? (C.dark ? #fdba74 : #c2410c)
+            : (is-icmp ? (C.dark ? #fda4af : #be123c)
+            : (C.dark ? #cbd5e1 : #334155))))));
         horizontal-alignment: center; vertical-alignment: center;
     }
+}
+
+component FilterPill inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked();
+    height: 24px;
+    width: fp-txt.preferred-width + 16px;
+    horizontal-stretch: 0;
+    border-radius: 12px;
+    border-width: 1px;
+    background: root.active ? C.pale : (fp-ta.has-hover ? C.hover : C.subtle);
+    border-color: root.active ? C.teal : C.line;
+    fp-txt := T {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        text: root.label; font-size: 10.5px;
+        font-weight: root.active ? 650 : 500;
+        color: root.active ? C.teal : C.muted;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+    fp-ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
 component NetTab inherits Rectangle {
@@ -85,7 +222,7 @@ component NetTab inherits Rectangle {
     in property <bool> active: false;
     callback clicked();
     height: 28px;
-    width: t-lbl.preferred-width + 18px;
+    width: t-lbl.preferred-width + 16px;
     horizontal-stretch: 0;
     border-radius: 6px;
     background: root.active ? C.pale : (ta.has-hover ? C.hover : transparent);
@@ -93,7 +230,7 @@ component NetTab inherits Rectangle {
     border-color: root.active ? C.teal : transparent;
     t-lbl := T {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
-        text: root.label; font-size: 11.5px;
+        text: root.label; font-size: 11px;
         font-weight: root.active ? 650 : 500;
         color: root.active ? C.teal : C.muted;
         horizontal-alignment: center; vertical-alignment: center;
@@ -109,11 +246,31 @@ component KpiCard inherits Panel {
     height: 76px;
     horizontal-stretch: 1;
     VerticalLayout {
-        x: 12px; y: 10px; width: parent.width - 24px; height: parent.height - 20px;
+        x: 12px; y: 9px; width: parent.width - 24px; height: parent.height - 18px;
         spacing: 2px; alignment: center;
-        T { text: root.label; font-size: 10px; font-weight: 650; color: C.muted; letter-spacing: 0.6px; }
-        Mono { text: root.value; font-size: 18px; font-weight: 700; color: root.val-color; overflow: elide; }
+        T { text: root.label; font-size: 9.5px; font-weight: 700; color: C.muted; letter-spacing: 0.6px; }
+        Mono { text: root.value; font-size: 17px; font-weight: 700; color: root.val-color; overflow: elide; }
         if root.sub != "" : T { text: root.sub; font-size: 10px; color: C.muted; overflow: elide; }
+    }
+}
+
+component LoadMoreBar inherits Rectangle {
+    in property <string> status-text;
+    in property <bool> has-more: false;
+    callback load-more();
+    height: 34px;
+    background: C.subtle;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: C.line;
+    HorizontalLayout {
+        x: 10px; y: 0px; width: parent.width - 20px; height: parent.height;
+        spacing: 8px; cross-axis-alignment: center;
+        T { text: root.status-text; font-size: 10.5px; color: C.muted; horizontal-stretch: 1; overflow: elide; }
+        if root.has-more : Btn {
+            height: 24px; quiet: true; label: "Muat lebih banyak";
+            clicked => { root.load-more(); }
+        }
     }
 }
 
@@ -129,32 +286,70 @@ export component NetworkPanel inherits VerticalLayout {
     in property <string> hotspot-reason: "";
     in property <int> hotspot-clients-count: 0;
     in property <int> hotspot-max-clients: -1;
-    in property <string> hotspot-from;
-    in property <string> hotspot-to;
-    in property <string> hotspot-since;
+    in property <string> hotspot-from: "—";
+    in property <string> hotspot-to: "—";
+    in property <string> hotspot-since: "";
     in-out property <bool> laptop-monitor-on: false;
     in property <string> rx-rate-label: "0.0 Mbps";
     in property <string> tx-rate-label: "0.0 Mbps";
-    in property <string> measured-total-label: "0 B";
+    in property <string> chart-max-label: "10 Mbps";
+    in property <string> chart-mid-label: "5 Mbps";
+    in property <string> chart-start-label: "";
+    in property <string> chart-end-label: "Sekarang";
+    in property <string> measured-total-label: "—";
+    in property <string> measured-tx-label: "—";
+    in property <string> archive-packets-label: "0 paket";
+    in property <string> archive-meta-label: "0 koneksi · 0 domain";
     in property <string> quota-label: "0 B / 10.00 GB";
+    in property <string> quota-segments-label: "0 segmen · 0 tertimpa";
     in property <float> quota-fraction: 0.0;
     in property <string> status-note: "";
     in property <string> limitations-text: "";
     in property <[NetRateBar]> rate-bars;
+    in property <[NetProtoStat]> proto-stats;
+    in property <[NetTopDomain]> top-domains;
     in property <[NetFlowItem]> flows;
+    in property <int> flows-total: 0;
+    in property <bool> flows-has-more: false;
+    in-out property <string> flow-source-filter: ""; // "", "laptop", "hotspot_client"
+    in-out property <string> flow-state-filter: "";  // "", "active", "closed"
     in property <[NetClientItem]> clients;
+    in-out property <string> device-filter: ""; // "", "recording", "basic", "history"
     in property <[NetDomainItem]> domains;
+    in property <int> domains-total: 0;
+    in property <bool> domains-has-more: false;
+    in-out property <string> domain-evidence-filter: ""; // "", "sni", "dns", "http_host", "ip_only"
+    in-out property <string> domain-conf-filter: "";     // "", "terlihat", "perkiraan", "tidak terlihat"
+    in-out property <bool> domain-help-open: false;
     in property <[NetPacketItem]> packets;
+    in property <int> packets-total: 0;
+    in property <bool> packets-has-more: false;
+    in property <string> active-flow-key: "";
+    in property <string> active-session-filter: "";
+    in-out property <bool> follow-latest: true;
+    in-out property <bool> proto-popover-open: false;
+    in-out property <int> inspector-pane: 0; // 0=Pohon L2-L7, 1=HEX/ASCII (used on narrow screens)
+    in property <[NetProtoChip]> proto-chips-a;
+    in property <[NetProtoChip]> proto-chips-b;
+    in property <string> selected-protos-summary: "Semua protokol";
     in property <int> selected-packet-id: -1;
     in property <string> selected-packet-title: "";
     in property <string> selected-packet-notes: "";
     in property <string> selected-packet-hex: "";
+    in property <string> selected-packet-range: "";
     in property <bool> selected-packet-truncated: false;
+    in property <bool> selected-packet-encrypted: false;
+    in property <[NetDissectRow]> dissect-rows;
     in property <[NetSessionItem]> history;
+    in property <int> history-total: 0;
+    in property <bool> history-has-more: false;
+    in property <int> history-selected-count: 0;
+    in-out property <string> history-source-filter: "";
     in-out property <string> search-query: "";
     in-out property <string> proto-filter: "";
 
     callback refresh();
+    callback tab-changed(int);
     callback toggle-laptop-monitor();
     callback toggle-hotspot();
     callback open-windows-hotspot();
@@ -162,275 +357,655 @@ export component NetworkPanel inherits VerticalLayout {
     callback request-client-consent(string);
     callback revoke-client-consent(string);
     callback select-packet(int);
+    callback toggle-dissect-layer(string);
+    callback select-dissect-row(int, int);
+    callback open-packet-modal(int);
+    callback copy-packet-hex();
+    callback copy-packet-summary();
+    callback filter-packet-flow(string);
+    callback clear-flow-filter();
+    callback toggle-proto-filter(string);
+    callback reset-filters();
+    callback open-flow-packets(string, string);
+    callback open-domain-packets(string);
+    callback open-session-packets(string);
+    callback open-device-packets(string);
+    callback toggle-session-select(string);
+    callback load-more(int);
     callback revoke-session-read(string);
     callback export-pcapng();
     callback open-delete-modal();
     callback ask-ai(string);
     callback filter-changed();
 
-    spacing: 10px;
+    spacing: 8px;
     padding-top: 2px;
 
     property <bool> narrow: root.width < 880px;
+    property <bool> compact: root.width < 740px;
 
-    // Persistent Header: service/recording/hotspot status + Stop Recording + Tanya AI (always visible across tabs!)
+    // Persistent Header
     Panel {
-        height: hdr-col.preferred-height + 16px;
+        height: hdr-col.preferred-height + 14px;
         hdr-col := VerticalLayout {
-            x: 12px; y: 8px; width: parent.width - 24px; spacing: 6px;
+            x: 12px; y: 7px; width: parent.width - 24px; spacing: 6px;
             HorizontalLayout {
                 spacing: 6px; cross-axis-alignment: center;
                 Image { width: 16px; height: 16px; source: @image-url("icons/network.svg"); colorize: C.teal; }
-                T { text: "Jaringan"; font-size: 15px; font-weight: 650; horizontal-stretch: 0; }
-                if !root.narrow : NetBadge { label: root.service-label; tone: root.service-connected ? 1 : 2; }
-                if !root.narrow : NetBadge { label: root.recording-label; tone: root.active-session-count > 0 ? 1 : 0; }
+                T { text: "Jaringan"; font-size: 15px; font-weight: 700; horizontal-stretch: 0; }
+                if !root.narrow : NetBadge { label: root.service-label; tone: root.service-connected ? 1 : 2; live-dot: root.service-connected; }
+                if !root.narrow : NetBadge { label: root.recording-label; tone: root.active-session-count > 0 ? 1 : 0; live-dot: root.active-session-count > 0; }
                 if !root.narrow : NetBadge { label: root.hotspot-label; tone: root.hotspot-on ? 1 : 0; }
                 Rectangle { horizontal-stretch: 1; }
-                Btn {
-                    height: 26px; quiet: true; label: "Muat ulang";
-                    clicked => { root.refresh(); }
+                // Framed refresh icon button
+                Rectangle {
+                    width: 28px; height: 26px; border-radius: 6px;
+                    background: ref-ta.has-hover ? C.hover : C.subtle;
+                    border-width: 1px; border-color: C.line;
+                    Image { x: 6px; y: 5px; width: 14px; height: 14px; source: @image-url("icons/reset.svg"); colorize: C.ink; }
+                    ref-ta := TouchArea { mouse-cursor: pointer; clicked => { root.refresh(); } }
                 }
                 Btn {
-                    height: 26px; glyph: @image-url("icons/spark.svg"); label: "Tanya AI";
-                    clicked => { root.ask-ai("Ringkas pemakaian jaringan yang masih tersedia dan jelaskan batas datanya."); }
+                    height: 26px; glyph: @image-url("icons/spark.svg"); label: root.compact ? "AI" : "Tanya AI";
+                    clicked => { root.ask-ai("Ringkas pemakaian jaringan yang tersimpan beserta sebaran protokol dan batas datanya."); }
                 }
-                Btn {
-                    height: 26px; danger: root.active-session-count > 0;
-                    enabled: root.active-session-count > 0;
-                    label: "Hentikan perekaman";
+                if root.active-session-count > 0 : Btn {
+                    height: 26px; danger: true;
+                    label: root.compact ? "Berhenti" : "Hentikan perekaman";
                     clicked => { root.stop-recording(); }
                 }
             }
             if root.narrow : HorizontalLayout {
                 spacing: 6px; alignment: start; cross-axis-alignment: center;
-                NetBadge { label: root.service-label; tone: root.service-connected ? 1 : 2; }
-                NetBadge { label: root.recording-label; tone: root.active-session-count > 0 ? 1 : 0; }
+                NetBadge { label: root.service-label; tone: root.service-connected ? 1 : 2; live-dot: root.service-connected; }
+                NetBadge { label: root.recording-label; tone: root.active-session-count > 0 ? 1 : 0; live-dot: root.active-session-count > 0; }
                 NetBadge { label: root.hotspot-label; tone: root.hotspot-on ? 1 : 0; }
             }
             if root.status-note != "" : T {
-                text: root.status-note; font-size: 11px; color: C.muted; wrap: word-wrap;
+                text: root.status-note; font-size: 10.5px; color: C.muted; wrap: word-wrap;
             }
         }
     }
 
-    // 7 Tabs bar
+    // 7 Tabs bar (sized to fit cleanly without horizontal overflow even at 940px)
     HorizontalLayout {
-        height: 32px; spacing: 4px; alignment: start; cross-axis-alignment: center;
-        NetTab { label: "Ringkasan"; active: root.active-tab == 0; clicked => { root.active-tab = 0; } }
-        NetTab { label: "Koneksi"; active: root.active-tab == 1; clicked => { root.active-tab = 1; } }
-        NetTab { label: "Hotspot"; active: root.active-tab == 2; clicked => { root.active-tab = 2; } }
-        NetTab { label: "Perangkat"; active: root.active-tab == 3; clicked => { root.active-tab = 3; } }
-        NetTab { label: "Aktivitas web"; active: root.active-tab == 4; clicked => { root.active-tab = 4; } }
-        NetTab { label: "Packet Analyzer"; active: root.active-tab == 5; clicked => { root.active-tab = 5; } }
-        NetTab { label: "Riwayat"; active: root.active-tab == 6; clicked => { root.active-tab = 6; } }
+        height: 30px; spacing: 3px; alignment: start; cross-axis-alignment: center;
+        NetTab { label: "Ringkasan"; active: root.active-tab == 0; clicked => { root.active-tab = 0; root.tab-changed(0); } }
+        NetTab { label: "Koneksi"; active: root.active-tab == 1; clicked => { root.active-tab = 1; root.tab-changed(1); } }
+        NetTab { label: "Hotspot"; active: root.active-tab == 2; clicked => { root.active-tab = 2; root.tab-changed(2); } }
+        NetTab { label: "Perangkat"; active: root.active-tab == 3; clicked => { root.active-tab = 3; root.tab-changed(3); } }
+        NetTab { label: "Aktivitas web"; active: root.active-tab == 4; clicked => { root.active-tab = 4; root.tab-changed(4); } }
+        NetTab { label: "Packet Analyzer"; active: root.active-tab == 5; clicked => { root.active-tab = 5; root.tab-changed(5); } }
+        NetTab { label: "Riwayat"; active: root.active-tab == 6; clicked => { root.active-tab = 6; root.tab-changed(6); } }
     }
 
     // TAB 0: RINGKASAN
     if root.active-tab == 0 : ScrollView {
         vertical-stretch: 1;
         VerticalLayout {
-            spacing: root.narrow ? 7px : 10px; padding-right: 4px; alignment: start;
+            spacing: root.narrow ? 8px : 10px; padding-right: 6px; padding-bottom: 10px; alignment: start;
             if !root.narrow : HorizontalLayout {
                 spacing: 10px;
-                KpiCard { label: "UNDUH"; value: root.rx-rate-label; val-color: C.teal; sub: "Semua adaptor fisik"; }
-                KpiCard { label: "UNGGAH"; value: root.tx-rate-label; val-color: #3b82f6; sub: "Semua adaptor fisik"; }
-                KpiCard { label: "UNDUH 30 HARI"; value: root.measured-total-label; sub: "Hanya sumber berizin"; }
-                KpiCard { label: "KUOTA PAKET"; value: root.quota-label; sub: "Timpa tertua otomatis"; }
+                KpiCard { label: "UNDUH SEKARANG (↓)"; value: root.rx-rate-label; val-color: C.teal; sub: "Laju adaptor fisik"; }
+                KpiCard { label: "UNGGAH SEKARANG (↑)"; value: root.tx-rate-label; val-color: #3b82f6; sub: "Laju adaptor fisik"; }
+                KpiCard { label: "TOTAL TERUKUR"; value: root.measured-total-label; sub: "Unggah: " + root.measured-tx-label; }
+                KpiCard { label: "PAKET TERSIMPAN"; value: root.archive-packets-label; sub: root.archive-meta-label; }
             }
             if root.narrow : VerticalLayout {
                 spacing: 8px;
                 HorizontalLayout {
                     spacing: 8px;
-                    KpiCard { label: "UNDUH"; value: root.rx-rate-label; val-color: C.teal; sub: "Semua adaptor fisik"; }
-                    KpiCard { label: "UNGGAH"; value: root.tx-rate-label; val-color: #3b82f6; sub: "Semua adaptor fisik"; }
+                    KpiCard { label: "UNDUH SEKARANG (↓)"; value: root.rx-rate-label; val-color: C.teal; sub: "Laju adaptor fisik"; }
+                    KpiCard { label: "UNGGAH SEKARANG (↑)"; value: root.tx-rate-label; val-color: #3b82f6; sub: "Laju adaptor fisik"; }
                 }
                 HorizontalLayout {
                     spacing: 8px;
-                    KpiCard { label: "UNDUH 30 HARI"; value: root.measured-total-label; sub: "Hanya sumber berizin"; }
-                    KpiCard { label: "KUOTA PAKET"; value: root.quota-label; sub: "Timpa tertua otomatis"; }
+                    KpiCard { label: "TOTAL TERUKUR"; value: root.measured-total-label; sub: "Unggah: " + root.measured-tx-label; }
+                    KpiCard { label: "PAKET TERSIMPAN"; value: root.archive-packets-label; sub: root.archive-meta-label; }
                 }
             }
-            Panel {
-                height: 28px;
-                HorizontalLayout {
-                    x: 12px; y: 8px; width: parent.width - 24px; height: 12px; spacing: 8px; cross-axis-alignment: center;
-                    T { text: "Arsip gabungan"; font-size: 10.5px; color: C.muted; }
-                    Rectangle {
-                        horizontal-stretch: 1; height: 8px; border-radius: 4px; background: C.line; clip: true;
+
+            // Chart + Unified 10 GB FIFO Storage Card
+            if !root.narrow : HorizontalLayout {
+                spacing: 10px;
+                Panel {
+                    horizontal-stretch: 3; height: 180px;
+                    VerticalLayout {
+                        x: 14px; y: 10px; width: parent.width - 28px; height: parent.height - 20px; spacing: 6px;
+                        HorizontalLayout {
+                            spacing: 10px; cross-axis-alignment: center;
+                            T { text: "Laju Trafik Real-Time"; font-size: 12.5px; font-weight: 650; }
+                            Rectangle { horizontal-stretch: 1; }
+                            HorizontalLayout {
+                                spacing: 5px; cross-axis-alignment: center;
+                                Rectangle { width: 8px; height: 8px; border-radius: 2px; background: C.teal; }
+                                T { text: "Unduh"; font-size: 10px; color: C.muted; }
+                            }
+                            HorizontalLayout {
+                                spacing: 5px; cross-axis-alignment: center;
+                                Rectangle { width: 8px; height: 8px; border-radius: 2px; background: #3b82f6; }
+                                T { text: "Unggah"; font-size: 10px; color: C.muted; }
+                            }
+                        }
+                        HorizontalLayout {
+                            vertical-stretch: 1; spacing: 6px;
+                            VerticalLayout {
+                                width: 54px; alignment: space-between;
+                                Mono { text: root.chart-max-label; font-size: 9px; color: C.muted; horizontal-alignment: right; }
+                                Mono { text: root.chart-mid-label; font-size: 9px; color: C.muted; horizontal-alignment: right; }
+                                Mono { text: "0 Mbps"; font-size: 9px; color: C.muted; horizontal-alignment: right; }
+                            }
+                            Rectangle {
+                                horizontal-stretch: 1; background: C.subtle; border-radius: 6px; border-width: 1px; border-color: C.line; clip: true;
+                                Rectangle { x: 0px; y: parent.height * 0.25; width: parent.width; height: 1px; background: C.line; }
+                                Rectangle { x: 0px; y: parent.height * 0.5; width: parent.width; height: 1px; background: C.line; }
+                                Rectangle { x: 0px; y: parent.height * 0.75; width: parent.width; height: 1px; background: C.line; }
+                                HorizontalLayout {
+                                    x: 6px; y: 6px; width: parent.width - 12px; height: parent.height - 12px; spacing: 3px;
+                                    for b in root.rate-bars : Rectangle {
+                                        horizontal-stretch: 1;
+                                        Rectangle {
+                                            x: 0px; width: parent.width;
+                                            height: b.rx-frac > 0.0 ? max(2px, (parent.height) * b.rx-frac) : 0px;
+                                            y: parent.height - self.height;
+                                            background: C.teal; border-radius: 2px; opacity: 0.78;
+                                        }
+                                        Rectangle {
+                                            x: max(0px, parent.width * 0.22);
+                                            width: max(2px, parent.width * 0.56);
+                                            height: b.tx-frac > 0.0 ? max(2px, (parent.height) * b.tx-frac) : 0px;
+                                            y: parent.height - self.height;
+                                            background: #3b82f6; border-radius: 2px; opacity: 0.92;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            padding-left: 60px;
+                            T { text: root.chart-start-label; font-size: 9.5px; color: C.muted; horizontal-stretch: 1; }
+                            T { text: root.chart-end-label; font-size: 9.5px; color: C.muted; horizontal-alignment: right; }
+                        }
+                    }
+                }
+                Panel {
+                    horizontal-stretch: 2; height: 180px;
+                    VerticalLayout {
+                        x: 14px; y: 10px; width: parent.width - 28px; height: parent.height - 20px; spacing: 6px;
+                        HorizontalLayout {
+                            spacing: 6px; cross-axis-alignment: center;
+                            T { text: "Arsip Lokal & Kuota"; font-size: 12.5px; font-weight: 650; horizontal-stretch: 1; }
+                            NetBadge { label: "FIFO 10 GB"; tone: 1; }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px; cross-axis-alignment: center;
+                            Mono { text: root.quota-label; font-size: 11px; font-weight: 700; color: C.ink; horizontal-stretch: 1; }
+                            T { text: root.quota-segments-label; font-size: 10px; color: C.muted; }
+                        }
                         Rectangle {
-                            x: 0px; y: 0px; height: parent.height; border-radius: 4px;
-                            width: parent.width * max(0.0, min(1.0, root.quota-fraction));
-                            background: root.quota-fraction > 0.85 ? C.amber : C.teal;
+                            height: 7px; border-radius: 3.5px; background: C.track; clip: true;
+                            Rectangle {
+                                x: 0px; y: 0px; height: parent.height; border-radius: 3.5px;
+                                width: parent.width * max(0.0, min(1.0, root.quota-fraction));
+                                background: root.quota-fraction > 0.85 ? C.coral : (root.quota-fraction > 0.65 ? C.amber : C.teal);
+                            }
+                        }
+                        T {
+                            text: "Tidak ada kedaluwarsa waktu. Paket & riwayat tetap disimpan sampai dihapus manual atau kuota 10 GB penuh.";
+                            font-size: 10px; color: C.muted; wrap: word-wrap;
+                        }
+                        Rectangle { height: 1px; background: C.line; }
+                        HorizontalLayout {
+                            spacing: 8px; cross-axis-alignment: center;
+                            VerticalLayout {
+                                horizontal-stretch: 1; spacing: 1px;
+                                T { text: "Pantau laptop ini"; font-size: 11.5px; font-weight: 600; }
+                                T { text: "Statistik & paket lokal"; font-size: 10px; color: C.muted; }
+                            }
+                            Toggle { on: root.laptop-monitor-on; toggle => { root.toggle-laptop-monitor(); } }
+                        }
+                        Rectangle { vertical-stretch: 1; }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Btn { height: 26px; horizontal-stretch: 1; label: "Ekspor .pcapng"; clicked => { root.export-pcapng(); } }
+                            Btn { height: 26px; horizontal-stretch: 1; danger: true; label: "Hapus data"; clicked => { root.open-delete-modal(); } }
                         }
                     }
                 }
             }
-            Panel {
-                height: root.narrow ? 110px : 152px;
-                VerticalLayout {
-                    x: 14px; y: 12px; width: parent.width - 28px; height: parent.height - 24px; spacing: 8px;
-                    HorizontalLayout {
-                        cross-axis-alignment: center;
-                        T { text: "Grafik langsung (unduh hijau, unggah biru)"; font-size: 11.5px; font-weight: 600; horizontal-stretch: 1; }
-                        T { text: "Trafik hotspot tidak dijumlahkan ulang dengan adaptor internet."; font-size: 10.5px; color: C.muted; }
-                    }
-                    Rectangle {
-                        vertical-stretch: 1; background: C.subtle; border-radius: 6px; border-width: 1px; border-color: C.line; clip: true;
+            if root.narrow : VerticalLayout {
+                spacing: 8px;
+                Panel {
+                    height: 170px;
+                    VerticalLayout {
+                        x: 12px; y: 10px; width: parent.width - 24px; height: parent.height - 20px; spacing: 6px;
                         HorizontalLayout {
-                            x: 6px; y: 6px; width: parent.width - 12px; height: parent.height - 12px;
-                            spacing: 3px; cross-axis-alignment: end;
-                            for bar in root.rate-bars : Rectangle {
-                                horizontal-stretch: 1;
-                                height: max(2px, parent.height * max(0.0, min(1.0, bar.rx-frac)));
-                                border-radius: 2px;
-                                background: C.teal;
-                                opacity: 0.85;
-                                Rectangle {
-                                    x: 0px; y: parent.height - self.height; width: parent.width;
-                                    height: max(0px, min(parent.height, parent.height * bar.tx-frac));
-                                    background: #3b82f6; opacity: 0.7;
+                            spacing: 8px; cross-axis-alignment: center;
+                            T { text: "Laju Trafik Real-Time"; font-size: 12px; font-weight: 650; horizontal-stretch: 1; }
+                            Rectangle { width: 7px; height: 7px; border-radius: 2px; background: C.teal; }
+                            T { text: "Unduh"; font-size: 9.5px; color: C.muted; }
+                            Rectangle { width: 7px; height: 7px; border-radius: 2px; background: #3b82f6; }
+                            T { text: "Unggah"; font-size: 9.5px; color: C.muted; }
+                        }
+                        HorizontalLayout {
+                            vertical-stretch: 1; spacing: 5px;
+                            VerticalLayout {
+                                width: 52px; alignment: space-between;
+                                Mono { text: root.chart-max-label; font-size: 8.5px; color: C.muted; horizontal-alignment: right; }
+                                Mono { text: root.chart-mid-label; font-size: 8.5px; color: C.muted; horizontal-alignment: right; }
+                                Mono { text: "0 Mbps"; font-size: 8.5px; color: C.muted; horizontal-alignment: right; }
+                            }
+                            Rectangle {
+                                horizontal-stretch: 1; background: C.subtle; border-radius: 5px; border-width: 1px; border-color: C.line; clip: true;
+                                Rectangle { x: 0px; y: parent.height * 0.25; width: parent.width; height: 1px; background: C.line; }
+                                Rectangle { x: 0px; y: parent.height * 0.5; width: parent.width; height: 1px; background: C.line; }
+                                Rectangle { x: 0px; y: parent.height * 0.75; width: parent.width; height: 1px; background: C.line; }
+                                HorizontalLayout {
+                                    x: 5px; y: 5px; width: parent.width - 10px; height: parent.height - 10px; spacing: 2px;
+                                    for b in root.rate-bars : Rectangle {
+                                        horizontal-stretch: 1;
+                                        Rectangle {
+                                            x: 0px; width: parent.width;
+                                            height: b.rx-frac > 0.0 ? max(2px, parent.height * b.rx-frac) : 0px;
+                                            y: parent.height - self.height;
+                                            background: C.teal; border-radius: 1px; opacity: 0.78;
+                                        }
+                                        Rectangle {
+                                            x: max(0px, parent.width * 0.25); width: max(2px, parent.width * 0.5);
+                                            height: b.tx-frac > 0.0 ? max(2px, parent.height * b.tx-frac) : 0px;
+                                            y: parent.height - self.height;
+                                            background: #3b82f6; border-radius: 1px;
+                                        }
+                                    }
                                 }
+                            }
+                        }
+                        HorizontalLayout {
+                            height: 14px; padding-left: 57px;
+                            T { text: root.chart-start-label; font-size: 9px; color: C.muted; horizontal-stretch: 1; }
+                            T { text: root.chart-end-label; font-size: 9px; color: C.muted; horizontal-alignment: right; }
+                        }
+                    }
+                }
+                Panel {
+                    height: max(108px, nq-col.preferred-height);
+                    nq-col := VerticalLayout {
+                        padding-left: 12px; padding-right: 12px; padding-top: 10px; padding-bottom: 10px; spacing: 6px;
+                        HorizontalLayout {
+                            spacing: 6px; cross-axis-alignment: center;
+                            T { text: "Arsip Lokal & Kuota"; font-size: 12px; font-weight: 650; horizontal-stretch: 1; }
+                            NetBadge { label: "FIFO 10 GB"; tone: 1; }
+                        }
+                        Mono { text: root.quota-label + " · " + root.quota-segments-label; font-size: 10.5px; }
+                        Rectangle {
+                            height: 7px; border-radius: 4px; background: C.track; clip: true;
+                            Rectangle {
+                                x: 0px; y: 0px; height: parent.height; border-radius: 4px;
+                                width: parent.width * max(0.0, min(1.0, root.quota-fraction));
+                                background: root.quota-fraction > 0.85 ? C.coral : C.teal;
+                            }
+                        }
+                        T {
+                            text: "Tanpa batas waktu. Data tetap disimpan hingga kuota 10 GB penuh atau dihapus manual.";
+                            font-size: 10px; color: C.muted; wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px; cross-axis-alignment: center;
+                            T { text: "Pantau laptop ini"; font-size: 11px; font-weight: 600; horizontal-stretch: 1; }
+                            Toggle { on: root.laptop-monitor-on; toggle => { root.toggle-laptop-monitor(); } }
+                            Btn { height: 26px; label: "Ekspor"; clicked => { root.export-pcapng(); } }
+                            Btn { height: 26px; danger: true; label: "Hapus"; clicked => { root.open-delete-modal(); } }
+                        }
+                    }
+                }
+            }
+
+            // Protocol Breakdown + Top Domains row
+            if !root.narrow : HorizontalLayout {
+                spacing: 10px;
+                Panel {
+                    horizontal-stretch: 3; height: max(140px, ps-col.preferred-height);
+                    ps-col := VerticalLayout {
+                        padding-left: 14px; padding-right: 14px; padding-top: 10px; padding-bottom: 10px; spacing: 4px;
+                        HorizontalLayout {
+                            T { text: "Distribusi Protokol (klik untuk filter paket)"; font-size: 12px; font-weight: 650; horizontal-stretch: 1; }
+                            Btn { height: 22px; label: "Buka Analyzer →"; clicked => { root.active-tab = 5; root.tab-changed(5); } }
+                        }
+                        if root.proto-stats.length == 0 : T { text: "Belum ada data protokol tersimpan."; font-size: 11px; color: C.muted; }
+                        for ps in root.proto-stats : Rectangle {
+                            height: 20px; border-radius: 4px;
+                            background: pst.has-hover ? C.hover : transparent;
+                            HorizontalLayout {
+                                x: 4px; y: 0px; width: parent.width - 8px; height: parent.height; spacing: 8px; cross-axis-alignment: center;
+                                ProtoTag { label: ps.label; width: 64px; }
+                                Rectangle {
+                                    horizontal-stretch: 1; height: 7px; border-radius: 4px; background: C.track; clip: true;
+                                    Rectangle {
+                                        x: 0px; y: 0px; height: parent.height; border-radius: 4px;
+                                        width: parent.width * max(0.02, min(1.0, ps.frac));
+                                        background: ps.tone-color;
+                                    }
+                                }
+                                Mono { text: ps.count-label; font-size: 10px; color: C.ink; width: 64px; horizontal-alignment: right; }
+                                Mono { text: ps.bytes-label; font-size: 10px; color: C.muted; width: 68px; horizontal-alignment: right; }
+                            }
+                            pst := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.open-domain-packets(ps.label); }
                             }
                         }
                     }
                 }
-            }
-            Panel {
-                height: cap-col.preferred-height + 16px;
-                cap-col := VerticalLayout {
-                    x: 14px; y: 8px; width: parent.width - 28px; height: parent.height - 16px; spacing: 4px;
-                    HorizontalLayout {
-                        spacing: 12px; cross-axis-alignment: center;
-                        T { text: "Pantau laptop ini saat Sorela dibuka"; font-size: 12px; font-weight: 600; horizontal-stretch: 1; }
-                        Toggle { on: root.laptop-monitor-on; toggle => { root.toggle-laptop-monitor(); } }
-                    }
-                    T {
-                        text: root.limitations-text;
-                        font-size: 11px; color: C.muted; wrap: word-wrap;
+                Panel {
+                    horizontal-stretch: 2; height: max(140px, td-col.preferred-height);
+                    td-col := VerticalLayout {
+                        padding-left: 14px; padding-right: 14px; padding-top: 10px; padding-bottom: 10px; spacing: 4px;
+                        HorizontalLayout {
+                            T { text: "Domain Teratas"; font-size: 12px; font-weight: 650; horizontal-stretch: 1; }
+                            Btn { height: 22px; label: "Semua →"; clicked => { root.active-tab = 4; root.tab-changed(4); } }
+                        }
+                        if root.top-domains.length == 0 : T { text: "Belum ada domain teramati."; font-size: 11px; color: C.muted; }
+                        for td in root.top-domains : Rectangle {
+                            height: 20px; border-radius: 4px;
+                            background: tdt.has-hover ? C.hover : transparent;
+                            HorizontalLayout {
+                                x: 4px; y: 0px; width: parent.width - 8px; height: parent.height; spacing: 8px; cross-axis-alignment: center;
+                                Mono { text: td.domain; font-size: 10.5px; color: C.teal; horizontal-stretch: 1; overflow: elide; }
+                                Mono { text: td.count-label; font-size: 10px; color: C.muted; }
+                            }
+                            tdt := TouchArea { mouse-cursor: pointer; clicked => { root.open-domain-packets(td.domain); } }
+                        }
                     }
                 }
+            }
+            if root.narrow : VerticalLayout {
+                spacing: 8px;
+                Panel {
+                    height: max(90px, nps-col.preferred-height + 20px);
+                    nps-col := VerticalLayout {
+                        x: 12px; y: 10px; width: parent.width - 24px; spacing: 6px;
+                        T { text: "Distribusi Protokol"; font-size: 12px; font-weight: 650; }
+                        if root.proto-stats.length == 0 : T { text: "Belum ada data protokol tersimpan."; font-size: 11px; color: C.muted; }
+                        for ps in root.proto-stats : Rectangle {
+                            height: 21px; border-radius: 4px;
+                            background: npst.has-hover ? C.hover : transparent;
+                            HorizontalLayout {
+                                x: 2px; y: 0px; width: parent.width - 4px; height: parent.height; spacing: 7px; cross-axis-alignment: center;
+                                ProtoTag { label: ps.label; width: 60px; }
+                                Rectangle {
+                                    horizontal-stretch: 1; height: 6px; border-radius: 3px; background: C.track; clip: true;
+                                    Rectangle {
+                                        x: 0px; y: 0px; height: parent.height; border-radius: 3px;
+                                        width: parent.width * max(0.02, min(1.0, ps.frac));
+                                        background: ps.tone-color;
+                                    }
+                                }
+                                Mono { text: ps.count-label; font-size: 10px; width: 58px; horizontal-alignment: right; }
+                            }
+                            npst := TouchArea { mouse-cursor: pointer; clicked => { root.open-domain-packets(ps.label); } }
+                        }
+                    }
+                }
+                Panel {
+                    height: max(84px, ntd-col.preferred-height + 20px);
+                    ntd-col := VerticalLayout {
+                        x: 12px; y: 10px; width: parent.width - 24px; spacing: 5px;
+                        HorizontalLayout {
+                            T { text: "Domain Teratas"; font-size: 12px; font-weight: 650; horizontal-stretch: 1; }
+                            Btn { height: 22px; quiet: true; label: "Semua →"; clicked => { root.active-tab = 4; root.tab-changed(4); } }
+                        }
+                        if root.top-domains.length == 0 : T { text: "Belum ada domain teramati."; font-size: 11px; color: C.muted; }
+                        for td in root.top-domains : Rectangle {
+                            height: 21px; border-radius: 4px;
+                            background: ntdt.has-hover ? C.hover : transparent;
+                            HorizontalLayout {
+                                x: 2px; y: 0px; width: parent.width - 4px; height: parent.height; spacing: 8px; cross-axis-alignment: center;
+                                Mono { text: td.domain; font-size: 10.5px; color: C.teal; horizontal-stretch: 1; overflow: elide; }
+                                Mono { text: td.count-label; font-size: 10px; color: C.muted; }
+                            }
+                            ntdt := TouchArea { mouse-cursor: pointer; clicked => { root.open-domain-packets(td.domain); } }
+                        }
+                    }
+                }
+            }
+
+            if root.limitations-text != "" : T {
+                text: "Catatan: " + root.limitations-text;
+                font-size: 10px; color: C.muted; wrap: word-wrap;
             }
         }
     }
 
     // TAB 1: KONEKSI
     if root.active-tab == 1 : VerticalLayout {
-        vertical-stretch: 1; spacing: 8px;
-        HorizontalLayout {
-            height: 30px; spacing: 8px; cross-axis-alignment: center;
-            Field {
-                horizontal-stretch: 1; height: 28px; value <=> root.search-query;
-                hint: "Cari IP, protokol, atau aplikasi laptop…";
-                edited => { root.filter-changed(); }
+        spacing: 8px; vertical-stretch: 1;
+        Panel {
+            height: fbar.preferred-height + 16px;
+            fbar := VerticalLayout {
+                x: 10px; y: 8px; width: parent.width - 20px; spacing: 6px;
+                HorizontalLayout {
+                    spacing: 6px; cross-axis-alignment: center;
+                    Field {
+                        horizontal-stretch: 1; height: 28px; search: true;
+                        hint: "Cari domain, IP, aplikasi, port, atau protokol…";
+                        value <=> root.search-query;
+                        edited => { root.filter-changed(); }
+                    }
+                    FilterPill { label: "Semua"; active: root.flow-state-filter == ""; clicked => { root.flow-state-filter = ""; root.filter-changed(); } }
+                    FilterPill { label: "Aktif"; active: root.flow-state-filter == "active"; clicked => { root.flow-state-filter = "active"; root.filter-changed(); } }
+                    FilterPill { label: "Selesai"; active: root.flow-state-filter == "closed"; clicked => { root.flow-state-filter = "closed"; root.filter-changed(); } }
+                }
+                HorizontalLayout {
+                    spacing: 4px; alignment: start; cross-axis-alignment: center;
+                    for p in ["Semua", "HTTPS", "HTTP", "TLS", "QUIC", "DNS", "TCP", "UDP"] : FilterPill {
+                        label: p;
+                        active: (p == "Semua" && root.proto-filter == "") || (p != "Semua" && root.proto-filter == p);
+                        clicked => {
+                            root.proto-filter = (p == "Semua") ? "" : p;
+                            root.filter-changed();
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    if !root.compact : Mono {
+                        text: root.flows.length + " / " + root.flows-total + " koneksi";
+                        font-size: 10px; color: C.muted;
+                    }
+                }
             }
-            T { text: root.flows.length + " koneksi"; font-size: 11px; color: C.muted; }
         }
         Panel {
             vertical-stretch: 1; clip: true;
             VerticalLayout {
-                x: 0px; y: 0px; width: parent.width; height: parent.height;
+                x: 0px; y: 0px; width: parent.width; height: parent.height; spacing: 0px;
                 Rectangle {
-                    height: 30px; background: C.subtle;
+                    height: 28px; background: C.subtle;
+                    Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: C.line; }
                     HorizontalLayout {
                         x: 12px; y: 0px; width: parent.width - 24px; height: parent.height; spacing: 8px; cross-axis-alignment: center;
-                        T { width: 82px; text: "SUMBER"; font-size: 10px; font-weight: 700; color: C.muted; }
-                        T { width: 120px; text: "APLIKASI"; font-size: 10px; font-weight: 700; color: C.muted; }
-                        T { horizontal-stretch: 1; text: "TUJUAN"; font-size: 10px; font-weight: 700; color: C.muted; }
-                        T { width: 64px; text: "PROTO"; font-size: 10px; font-weight: 700; color: C.muted; }
-                        T { width: 162px; text: "VOLUME"; font-size: 10px; font-weight: 700; color: C.muted; horizontal-alignment: right; }
+                        T { text: "SUMBER & APLIKASI"; font-size: 9.5px; font-weight: 700; color: C.muted; width: root.compact ? 116px : 154px; }
+                        T { text: "TUJUAN / DOMAIN"; font-size: 9.5px; font-weight: 700; color: C.muted; horizontal-stretch: 1; }
+                        T { text: "PROTOKOL"; font-size: 9.5px; font-weight: 700; color: C.muted; width: 92px; }
+                        T { text: "VOLUME ↓ / ↑"; font-size: 9.5px; font-weight: 700; color: C.muted; width: root.compact ? 104px : 132px; horizontal-alignment: right; }
+                        if !root.narrow : T { text: "WAKTU"; font-size: 9.5px; font-weight: 700; color: C.muted; width: 64px; horizontal-alignment: right; }
                     }
-                    Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: C.line; }
                 }
-                if root.flows.length == 0 : T {
-                    text: !root.laptop-monitor-on ? "Aktifkan pemantauan laptop di Ringkasan untuk mencatat koneksi." : root.hotspot-on ? "Pencatatan laptop dijeda saat trafik hotspot belum dapat dipisahkan." : "Belum ada koneksi yang sesuai.";
-                    font-size: 12px; color: C.muted; horizontal-alignment: center; vertical-alignment: center; vertical-stretch: 1;
-                }
-                if root.flows.length > 0 : ListView {
+                if root.flows.length == 0 : Rectangle {
                     vertical-stretch: 1;
-                    for fl in root.flows : Rectangle {
-                        height: 34px;
-                        HorizontalLayout {
-                            x: 12px; y: 0px; width: parent.width - 24px; height: parent.height; spacing: 8px; cross-axis-alignment: center;
-                            T { width: 82px; text: fl.source-label; font-size: 11.5px; font-weight: 600; overflow: elide; }
-                            T { width: 120px; text: fl.app-label; font-size: 11px; color: C.muted; overflow: elide; }
-                            Mono { horizontal-stretch: 1; text: fl.remote-label; font-size: 11px; overflow: elide; }
-                            HorizontalLayout { width: 64px; alignment: start; cross-axis-alignment: center; NetBadge { label: fl.proto; tone: 0; } }
-                            Mono { width: 162px; text: fl.volume-label; font-size: 11px; horizontal-alignment: right; }
+                    T {
+                        x: 20px; y: 0px; width: parent.width - 40px; height: parent.height;
+                        text: "Belum ada koneksi yang cocok dengan filter saat ini.";
+                        font-size: 12px; color: C.muted; horizontal-alignment: center; vertical-alignment: center;
+                    }
+                }
+                if root.flows.length > 0 : f-sv := ScrollView {
+                    vertical-stretch: 1;
+                    scrolled => {
+                        if (root.flows-has-more && (-self.content-y + self.visible-height >= self.content-height - 140px)) {
+                            root.load-more(1);
                         }
-                        Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: C.line; opacity: 0.5; }
+                    }
+                    VerticalLayout {
+                        spacing: 0px; alignment: start;
+                        for f in root.flows : Rectangle {
+                            height: 44px;
+                            background: fta.has-hover ? C.hover : transparent;
+                            Rectangle { x: 12px; y: parent.height - 1px; width: parent.width - 24px; height: 1px; background: C.line; }
+                            HorizontalLayout {
+                                x: 12px; y: 0px; width: parent.width - 24px; height: parent.height; spacing: 8px; cross-axis-alignment: center;
+                                VerticalLayout {
+                                    width: root.compact ? 116px : 154px; spacing: 1px; alignment: center;
+                                    HorizontalLayout {
+                                        spacing: 4px; cross-axis-alignment: center;
+                                        Rectangle { width: 6px; height: 6px; border-radius: 3px; background: f.active ? C.teal : C.muted; }
+                                        T { text: f.source-label; font-size: 11px; font-weight: 600; overflow: elide; }
+                                    }
+                                    T { text: f.app-label; font-size: 10px; color: C.muted; overflow: elide; }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1; spacing: 1px; alignment: center;
+                                    T { text: f.domain-hint != "" ? f.domain-hint : f.remote-label; font-size: 11.5px; font-weight: 600; color: f.domain-hint != "" ? C.teal : C.ink; overflow: elide; }
+                                    Mono { text: f.domain-hint != "" ? f.remote-label : "IP langsung · " + f.source-label; font-size: 9.5px; color: C.muted; overflow: elide; }
+                                }
+                                HorizontalLayout {
+                                    width: 92px; spacing: 4px; cross-axis-alignment: center;
+                                    ProtoTag { label: f.app-proto != "" ? f.app-proto : f.proto; }
+                                    if f.app-proto != "" && f.app-proto != f.proto && !root.compact : Mono { text: f.proto; font-size: 9px; color: C.muted; }
+                                }
+                                VerticalLayout {
+                                    width: root.compact ? 104px : 132px; spacing: 1px; alignment: center;
+                                    Mono { text: "↓ " + f.rx-label; font-size: 10px; color: C.teal; horizontal-alignment: right; }
+                                    Mono { text: "↑ " + f.tx-label; font-size: 10px; color: C.muted; horizontal-alignment: right; }
+                                }
+                                if !root.narrow : Mono { text: f.time-label; font-size: 10px; color: C.muted; width: 64px; horizontal-alignment: right; }
+                            }
+                            fta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.open-flow-packets(f.session-id, f.flow-key); }
+                            }
+                        }
                     }
                 }
             }
         }
-        T { text: "Catatan: nama aplikasi hanya ditampilkan untuk proses laptop lokal; aplikasi di HP tidak ditebak tanpa bukti."; font-size: 10.5px; color: C.muted; }
+        LoadMoreBar {
+            status-text: "Menampilkan " + root.flows.length + " dari " + root.flows-total + " koneksi (gulir ke bawah atau klik untuk memuat lagi · klik baris untuk inspeksi paket)";
+            has-more: root.flows-has-more;
+            load-more => { root.load-more(1); }
+        }
     }
 
     // TAB 2: HOTSPOT
     if root.active-tab == 2 : ScrollView {
         vertical-stretch: 1;
         VerticalLayout {
-            spacing: 12px; alignment: start; padding-right: 4px;
+            spacing: 10px; padding-right: 6px; padding-bottom: 10px; alignment: start;
             Panel {
-                height: hs-col.preferred-height + 24px;
+                height: hs-col.preferred-height + 26px;
                 hs-col := VerticalLayout {
-                    x: 16px; y: 12px; width: parent.width - 32px; spacing: 10px;
+                    x: 16px; y: 13px; width: parent.width - 32px; spacing: 12px;
                     HorizontalLayout {
                         spacing: 10px; cross-axis-alignment: center;
                         VerticalLayout {
                             horizontal-stretch: 1; spacing: 2px;
-                            T { text: "Mobile Hotspot Windows"; font-size: 14px; font-weight: 650; }
+                            HorizontalLayout {
+                                spacing: 8px; cross-axis-alignment: center;
+                                T { text: "Hotspot Seluler Windows"; font-size: 14px; font-weight: 700; }
+                                NetBadge { label: root.hotspot-on ? "Nyala" : "Mati"; tone: root.hotspot-on ? 1 : 0; live-dot: root.hotspot-on; }
+                            }
                             T {
-                                text: root.hotspot-reason != "" ? root.hotspot-reason : "Menyalakan hotspot tidak memberi izin merekam perangkat tamu.";
-                                font-size: 11.5px; color: C.muted; wrap: word-wrap;
+                                text: root.hotspot-reason != "" ? root.hotspot-reason : "Gunakan hotspot bawaan Windows. Menghentikan perekaman tidak memutus internet atau klien.";
+                                font-size: 11px; color: C.muted; wrap: word-wrap;
                             }
                         }
-                        Toggle { on: root.hotspot-on; toggle => { root.toggle-hotspot(); } }
-                    }
-                    HorizontalLayout {
-                        spacing: 10px;
-                        KpiCard { label: "STATUS AKTUAL"; value: !root.hotspot-supported ? "Menunggu" : root.hotspot-on ? "Nyala" : "Mati"; val-color: root.hotspot-on ? C.teal : C.muted; }
-                        KpiCard { label: "KLIEN TERHUBUNG"; value: root.hotspot-clients-count < 0 ? "Belum terbaca" : root.hotspot-max-clients > 0 ? root.hotspot-clients-count + " / " + root.hotspot-max-clients : root.hotspot-clients-count + " perangkat"; }
-                    }
-                    if root.hotspot-on : HorizontalLayout {
-                        spacing: 10px;
-                        KpiCard {
-                            label: "KE PERANGKAT";
-                            value: root.hotspot-to;
-                            val-color: C.teal;
-                            sub: root.hotspot-since;
-                        }
-                        KpiCard {
-                            label: "DARI PERANGKAT";
-                            value: root.hotspot-from;
-                            val-color: #3b82f6;
-                            sub: root.hotspot-since;
-                        }
-                    }
-                    HorizontalLayout {
-                        spacing: 8px; cross-axis-alignment: center;
                         Btn {
-                            height: 30px; label: "Buka Pengaturan Hotspot Windows";
+                            height: 28px; quiet: true; glyph: @image-url("icons/windows.svg");
+                            label: root.compact ? "Windows" : "Pengaturan Windows";
                             clicked => { root.open-windows-hotspot(); }
                         }
-                        T {
-                            text: "Mematikan hotspot mengakhiri semua sesi klien. Tombol Hentikan perekaman tidak mematikan hotspot.";
-                            font-size: 11px; color: C.muted; horizontal-stretch: 1; wrap: word-wrap;
+                        Btn {
+                            height: 28px; primary: !root.hotspot-on; danger: root.hotspot-on;
+                            enabled: root.hotspot-supported;
+                            label: root.hotspot-on ? "Matikan Hotspot" : "Nyalakan Hotspot";
+                            clicked => { root.toggle-hotspot(); }
+                        }
+                    }
+                    // Compact 3-stat strip
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Rectangle {
+                            horizontal-stretch: 1; height: 64px; border-radius: 6px; background: C.subtle; border-width: 1px; border-color: C.line;
+                            VerticalLayout {
+                                x: 12px; y: 8px; width: parent.width - 24px; height: parent.height - 16px; spacing: 2px; alignment: center;
+                                T { text: "KLIEN TERHUBUNG"; font-size: 9.5px; font-weight: 700; color: C.muted; letter-spacing: 0.5px; }
+                                Mono {
+                                    text: root.hotspot-clients-count < 0 ? "Belum pasti"
+                                        : (root.hotspot-max-clients > 0 ? root.hotspot-clients-count + " / " + root.hotspot-max-clients : root.hotspot-clients-count + " klien");
+                                    font-size: 16px; font-weight: 700; color: C.ink;
+                                }
+                            }
+                        }
+                        Rectangle {
+                            horizontal-stretch: 1; height: 64px; border-radius: 6px; background: C.subtle; border-width: 1px; border-color: C.line;
+                            VerticalLayout {
+                                x: 12px; y: 8px; width: parent.width - 24px; height: parent.height - 16px; spacing: 2px; alignment: center;
+                                T { text: "KE PERANGKAT (↓)"; font-size: 9.5px; font-weight: 700; color: C.muted; letter-spacing: 0.5px; }
+                                Mono { text: root.hotspot-to; font-size: 16px; font-weight: 700; color: C.teal; }
+                                T { text: root.hotspot-since != "" ? root.hotspot-since : "Gabungan adaptor ICS"; font-size: 9.5px; color: C.muted; overflow: elide; }
+                            }
+                        }
+                        Rectangle {
+                            horizontal-stretch: 1; height: 64px; border-radius: 6px; background: C.subtle; border-width: 1px; border-color: C.line;
+                            VerticalLayout {
+                                x: 12px; y: 8px; width: parent.width - 24px; height: parent.height - 16px; spacing: 2px; alignment: center;
+                                T { text: "DARI PERANGKAT (↑)"; font-size: 9.5px; font-weight: 700; color: C.muted; letter-spacing: 0.5px; }
+                                Mono { text: root.hotspot-from; font-size: 16px; font-weight: 700; color: #3b82f6; }
+                                T { text: "Tanpa pisah per klien bila tanpa izin"; font-size: 9.5px; color: C.muted; overflow: elide; }
+                            }
                         }
                     }
                 }
             }
+
+            // Connected clients mini-list
             Panel {
-                height: lm-col.preferred-height + 24px;
-                lm-col := VerticalLayout {
-                    x: 16px; y: 12px; width: parent.width - 32px; spacing: 4px;
+                height: hcl.preferred-height + 24px;
+                hcl := VerticalLayout {
+                    x: 16px; y: 12px; width: parent.width - 32px; spacing: 8px;
                     HorizontalLayout {
-                        spacing: 10px; cross-axis-alignment: center;
-                        VerticalLayout {
-                            horizontal-stretch: 1; spacing: 2px;
-                            T { text: "Pantau laptop ini saat Sorela dibuka"; font-size: 13.5px; font-weight: 650; }
-                            T { text: "Awalnya mati. Saat diaktifkan, pemantauan laptop dimulai otomatis tiap Sorela dijalankan tanpa mengubah Mulai bersama Windows."; font-size: 11px; color: C.muted; wrap: word-wrap; }
+                        cross-axis-alignment: center;
+                        T { text: "Klien Hotspot Saat Ini"; font-size: 12.5px; font-weight: 650; horizontal-stretch: 1; }
+                        Btn { height: 24px; quiet: true; label: "Kelola di Perangkat →"; clicked => { root.active-tab = 3; root.tab-changed(3); } }
+                    }
+                    if root.clients.length == 0 : T {
+                        text: root.hotspot-on ? "Belum ada perangkat terhubung ke hotspot." : "Hotspot sedang mati. Nyalakan untuk melihat perangkat yang bergabung.";
+                        font-size: 11px; color: C.muted;
+                    }
+                    for c in root.clients : Rectangle {
+                        height: 46px; border-radius: 6px; background: C.subtle; border-width: 1px; border-color: C.line;
+                        HorizontalLayout {
+                            x: 12px; y: 0px; width: parent.width - 24px; height: parent.height; spacing: 10px; cross-axis-alignment: center;
+                            VerticalLayout {
+                                horizontal-stretch: 1; spacing: 2px; alignment: center;
+                                HorizontalLayout {
+                                    spacing: 6px; cross-axis-alignment: center;
+                                    T { text: c.display-name; font-size: 12px; font-weight: 650; }
+                                    NetBadge {
+                                        label: c.recording ? "Merekam" : (c.needs-reconfirm ? "Perlu ulang" : (c.authorized ? "Berizin" : "Dasar"));
+                                        tone: c.recording ? 1 : (c.needs-reconfirm ? 2 : 0);
+                                        live-dot: c.recording;
+                                    }
+                                }
+                                Mono { text: c.ip-label + " · " + c.mac-label + " · " + c.duration-label; font-size: 10px; color: C.muted; overflow: elide; }
+                            }
+                            if !c.authorized : Btn {
+                                height: 26px; primary: true; label: "Izinkan rekam";
+                                clicked => { root.request-client-consent(c.connection-id); }
+                            }
+                            if c.authorized : Btn {
+                                height: 26px; danger: true; label: "Hentikan";
+                                clicked => { root.revoke-client-consent(c.connection-id); }
+                            }
                         }
-                        Toggle { on: root.laptop-monitor-on; toggle => { root.toggle-laptop-monitor(); } }
                     }
                 }
             }
@@ -438,215 +1013,460 @@ export component NetworkPanel inherits VerticalLayout {
     }
 
     // TAB 3: PERANGKAT
-    if root.active-tab == 3 : VerticalLayout {
-        vertical-stretch: 1; spacing: 8px;
-        Panel {
-            vertical-stretch: 1; clip: true;
-            VerticalLayout {
-                x: 0px; y: 0px; width: parent.width; height: parent.height;
-                Rectangle {
-                    height: 30px; background: C.subtle;
-                    HorizontalLayout {
-                        x: 12px; y: 0px; width: parent.width - 24px; height: parent.height; spacing: 8px; cross-axis-alignment: center;
-                        T { horizontal-stretch: 1; text: "NAMA / IDENTITAS"; font-size: 10px; font-weight: 700; color: C.muted; }
-                        T { width: 132px; text: "IP / MAC"; font-size: 10px; font-weight: 700; color: C.muted; }
-                        T { width: 112px; text: "DURASI"; font-size: 10px; font-weight: 700; color: C.muted; }
-                        T { width: 116px; text: "STATUS"; font-size: 10px; font-weight: 700; color: C.muted; }
-                        T { width: 130px; text: "IZIN"; font-size: 10px; font-weight: 700; color: C.muted; horizontal-alignment: right; }
+    if root.active-tab == 3 : ScrollView {
+        vertical-stretch: 1;
+        VerticalLayout {
+            spacing: 8px; padding-right: 6px; padding-bottom: 10px; alignment: start;
+            HorizontalLayout {
+                spacing: 5px; alignment: start; cross-axis-alignment: center;
+                FilterPill { label: "Semua"; active: root.device-filter == ""; clicked => { root.device-filter = ""; } }
+                FilterPill { label: "Merekam"; active: root.device-filter == "recording"; clicked => { root.device-filter = "recording"; } }
+                FilterPill { label: "Dasar"; active: root.device-filter == "basic"; clicked => { root.device-filter = "basic"; } }
+                Rectangle { horizontal-stretch: 1; }
+                Mono { text: (root.clients.length + 1) + " perangkat terpantau"; font-size: 10px; color: C.muted; }
+            }
+
+            // Pinned Laptop (This device) card
+            if root.device-filter == "" || (root.device-filter == "recording" && root.laptop-monitor-on) || (root.device-filter == "basic" && !root.laptop-monitor-on) : Panel {
+                height: lap-row.preferred-height;
+                lap-row := HorizontalLayout {
+                    padding-left: 14px; padding-right: 14px; padding-top: 12px; padding-bottom: 12px;
+                    spacing: 10px; cross-axis-alignment: center;
+                    Rectangle {
+                        width: 36px; height: 36px; border-radius: 8px; background: C.pale; border-width: 1px; border-color: C.teal;
+                        Image { x: 9px; y: 9px; width: 18px; height: 18px; source: @image-url("icons/network.svg"); colorize: C.teal; }
                     }
-                    Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: C.line; }
-                }
-                if root.clients.length == 0 : T {
-                    text: root.hotspot-clients-count < 0 ? "Daftar perangkat belum terbaca." : root.hotspot-clients-count > 0 ? "Windows belum memberikan identitas klien." : "Belum ada perangkat hotspot yang terdeteksi.";
-                    font-size: 12px; color: C.muted; horizontal-alignment: center; vertical-alignment: center; vertical-stretch: 1;
-                }
-                if root.clients.length > 0 : ListView {
-                    vertical-stretch: 1;
-                    for cl in root.clients : Rectangle {
-                        height: 52px;
+                    VerticalLayout {
+                        horizontal-stretch: 1; spacing: 2px;
                         HorizontalLayout {
-                            x: 12px; y: 0px; width: parent.width - 24px; height: parent.height; spacing: 8px; cross-axis-alignment: center;
-                            VerticalLayout {
-                                horizontal-stretch: 1; spacing: 2px; alignment: center;
-                                T { text: cl.display-name; font-size: 12.5px; font-weight: 650; overflow: elide; }
-                                Mono { text: cl.volume-label; font-size: 10px; color: C.muted; overflow: elide; }
-                            }
-                            VerticalLayout {
-                                width: 132px; spacing: 1px; alignment: center;
-                                Mono { text: cl.ip-label; font-size: 10px; overflow: elide; }
-                                Mono { text: cl.mac-label; font-size: 9.5px; color: C.muted; overflow: elide; }
-                            }
-                            Mono { width: 112px; text: cl.duration-label; font-size: 10.5px; color: C.muted; }
-                            HorizontalLayout {
-                                width: 116px; alignment: start; cross-axis-alignment: center;
-                                NetBadge {
-                                    label: cl.authorized ? (root.service-connected ? "Merekam" : "Izin tercatat") : (cl.needs-reconfirm ? "Terdeteksi" : "Dasar");
-                                    tone: cl.authorized ? 1 : 2;
-                                }
-                            }
-                            HorizontalLayout {
-                                width: 130px; alignment: end;
-                                if !cl.authorized : Btn {
-                                    height: 26px; primary: true; label: "Catat izin…";
-                                    clicked => { root.request-client-consent(cl.connection-id); }
-                                }
-                                if cl.authorized : Btn {
-                                    height: 26px; danger: true; label: "Cabut izin";
-                                    clicked => { root.revoke-client-consent(cl.connection-id); }
-                                }
+                            spacing: 6px; cross-axis-alignment: center;
+                            T { text: "Laptop (Perangkat ini)"; font-size: 13px; font-weight: 700; }
+                            NetBadge { label: root.laptop-monitor-on ? "Merekam" : "Nonaktif"; tone: root.laptop-monitor-on ? 1 : 0; live-dot: root.laptop-monitor-on; }
+                        }
+                        Mono { text: "Unduh " + root.rx-rate-label + " · Unggah " + root.tx-rate-label + " · Total " + root.measured-total-label; font-size: 10.5px; color: C.muted; overflow: elide; }
+                    }
+                    if !root.compact : Btn { height: 26px; label: "Koneksi"; clicked => { root.flow-source-filter = "laptop"; root.active-tab = 1; root.tab-changed(1); } }
+                    Btn { height: 26px; label: "Filter paket"; clicked => { root.open-device-packets("Laptop"); } }
+                    Toggle { on: root.laptop-monitor-on; toggle => { root.toggle-laptop-monitor(); } }
+                }
+            }
+
+            if root.clients.length == 0 : Panel {
+                height: 68px;
+                T {
+                    x: 16px; y: 0px; width: parent.width - 32px; height: parent.height;
+                    text: "Belum ada perangkat tamu hotspot yang terhubung saat ini.";
+                    font-size: 11.5px; color: C.muted; horizontal-alignment: center; vertical-alignment: center;
+                }
+            }
+
+            for c in root.clients : Panel {
+                visible: root.device-filter == "" || (root.device-filter == "recording" && c.recording) || (root.device-filter == "basic" && !c.recording);
+                height: (root.device-filter == "" || (root.device-filter == "recording" && c.recording) || (root.device-filter == "basic" && !c.recording)) ? cli-col.preferred-height : 0px;
+                clip: true;
+                cli-col := HorizontalLayout {
+                    padding-left: 14px; padding-right: 14px; padding-top: 12px; padding-bottom: 12px;
+                    spacing: 10px; cross-axis-alignment: center;
+                    VerticalLayout {
+                        horizontal-stretch: 1; spacing: 2px;
+                        HorizontalLayout {
+                            spacing: 6px; cross-axis-alignment: center;
+                            T { text: c.display-name; font-size: 13px; font-weight: 700; }
+                            NetBadge {
+                                label: c.recording ? "Merekam" : (c.needs-reconfirm ? "Perlu ulang" : (c.authorized ? "Berizin" : "Dasar"));
+                                tone: c.recording ? 1 : (c.needs-reconfirm ? 2 : 0);
+                                live-dot: c.recording;
                             }
                         }
-                        Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: C.line; opacity: 0.5; }
+                        Mono { text: c.ip-label + " · " + c.mac-label + " · " + c.duration-label; font-size: 10.5px; color: C.muted; overflow: elide; }
+                        T { text: c.volume-label; font-size: 10.5px; color: c.authorized ? C.ink : C.muted; }
+                    }
+                    if !root.compact : Btn { height: 26px; label: "Filter paket"; clicked => { root.open-device-packets(c.display-name); } }
+                    if !c.authorized : Btn {
+                        height: 26px; primary: true; label: c.needs-reconfirm ? "Izinkan ulang" : "Izinkan rekam";
+                        clicked => { root.request-client-consent(c.connection-id); }
+                    }
+                    if c.authorized : Btn {
+                        height: 26px; danger: true; label: "Hentikan";
+                        clicked => { root.revoke-client-consent(c.connection-id); }
                     }
                 }
             }
         }
-        T { text: "Tamu tanpa izin hanya mendapat tampilan dasar; sambungan baru selalu memerlukan izin baru."; font-size: 10.5px; color: C.muted; }
     }
 
     // TAB 4: AKTIVITAS WEB
     if root.active-tab == 4 : VerticalLayout {
-        vertical-stretch: 1; spacing: 8px;
-        HorizontalLayout {
-            height: 30px; spacing: 8px; cross-axis-alignment: center;
-            Field {
-                horizontal-stretch: 1; height: 28px; value <=> root.search-query;
-                hint: "Cari domain atau sumber…";
-                edited => { root.filter-changed(); }
-            }
-            T { text: root.domains.length + " pengamatan"; font-size: 11px; color: C.muted; }
-        }
+        spacing: 8px; vertical-stretch: 1;
         Panel {
-            vertical-stretch: 1; clip: true;
-            VerticalLayout {
-                x: 0px; y: 0px; width: parent.width; height: parent.height;
-                Rectangle {
-                    height: 30px; background: C.subtle;
-                    HorizontalLayout {
-                        x: 12px; y: 0px; width: parent.width - 24px; height: parent.height; spacing: 8px; cross-axis-alignment: center;
-                        T { width: 72px; text: "WAKTU"; font-size: 10px; font-weight: 700; color: C.muted; }
-                        T { width: 90px; text: "SUMBER"; font-size: 10px; font-weight: 700; color: C.muted; }
-                        T { horizontal-stretch: 1; text: "DOMAIN / IP"; font-size: 10px; font-weight: 700; color: C.muted; }
-                        T { width: 130px; text: "JENIS BUKTI"; font-size: 10px; font-weight: 700; color: C.muted; }
-                        T { width: 108px; text: "KEPASTIAN"; font-size: 10px; font-weight: 700; color: C.muted; }
+            height: dbar.preferred-height + 16px;
+            dbar := VerticalLayout {
+                x: 10px; y: 8px; width: parent.width - 20px; spacing: 6px;
+                HorizontalLayout {
+                    spacing: 6px; cross-axis-alignment: center;
+                    Field {
+                        horizontal-stretch: 1; height: 28px; search: true;
+                        hint: "Cari domain, host, atau perangkat…";
+                        value <=> root.search-query;
+                        edited => { root.filter-changed(); }
                     }
-                    Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: C.line; }
-                }
-                if root.domains.length == 0 : T {
-                    text: "Belum ada pengamatan domain dari sesi berizin.";
-                    font-size: 12px; color: C.muted; horizontal-alignment: center; vertical-alignment: center; vertical-stretch: 1;
-                }
-                if root.domains.length > 0 : ListView {
-                    vertical-stretch: 1;
-                    for dm in root.domains : Rectangle {
-                        height: 34px;
-                        HorizontalLayout {
-                            x: 12px; y: 0px; width: parent.width - 24px; height: parent.height; spacing: 8px; cross-axis-alignment: center;
-                            Mono { width: 72px; text: dm.time-label; font-size: 10.5px; color: C.muted; }
-                            T { width: 90px; text: dm.source-label; font-size: 11.5px; overflow: elide; }
-                            Mono { horizontal-stretch: 1; text: dm.domain; font-size: 11px; overflow: elide; }
-                            T { width: 130px; text: dm.evidence-label; font-size: 11px; color: C.muted; overflow: elide; }
-                            HorizontalLayout {
-                                width: 108px; alignment: start; cross-axis-alignment: center;
-                                NetBadge {
-                                    label: dm.confidence;
-                                    tone: dm.confidence == "terlihat" ? 1 : (dm.confidence == "perkiraan" ? 2 : 0);
-                                }
-                            }
-                        }
-                        Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: C.line; opacity: 0.5; }
+                    Rectangle {
+                        width: 28px; height: 28px; border-radius: 6px;
+                        background: root.domain-help-open ? C.pale : (dh-ta.has-hover ? C.hover : C.subtle);
+                        border-width: 1px; border-color: root.domain-help-open ? C.teal : C.line;
+                        T { x: 0px; y: 0px; width: parent.width; height: parent.height; text: "?"; font-size: 12px; font-weight: 700; color: root.domain-help-open ? C.teal : C.muted; horizontal-alignment: center; vertical-alignment: center; }
+                        dh-ta := TouchArea { mouse-cursor: pointer; clicked => { root.domain-help-open = !root.domain-help-open; } }
                     }
                 }
-            }
-        }
-        T { text: "Pramuat DNS bukan bukti kunjungan halaman. HTTPS menyembunyikan isi/URL; ECH dapat menyembunyikan nama server."; font-size: 10.5px; color: C.muted; wrap: word-wrap; }
-    }
-
-    // TAB 5: PACKET ANALYZER
-    if root.active-tab == 5 : VerticalLayout {
-        vertical-stretch: 1; spacing: 8px;
-        HorizontalLayout {
-            height: 30px; spacing: 6px; cross-axis-alignment: center;
-            Field {
-                horizontal-stretch: 1; height: 28px; value <=> root.search-query;
-                hint: "Cari IP, port, atau perangkat…";
-                edited => { root.filter-changed(); }
-            }
-            for pr in ["", "TCP", "UDP", "ICMP"] : Btn {
-                height: 26px; label: pr == "" ? "Semua" : pr;
-                active: root.proto-filter == pr; quiet: root.proto-filter != pr;
-                clicked => { root.proto-filter = pr; root.filter-changed(); }
+                HorizontalLayout {
+                    spacing: 4px; alignment: start; cross-axis-alignment: center;
+                    T { text: "Bukti:"; font-size: 10px; color: C.muted; font-weight: 600; }
+                    FilterPill { label: "Semua"; active: root.domain-evidence-filter == ""; clicked => { root.domain-evidence-filter = ""; root.filter-changed(); } }
+                    FilterPill { label: "TLS SNI"; active: root.domain-evidence-filter == "sni"; clicked => { root.domain-evidence-filter = "sni"; root.filter-changed(); } }
+                    FilterPill { label: "DNS"; active: root.domain-evidence-filter == "dns"; clicked => { root.domain-evidence-filter = "dns"; root.filter-changed(); } }
+                    FilterPill { label: "HTTP Host"; active: root.domain-evidence-filter == "http_host"; clicked => { root.domain-evidence-filter = "http_host"; root.filter-changed(); } }
+                    FilterPill { label: "Hanya IP"; active: root.domain-evidence-filter == "ip_only"; clicked => { root.domain-evidence-filter = "ip_only"; root.filter-changed(); } }
+                    Rectangle { horizontal-stretch: 1; }
+                    if !root.narrow : Mono { text: root.domains.length + " / " + root.domains-total; font-size: 10px; color: C.muted; }
+                }
+                if root.domain-help-open : Rectangle {
+                    height: dh-txt.preferred-height + 12px; border-radius: 6px; background: C.subtle; border-width: 1px; border-color: C.line;
+                    dh-txt := T {
+                        x: 10px; y: 6px; width: parent.width - 20px;
+                        text: "TLS SNI & HTTP Host terlihat langsung dari header tidak terenkripsi. DNS hanya perkiraan nama yang diminta sebelum koneksi. Konten HTTPS/TLS tetap terenkripsi dan tidak pernah didekripsi.";
+                        font-size: 10.5px; color: C.muted; wrap: word-wrap;
+                    }
+                }
             }
         }
         Panel {
             vertical-stretch: 1; clip: true;
             VerticalLayout {
-                x: 0px; y: 0px; width: parent.width; height: parent.height;
+                x: 0px; y: 0px; width: parent.width; height: parent.height; spacing: 0px;
                 Rectangle {
                     height: 28px; background: C.subtle;
+                    Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: C.line; }
                     HorizontalLayout {
                         x: 12px; y: 0px; width: parent.width - 24px; height: parent.height; spacing: 8px; cross-axis-alignment: center;
-                        T { width: 46px; text: "#"; font-size: 10px; font-weight: 700; color: C.muted; }
-                        T { width: 82px; text: "WAKTU"; font-size: 10px; font-weight: 700; color: C.muted; }
-                        T { horizontal-stretch: 1; text: "SUMBER → TUJUAN"; font-size: 10px; font-weight: 700; color: C.muted; }
-                        T { width: 52px; text: "PROTO"; font-size: 10px; font-weight: 700; color: C.muted; }
-                        T { width: 128px; text: "PANJANG"; font-size: 10px; font-weight: 700; color: C.muted; horizontal-alignment: right; }
+                        T { text: "WAKTU"; font-size: 9.5px; font-weight: 700; color: C.muted; width: 106px; }
+                        T { text: "PERANGKAT"; font-size: 9.5px; font-weight: 700; color: C.muted; width: root.compact ? 84px : 112px; }
+                        T { text: "DOMAIN / HOST"; font-size: 9.5px; font-weight: 700; color: C.muted; horizontal-stretch: 1; }
+                        T { text: "BUKTI"; font-size: 9.5px; font-weight: 700; color: C.muted; width: root.compact ? 96px : 124px; }
+                        if !root.narrow : T { text: "KEPASTIAN"; font-size: 9.5px; font-weight: 700; color: C.muted; width: 92px; horizontal-alignment: right; }
                     }
-                    Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: C.line; }
                 }
-                if root.packets.length == 0 : T {
-                    text: "Belum ada paket terizin yang tersimpan (atau sudah tertimpa/kedaluwarsa).";
-                    font-size: 12px; color: C.muted; horizontal-alignment: center; vertical-alignment: center; vertical-stretch: 1;
-                }
-                if root.packets.length > 0 : ListView {
+                if root.domains.length == 0 : Rectangle {
                     vertical-stretch: 1;
-                    for pk in root.packets : Rectangle {
-                        height: 32px;
-                        background: pk.id == root.selected-packet-id ? C.pale : (pt.has-hover ? C.hover : transparent);
-                        HorizontalLayout {
-                            x: 12px; y: 0px; width: parent.width - 24px; height: parent.height; spacing: 8px; cross-axis-alignment: center;
-                            Mono { width: 46px; text: pk.pkt-no; font-size: 10.5px; color: C.muted; }
-                            Mono { width: 82px; text: pk.time-label; font-size: 10px; color: C.muted; }
-                            Mono { horizontal-stretch: 1; text: pk.src-label + " → " + pk.dst-label; font-size: 10.5px; overflow: elide; }
-                            T { width: 52px; text: pk.proto; font-size: 10.5px; font-weight: 600; }
-                            HorizontalLayout {
-                                width: 128px; spacing: 4px; alignment: end; cross-axis-alignment: center;
-                                Mono { text: pk.cap-len + "/" + pk.orig-len + " B"; font-size: 10px; }
-                                if pk.truncated : NetBadge { label: "Terpotong"; tone: 2; }
-                            }
+                    T {
+                        x: 20px; y: 0px; width: parent.width - 40px; height: parent.height;
+                        text: "Belum ada aktivitas domain untuk filter ini.";
+                        font-size: 12px; color: C.muted; horizontal-alignment: center; vertical-alignment: center;
+                    }
+                }
+                if root.domains.length > 0 : d-sv := ScrollView {
+                    vertical-stretch: 1;
+                    scrolled => {
+                        if (root.domains-has-more && (-self.content-y + self.visible-height >= self.content-height - 140px)) {
+                            root.load-more(4);
                         }
-                        pt := TouchArea { mouse-cursor: pointer; clicked => { root.select-packet(pk.id); } }
-                        Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: C.line; opacity: 0.45; }
+                    }
+                    VerticalLayout {
+                        spacing: 0px; alignment: start;
+                        for d in root.domains : Rectangle {
+                            height: 36px;
+                            background: dta.has-hover ? C.hover : transparent;
+                            Rectangle { x: 12px; y: parent.height - 1px; width: parent.width - 24px; height: 1px; background: C.line; }
+                            HorizontalLayout {
+                                x: 12px; y: 0px; width: parent.width - 24px; height: parent.height; spacing: 8px; cross-axis-alignment: center;
+                                Mono { text: d.time-label; font-size: 10px; color: C.muted; width: 106px; }
+                                T { text: d.source-label; font-size: 11px; font-weight: 600; width: root.compact ? 84px : 112px; overflow: elide; }
+                                Mono { text: d.domain; font-size: 11px; color: d.evidence-kind == "ip_only" ? C.muted : C.teal; horizontal-stretch: 1; overflow: elide; }
+                                HorizontalLayout {
+                                    width: root.compact ? 96px : 124px; alignment: start; cross-axis-alignment: center;
+                                    NetBadge {
+                                        label: d.evidence-label;
+                                        tone: d.evidence-kind == "sni" ? 1 : (d.evidence-kind == "http_host" ? 2 : (d.evidence-kind == "dns" ? 4 : 0));
+                                    }
+                                }
+                                if !root.narrow : T {
+                                    text: d.confidence; font-size: 10.5px; width: 92px; horizontal-alignment: right;
+                                    color: d.confidence == "terlihat" ? C.teal : (d.confidence == "perkiraan" ? C.amber-fg : C.muted);
+                                }
+                            }
+                            dta := TouchArea { mouse-cursor: pointer; clicked => { root.open-domain-packets(d.domain); } }
+                        }
                     }
                 }
             }
         }
+        LoadMoreBar {
+            status-text: "Menampilkan " + root.domains.length + " dari " + root.domains-total + " domain (klik baris untuk membuka paket terkait)";
+            has-more: root.domains-has-more;
+            load-more => { root.load-more(4); }
+        }
+    }
+
+    // TAB 5: PACKET ANALYZER (Wireshark-style table + multi-select protocol filter + collapsible L2-L7 inspector)
+    if root.active-tab == 5 : VerticalLayout {
+        spacing: 6px; vertical-stretch: 1;
         Panel {
-            height: root.selected-packet-id > 0 ? 156px : 52px;
-            VerticalLayout {
-                x: 12px; y: 8px; width: parent.width - 24px; height: parent.height - 16px; spacing: 6px;
+            height: pbar.preferred-height + 14px;
+            pbar := VerticalLayout {
+                x: 10px; y: 7px; width: parent.width - 20px; spacing: 6px;
+                // Row 1: Search + Follow Latest + Reset + Active Flow Pill
                 HorizontalLayout {
-                    spacing: 8px; cross-axis-alignment: center;
+                    spacing: 6px; cross-axis-alignment: center;
+                    Field {
+                        horizontal-stretch: 1; height: 28px; search: true;
+                        hint: "Cari IP, MAC, port, host, protokol, atau info…";
+                        value <=> root.search-query;
+                        edited => { root.filter-changed(); }
+                    }
+                    FilterPill {
+                        label: root.follow-latest ? "● Ikuti terbaru" : "Ikuti terbaru";
+                        active: root.follow-latest;
+                        clicked => { root.follow-latest = !root.follow-latest; }
+                    }
+                    Btn {
+                        height: 26px;
+                        label: "Reset";
+                        clicked => { root.reset-filters(); }
+                    }
+                    if !root.compact : Mono { text: root.packets.length + " / " + root.packets-total; font-size: 10px; color: C.muted; }
+                }
+                // Row 2: Quick Protocol Chips + "+ Protokol ▾" multi-select popover trigger
+                HorizontalLayout {
+                    spacing: 4px; alignment: start; cross-axis-alignment: center;
+                    for p in ["Semua", "HTTP", "HTTPS", "TLS", "QUIC", "DNS", "TCP", "UDP", "ICMP", "ARP", "DHCP"] : FilterPill {
+                        label: p;
+                        active: (p == "Semua" && root.proto-filter == "") || (p != "Semua" && root.proto-filter == p);
+                        clicked => { root.toggle-proto-filter(p); }
+                    }
+                    Btn {
+                        height: 24px; primary: root.proto-popover-open;
+                        label: "+ Protokol ▾";
+                        clicked => { root.proto-popover-open = !root.proto-popover-open; }
+                    }
+                }
+                if root.active-flow-key != "" || root.active-session-filter != "" : HorizontalLayout {
+                    spacing: 6px; cross-axis-alignment: center;
+                    if root.active-flow-key != "" : NetBadge { label: "Aliran: " + root.active-flow-key; tone: 4; }
+                    if root.active-session-filter != "" : NetBadge { label: "Sesi: " + root.active-session-filter; tone: 5; }
+                    Btn { height: 22px; label: "Hapus filter aliran"; clicked => { root.clear-flow-filter(); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                // Multi-select protocol popover drawer (2 clean non-indented rows)
+                if root.proto-popover-open : Rectangle {
+                    height: ppop-col.preferred-height;
+                    border-radius: 6px; background: C.subtle; border-width: 1px; border-color: C.teal;
+                    ppop-col := VerticalLayout {
+                        padding-left: 10px; padding-right: 10px; padding-top: 7px; padding-bottom: 8px; spacing: 6px;
+                        HorizontalLayout {
+                            cross-axis-alignment: center;
+                            T { text: "Filter Multi-Protokol (" + root.selected-protos-summary + ")"; font-size: 11px; font-weight: 650; horizontal-stretch: 1; }
+                            Btn { height: 22px; label: "Tutup"; clicked => { root.proto-popover-open = false; } }
+                        }
+                        Flickable {
+                            height: 54px; content-width: max(self.width, pp-grid.preferred-width);
+                            pp-grid := VerticalLayout {
+                                spacing: 4px; alignment: start;
+                                HorizontalLayout {
+                                    spacing: 4px; alignment: start;
+                                    for ch in root.proto-chips-a : Rectangle {
+                                        width: ppa-l.preferred-width + 18px;
+                                        height: 24px; border-radius: 12px; border-width: 1px;
+                                        background: ch.active ? C.pale : C.surface;
+                                        border-color: ch.active ? C.teal : C.line;
+                                        ppa-l := T { x: 0px; y: 0px; width: parent.width; height: parent.height; text: (ch.active ? "✓ " : "") + ch.label; font-size: 10px; font-weight: ch.active ? 650 : 500; color: ch.active ? C.teal : C.ink; horizontal-alignment: center; vertical-alignment: center; }
+                                        TouchArea { mouse-cursor: pointer; clicked => { root.toggle-proto-filter(ch.key); } }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: 4px; alignment: start;
+                                    for ch in root.proto-chips-b : Rectangle {
+                                        width: ppb-l.preferred-width + 18px;
+                                        height: 24px; border-radius: 12px; border-width: 1px;
+                                        background: ch.active ? C.pale : C.surface;
+                                        border-color: ch.active ? C.teal : C.line;
+                                        ppb-l := T { x: 0px; y: 0px; width: parent.width; height: parent.height; text: (ch.active ? "✓ " : "") + ch.label; font-size: 10px; font-weight: ch.active ? 650 : 500; color: ch.active ? C.teal : C.ink; horizontal-alignment: center; vertical-alignment: center; }
+                                        TouchArea { mouse-cursor: pointer; clicked => { root.toggle-proto-filter(ch.key); } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Packet List Table
+        Panel {
+            vertical-stretch: 1; min-height: 140px; clip: true;
+            VerticalLayout {
+                x: 0px; y: 0px; width: parent.width; height: parent.height; spacing: 0px;
+                Rectangle {
+                    height: 26px; background: C.subtle;
+                    Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: C.line; }
+                    HorizontalLayout {
+                        x: 10px; y: 0px; width: parent.width - 20px; height: parent.height; spacing: 6px; cross-axis-alignment: center;
+                        T { text: "#"; font-size: 9.5px; font-weight: 700; color: C.muted; width: 38px; }
+                        T { text: "WAKTU"; font-size: 9.5px; font-weight: 700; color: C.muted; width: 88px; }
+                        T { text: "SUMBER"; font-size: 9.5px; font-weight: 700; color: C.muted; width: root.compact ? 140px : 148px; }
+                        T { text: "TUJUAN"; font-size: 9.5px; font-weight: 700; color: C.muted; width: root.compact ? 140px : 148px; }
+                        T { text: "PROTOKOL"; font-size: 9.5px; font-weight: 700; color: C.muted; width: 68px; }
+                        T { text: "LEN"; font-size: 9.5px; font-weight: 700; color: C.muted; width: 46px; horizontal-alignment: right; }
+                        if !root.compact : T { text: "INFO"; font-size: 9.5px; font-weight: 700; color: C.muted; horizontal-stretch: 1; }
+                    }
+                }
+                if root.packets.length == 0 : Rectangle {
+                    vertical-stretch: 1;
                     T {
-                        horizontal-stretch: 1; font-size: 12px; font-weight: 650;
-                        text: root.selected-packet-id > 0 ? root.selected-packet-title : "Pilih salah satu paket di atas untuk melihat rincian protokol dan HEX.";
+                        x: 20px; y: 0px; width: parent.width - 40px; height: parent.height;
+                        text: "Belum ada paket untuk filter ini. Aktifkan perekaman atau hapus filter protokol.";
+                        font-size: 11.5px; color: C.muted; horizontal-alignment: center; vertical-alignment: center;
+                    }
+                }
+                if root.packets.length > 0 : pk-sv := ScrollView {
+                    vertical-stretch: 1;
+                    scrolled => {
+                        if (root.packets-has-more && (-self.content-y + self.visible-height >= self.content-height - 140px)) {
+                            root.load-more(5);
+                        }
+                    }
+                    VerticalLayout {
+                        spacing: 0px; alignment: start;
+                        for pk in root.packets : Rectangle {
+                            height: 27px;
+                            background: pk.id == root.selected-packet-id ? C.pale : (pkta.has-hover ? C.hover : transparent);
+                            Rectangle { x: 8px; y: parent.height - 1px; width: parent.width - 16px; height: 1px; background: C.line; }
+                            HorizontalLayout {
+                                x: 10px; y: 0px; width: parent.width - 20px; height: parent.height; spacing: 6px; cross-axis-alignment: center;
+                                Mono { text: pk.pkt-no; font-size: 9.5px; color: C.muted; width: 38px; }
+                                Mono { text: pk.time-label; font-size: 9.5px; color: C.muted; width: 88px; }
+                                Mono { text: pk.src-label; font-size: 10px; color: C.ink; width: root.compact ? 140px : 148px; overflow: elide; }
+                                Mono { text: pk.dst-label; font-size: 10px; color: C.ink; width: root.compact ? 140px : 148px; overflow: elide; }
+                                HorizontalLayout { width: 68px; cross-axis-alignment: center; ProtoTag { label: pk.app-proto != "" ? pk.app-proto : pk.proto; } }
+                                Mono { text: pk.orig-len; font-size: 9.5px; color: pk.truncated ? C.amber-fg : C.muted; width: 46px; horizontal-alignment: right; }
+                                if !root.compact : T {
+                                    text: pk.info != "" ? pk.info : (pk.truncated ? "Terpotong (" + pk.cap-len + "/" + pk.orig-len + " B)" : (pk.encrypted ? "Muatan terenkripsi" : pk.proto));
+                                    font-size: 10px; color: C.muted; horizontal-stretch: 1; overflow: elide;
+                                }
+                            }
+                            pkta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.select-packet(pk.id); }
+                                double-clicked => { root.open-packet-modal(pk.id); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        LoadMoreBar {
+            status-text: "Menampilkan " + root.packets.length + " dari " + root.packets-total + " paket (gulir ke bawah · klik dua kali untuk Detail Penuh)";
+            has-more: root.packets-has-more;
+            load-more => { root.load-more(5); }
+        }
+
+        // Expandable 2-Column Bottom Inspector (L2-L7 Dissector Tree + Hex/ASCII Dump)
+        Panel {
+            height: root.selected-packet-id > 0 ? (root.narrow ? 214px : 248px) : 38px;
+            VerticalLayout {
+                x: 10px; y: 6px; width: parent.width - 20px; height: parent.height - 12px; spacing: 5px;
+                HorizontalLayout {
+                    height: 24px; spacing: 5px; cross-axis-alignment: center;
+                    T {
+                        text: root.selected-packet-id > 0 ? root.selected-packet-title : "Pilih salah satu paket di atas untuk melihat pohon lapisan L2–L7 dan dump HEX/ASCII.";
+                        font-size: 11px; font-weight: 650; color: root.selected-packet-id > 0 ? C.ink : C.muted;
+                        horizontal-stretch: 1; overflow: elide;
+                    }
+                    if root.selected-packet-id > 0 && root.narrow : FilterPill { label: "Pohon"; active: root.inspector-pane == 0; clicked => { root.inspector-pane = 0; } }
+                    if root.selected-packet-id > 0 && root.narrow : FilterPill { label: "HEX"; active: root.inspector-pane == 1; clicked => { root.inspector-pane = 1; } }
+                    if root.selected-packet-id > 0 && root.selected-packet-truncated : NetBadge { label: "Terpotong"; tone: 2; }
+                    if root.selected-packet-id > 0 && root.selected-packet-encrypted : NetBadge { label: "Terenkripsi"; tone: 0; }
+                    if root.selected-packet-id > 0 && !root.narrow : Btn { height: 22px; glyph: @image-url("icons/copy.svg"); label: "HEX"; clicked => { root.copy-packet-hex(); } }
+                    if root.selected-packet-id > 0 : Btn { height: 22px; label: "Salin Info"; clicked => { root.copy-packet-summary(); } }
+                    if root.selected-packet-id > 0 : Btn {
+                        height: 22px; glyph: @image-url("icons/spark.svg"); label: "AI";
+                        clicked => { root.ask-ai("Jelaskan paket #" + root.selected-packet-id + " yang sedang saya pilih dalam bahasa sederhana."); }
                     }
                     if root.selected-packet-id > 0 : Btn {
-                        height: 24px; glyph: @image-url("icons/spark.svg"); label: "Tanya AI paket ini";
-                        clicked => { root.ask-ai("Jelaskan paket #" + root.selected-packet-id + " ini secara ringkas tanpa membocorkan data sensitif."); }
+                        height: 22px; primary: true; label: "Detail Penuh";
+                        clicked => { root.open-packet-modal(root.selected-packet-id); }
                     }
                 }
-                if root.selected-packet-notes != "" : T {
-                    text: root.selected-packet-notes; font-size: 10.5px; color: C.muted; wrap: word-wrap;
-                }
-                if root.selected-packet-hex != "" : ScrollView {
-                    vertical-stretch: 1;
-                    Rectangle {
-                        border-radius: 6px; background: C.subtle; border-width: 1px; border-color: C.line;
-                        height: hex-t.preferred-height + 12px;
-                        hex-t := Mono {
-                            x: 10px; y: 6px; width: parent.width - 20px;
-                            text: root.selected-packet-hex; font-size: 10.5px; color: C.ink;
+                if root.selected-packet-id > 0 : HorizontalLayout {
+                    vertical-stretch: 1; spacing: 8px;
+                    // Left: Collapsible L2-L7 Dissector Tree
+                    if !root.narrow || root.inspector-pane == 0 : Rectangle {
+                        horizontal-stretch: 1; background: C.subtle; border-radius: 6px; border-width: 1px; border-color: C.line; clip: true;
+                        ScrollView {
+                            x: 0px; y: 0px; width: parent.width; height: parent.height;
+                            VerticalLayout {
+                                padding: 3px; spacing: 1px; alignment: start;
+                                if root.dissect-rows.length == 0 : T {
+                                    text: root.selected-packet-notes != "" ? root.selected-packet-notes : "Rincian lapisan belum tersedia.";
+                                    font-size: 10px; color: C.muted; wrap: word-wrap;
+                                }
+                                for dr in root.dissect-rows : Rectangle {
+                                    height: dr.is-layer ? 20px : 17px;
+                                    border-radius: 3px;
+                                    background: dr-ta.has-hover ? C.hover : (dr.is-layer ? C.soft : transparent);
+                                    HorizontalLayout {
+                                        padding-left: dr.is-layer ? 6px : 20px; padding-right: 6px;
+                                        spacing: 5px; cross-axis-alignment: center;
+                                        if dr.is-layer : Image {
+                                            width: 11px; height: 11px;
+                                            source: dr.expanded ? @image-url("icons/chevron-down.svg") : @image-url("icons/chevron-right.svg");
+                                            colorize: C.teal;
+                                        }
+                                        T {
+                                            text: dr.name; font-size: dr.is-layer ? 10px : 9.5px;
+                                            font-weight: dr.is-layer ? 700 : 500;
+                                            color: dr.is-layer ? C.ink : C.muted;
+                                            horizontal-stretch: 0;
+                                        }
+                                        Mono {
+                                            text: dr.value; font-size: 9.5px;
+                                            color: dr.is-layer ? C.teal : C.ink;
+                                            horizontal-stretch: 1; overflow: elide;
+                                        }
+                                    }
+                                    dr-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            if (dr.is-layer) {
+                                                root.toggle-dissect-layer(dr.id);
+                                            }
+                                            root.select-dissect-row(dr.byte-offset, dr.byte-len);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    // Right: Hex / ASCII dump (top-left aligned, zero dead padding)
+                    if !root.narrow || root.inspector-pane == 1 : Rectangle {
+                        horizontal-stretch: 1; background: C.subtle; border-radius: 6px; border-width: 1px; border-color: C.line; clip: true;
+                        VerticalLayout {
+                            padding-left: 8px; padding-right: 8px; padding-top: 6px; padding-bottom: 6px; spacing: 3px;
+                            HorizontalLayout {
+                                height: 16px; cross-axis-alignment: center;
+                                T { text: "HEX / ASCII (mentah lokal · Cookie/Auth disamarkan di pohon)"; font-size: 8.5px; font-weight: 700; color: C.muted; horizontal-stretch: 1; overflow: elide; }
+                                if root.selected-packet-range != "" : Mono { text: root.selected-packet-range; font-size: 9px; color: C.teal; }
+                            }
+                            ScrollView {
+                                vertical-stretch: 1;
+                                VerticalLayout {
+                                    alignment: start; padding-top: 2px; padding-bottom: 4px;
+                                    Mono {
+                                        text: root.selected-packet-hex;
+                                        font-size: 9.5px; color: C.ink; wrap: no-wrap;
+                                        horizontal-alignment: left; vertical-alignment: top;
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -654,66 +1474,130 @@ export component NetworkPanel inherits VerticalLayout {
         }
     }
 
-    // TAB 6: RIWAYAT & EKSPOR
+    // TAB 6: RIWAYAT
     if root.active-tab == 6 : VerticalLayout {
-        vertical-stretch: 1; spacing: 8px;
-        HorizontalLayout {
-            height: 32px; spacing: 8px; cross-axis-alignment: center;
-            Btn { height: 28px; primary: true; label: "Ekspor PCAPNG…"; clicked => { root.export-pcapng(); } }
-            Btn { height: 28px; danger: true; label: "Hapus rekaman…"; clicked => { root.open-delete-modal(); } }
-            Rectangle { horizontal-stretch: 1; }
-            T { text: "Paket: maks. 48 jam setelah sesi berakhir (10 GB) · Metadata: 30 hari"; font-size: 10.5px; color: C.muted; }
+        spacing: 8px; vertical-stretch: 1;
+        Panel {
+            height: hbar.preferred-height + 16px;
+            hbar := VerticalLayout {
+                x: 10px; y: 8px; width: parent.width - 20px; spacing: 7px;
+                HorizontalLayout {
+                    spacing: 6px; cross-axis-alignment: center;
+                    Field {
+                        horizontal-stretch: 1; height: 28px; search: true;
+                        hint: "Cari sesi, perangkat, IP, atau MAC…";
+                        value <=> root.search-query;
+                        edited => { root.filter-changed(); }
+                    }
+                    FilterPill { label: "Semua"; active: root.history-source-filter == ""; clicked => { root.history-source-filter = ""; root.filter-changed(); } }
+                    FilterPill { label: "Laptop"; active: root.history-source-filter == "laptop"; clicked => { root.history-source-filter = "laptop"; root.filter-changed(); } }
+                    FilterPill { label: "Hotspot"; active: root.history-source-filter == "hotspot_client"; clicked => { root.history-source-filter = "hotspot_client"; root.filter-changed(); } }
+                }
+                HorizontalLayout {
+                    spacing: 8px; cross-axis-alignment: center;
+                    Rectangle {
+                        horizontal-stretch: 1; height: 6px; border-radius: 3px; background: C.track; clip: true;
+                        Rectangle {
+                            x: 0px; y: 0px; height: parent.height; border-radius: 3px;
+                            width: parent.width * max(0.0, min(1.0, root.quota-fraction));
+                            background: root.quota-fraction > 0.85 ? C.coral : C.teal;
+                        }
+                    }
+                    Mono { text: root.quota-label + " (FIFO 10 GB · tanpa batas waktu)"; font-size: 9.5px; color: C.muted; }
+                    Btn {
+                        height: 24px;
+                        label: root.history-selected-count > 0 ? "Ekspor (" + root.history-selected-count + ")" : "Ekspor semua";
+                        clicked => { root.export-pcapng(); }
+                    }
+                    Btn { height: 24px; danger: true; label: "Hapus data"; clicked => { root.open-delete-modal(); } }
+                }
+            }
         }
         Panel {
             vertical-stretch: 1; clip: true;
             VerticalLayout {
-                x: 0px; y: 0px; width: parent.width; height: parent.height;
+                x: 0px; y: 0px; width: parent.width; height: parent.height; spacing: 0px;
                 Rectangle {
-                    height: 30px; background: C.subtle;
-                    HorizontalLayout {
-                        x: 12px; y: 0px; width: parent.width - 24px; height: parent.height; spacing: 8px; cross-axis-alignment: center;
-                        T { width: 88px; text: "SUMBER"; font-size: 10px; font-weight: 700; color: C.muted; }
-                        T { horizontal-stretch: 1; text: "WAKTU SESI"; font-size: 10px; font-weight: 700; color: C.muted; }
-                        T { width: 162px; text: "VOLUME"; font-size: 10px; font-weight: 700; color: C.muted; horizontal-alignment: right; }
-                        Rectangle { width: 12px; }
-                        T { width: 128px; text: "PAKET"; font-size: 10px; font-weight: 700; color: C.muted; }
-                        T { width: 104px; text: "AKSES"; font-size: 10px; font-weight: 700; color: C.muted; horizontal-alignment: right; }
-                    }
+                    height: 28px; background: C.subtle;
                     Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: C.line; }
+                    HorizontalLayout {
+                        x: 10px; y: 0px; width: parent.width - 20px; height: parent.height; spacing: 8px; cross-axis-alignment: center;
+                        T { text: ""; width: 20px; }
+                        T { text: "PERANGKAT & WAKTU"; font-size: 9.5px; font-weight: 700; color: C.muted; horizontal-stretch: 1; }
+                        T { text: "STATUS"; font-size: 9.5px; font-weight: 700; color: C.muted; width: 88px; }
+                        if !root.compact : T { text: "PAKET"; font-size: 9.5px; font-weight: 700; color: C.muted; width: 112px; }
+                        T { text: "VOLUME"; font-size: 9.5px; font-weight: 700; color: C.muted; width: root.compact ? 94px : 122px; horizontal-alignment: right; }
+                        T { text: "AKSI"; font-size: 9.5px; font-weight: 700; color: C.muted; width: root.compact ? 112px : 162px; horizontal-alignment: right; }
+                    }
                 }
-                if root.history.length == 0 : T {
-                    text: "Belum ada riwayat sesi jaringan.";
-                    font-size: 12px; color: C.muted; horizontal-alignment: center; vertical-alignment: center; vertical-stretch: 1;
-                }
-                if root.history.length > 0 : ListView {
+                if root.history.length == 0 : Rectangle {
                     vertical-stretch: 1;
-                    for ses in root.history : Rectangle {
-                        height: 38px;
-                        HorizontalLayout {
-                            x: 12px; y: 0px; width: parent.width - 24px; height: parent.height; spacing: 8px; cross-axis-alignment: center;
-                            T { width: 88px; text: ses.source-label; font-size: 11.5px; font-weight: 600; overflow: elide; }
-                            T { horizontal-stretch: 1; text: ses.time-label + " · " + ses.state-label; font-size: 11px; color: C.muted; overflow: elide; }
-                            Mono { width: 162px; text: ses.volume-label; font-size: 10.5px; horizontal-alignment: right; }
-                            Rectangle { width: 12px; }
+                    T {
+                        x: 20px; y: 0px; width: parent.width - 40px; height: parent.height;
+                        text: "Belum ada sesi yang tersimpan.";
+                        font-size: 12px; color: C.muted; horizontal-alignment: center; vertical-alignment: center;
+                    }
+                }
+                if root.history.length > 0 : hi-sv := ScrollView {
+                    vertical-stretch: 1;
+                    scrolled => {
+                        if (root.history-has-more && (-self.content-y + self.visible-height >= self.content-height - 140px)) {
+                            root.load-more(6);
+                        }
+                    }
+                    VerticalLayout {
+                        spacing: 0px; alignment: start;
+                        for s in root.history : Rectangle {
+                            height: 44px;
+                            background: hita.has-hover ? C.hover : transparent;
+                            Rectangle { x: 10px; y: parent.height - 1px; width: parent.width - 20px; height: 1px; background: C.line; }
+                            hita := TouchArea { }
                             HorizontalLayout {
-                                width: 128px; alignment: start; cross-axis-alignment: center;
-                                NetBadge {
-                                    label: ses.packet-status;
-                                    tone: ses.packet-status == "tersedia" ? 1 : (ses.packet-status == "sebagian tertimpa" ? 2 : 0);
+                                x: 10px; y: 0px; width: parent.width - 20px; height: parent.height; spacing: 8px; cross-axis-alignment: center;
+                                Rectangle {
+                                    width: 18px; height: 18px; border-radius: 4px;
+                                    background: s.selected ? C.teal : (C.dark ? #0f172a : #ffffff);
+                                    border-width: 1.5px; border-color: s.selected ? C.teal : (C.dark ? #64748b : #94a3b8);
+                                    if s.selected : Image { x: 3px; y: 3px; width: 12px; height: 12px; source: @image-url("icons/check.svg"); colorize: #ffffff; }
+                                    TouchArea { mouse-cursor: pointer; clicked => { root.toggle-session-select(s.session-id); } }
                                 }
-                            }
-                            HorizontalLayout {
-                                width: 104px; alignment: end;
-                                if !ses.read-revoked : Btn {
-                                    height: 24px; quiet: true; label: "Cabut baca";
-                                    clicked => { root.revoke-session-read(ses.session-id); }
+                                VerticalLayout {
+                                    horizontal-stretch: 1; spacing: 1px; alignment: center;
+                                    T { text: s.source-label; font-size: 11.5px; font-weight: 650; overflow: elide; }
+                                    Mono { text: s.time-label; font-size: 9.5px; color: C.muted; overflow: elide; }
+                                }
+                                HorizontalLayout {
+                                    width: 88px; alignment: start; cross-axis-alignment: center;
+                                    NetBadge { label: s.state-label; tone: s.state-label == "Merekam" ? 1 : (s.state-label == "Gagal" ? 3 : 0); }
+                                }
+                                if !root.compact : VerticalLayout {
+                                    width: 112px; spacing: 1px; alignment: center;
+                                    Mono { text: s.packet-count-label; font-size: 10px; }
+                                    T { text: s.packet-status; font-size: 9.5px; color: s.packet-status == "tersedia" ? C.teal : C.muted; }
+                                }
+                                Mono { text: s.volume-label; font-size: 10px; color: C.ink; width: root.compact ? 94px : 122px; horizontal-alignment: right; }
+                                HorizontalLayout {
+                                    width: root.compact ? 112px : 162px; spacing: 5px; alignment: end; cross-axis-alignment: center;
+                                    if s.has-packets : Btn {
+                                        height: 24px; label: root.compact ? "Paket" : "Analyzer";
+                                        clicked => { root.open-session-packets(s.session-id); }
+                                    }
+                                    Btn {
+                                        height: 24px; danger: !s.read-revoked; enabled: !s.read-revoked;
+                                        label: root.compact ? "Cabut" : "Cabut baca";
+                                        clicked => { root.revoke-session-read(s.session-id); }
+                                    }
                                 }
                             }
                         }
-                        Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: C.line; opacity: 0.5; }
                     }
                 }
             }
+        }
+        LoadMoreBar {
+            status-text: "Menampilkan " + root.history.length + " dari " + root.history-total + " sesi (centang sesi untuk ekspor terarah)";
+            has-more: root.history-has-more;
+            load-more => { root.load-more(6); }
         }
     }
 }
@@ -723,34 +1607,39 @@ export component NetworkConsentModal inherits Rectangle {
     in property <string> device-meta;
     callback confirm();
     callback cancel();
-
-    x: 0px; y: 0px; width: 100%; height: 100%;
-    background: C.dark ? #000000b5 : #12171a70;
-    TouchArea {}
-
+    background: #00000088;
+    TouchArea { }
     Panel {
+        width: min(480px, parent.width - 32px);
+        height: max(296px, mc.preferred-height + 8px);
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        width: min(500px, parent.width - 32px);
-        height: nc-col.preferred-height;
-        border-radius: 12px;
-        nc-col := VerticalLayout {
-            x: 0px; y: 0px; width: parent.width; padding: 20px; spacing: 12px;
-            T { text: "Konfirmasi izin pemantauan"; font-size: 16px; font-weight: 700; }
-            T { text: root.device-name + " · " + root.device-meta; font-size: 12px; font-weight: 600; color: C.teal; }
+        mc := VerticalLayout {
+            padding: 18px; spacing: 11px;
+            HorizontalLayout {
+                spacing: 8px; cross-axis-alignment: center;
+                Image { width: 18px; height: 18px; source: @image-url("icons/lock.svg"); colorize: C.teal; }
+                T { text: "Izinkan perekaman perangkat?"; font-size: 14.5px; font-weight: 700; }
+            }
             Rectangle {
-                border-radius: 8px; background: C.amber-bg; border-width: 1px; border-color: C.amber;
-                height: q-txt.preferred-height + 20px;
-                q-txt := T {
-                    x: 12px; y: 10px; width: parent.width - 24px;
-                    font-size: 12px; color: C.ink; wrap: word-wrap;
-                    text: "Saya sudah mendapat izin pemilik " + root.device-name + " untuk merekam koneksi, domain yang terlihat, dan paket utuh selama sambungan ini. Informasi yang dikirim tanpa enkripsi bisa ikut tersimpan. Riwayat disimpan 30 hari. Paket yang belum tertimpa disimpan hingga 48 jam setelah sesi berakhir. AI eksternal hanya menerima ringkasan tersamarkan tanpa persetujuan tambahan. Rekaman memerlukan pemisahan trafik tamu.";
+                height: 54px; border-radius: 6px; background: C.subtle; border-width: 1px; border-color: C.line;
+                VerticalLayout {
+                    padding-left: 12px; padding-right: 12px; padding-top: 8px; padding-bottom: 8px; spacing: 3px; alignment: center;
+                    T { text: root.device-name; font-size: 13px; font-weight: 700; }
+                    Mono { text: root.device-meta; font-size: 10.5px; color: C.muted; }
                 }
             }
+            VerticalLayout {
+                spacing: 6px;
+                T { text: "• Data direkam pasif & baca-saja (tanpa dekripsi HTTPS atau MITM)."; font-size: 11px; color: C.ink; wrap: word-wrap; }
+                T { text: "• Paket & riwayat disimpan lokal di laptop ini tanpa batas waktu."; font-size: 11px; color: C.ink; wrap: word-wrap; }
+                T { text: "• Kuota paket bersama 10 GB (FIFO): segmen tertua tertimpa hanya saat penuh atau Anda hapus manual."; font-size: 11px; color: C.ink; wrap: word-wrap; }
+                T { text: "• Izin otomatis gugur saat perangkat putus sambung dan tidak mengizinkan perangkat lain."; font-size: 11px; color: C.ink; wrap: word-wrap; }
+            }
             HorizontalLayout {
-                alignment: end; spacing: 8px; height: 32px;
+                spacing: 8px; alignment: end;
                 Btn { height: 30px; label: "Batal"; clicked => { root.cancel(); } }
-                Btn { height: 30px; primary: true; label: "Konfirmasi izin"; clicked => { root.confirm(); } }
+                Btn { height: 30px; primary: true; label: "Saya mengerti & Izinkan"; clicked => { root.confirm(); } }
             }
         }
     }
@@ -764,36 +1653,53 @@ export component NetworkDisclosureModal inherits Rectangle {
     in property <string> stays-local;
     callback use-summary-only();
     callback send-once();
-
-    x: 0px; y: 0px; width: 100%; height: 100%;
-    background: C.dark ? #000000b5 : #12171a70;
-    TouchArea {}
-
+    background: #00000088;
+    TouchArea { }
     Panel {
+        width: min(540px, parent.width - 32px);
+        height: max(360px, md.preferred-height + 8px);
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        width: min(520px, parent.width - 32px);
-        height: nd-col.preferred-height;
-        border-radius: 12px;
-        nd-col := VerticalLayout {
-            x: 0px; y: 0px; width: parent.width; padding: 20px; spacing: 10px;
-            T { text: "Kirim cuplikan sensitif ke AI eksternal?"; font-size: 15.5px; font-weight: 700; }
-            T { text: "Penyedia & tujuan: " + root.provider-label; font-size: 11.5px; color: C.muted; wrap: word-wrap; }
-            T { text: "Alasan: " + root.purpose; font-size: 11.5px; color: C.ink; wrap: word-wrap; }
-            T { text: "Ringkasan otomatis: " + root.summary-line; font-size: 11.5px; color: C.teal; wrap: word-wrap; }
+        md := VerticalLayout {
+            padding: 18px; spacing: 10px;
+            HorizontalLayout {
+                spacing: 8px; cross-axis-alignment: center;
+                Image { width: 18px; height: 18px; source: @image-url("icons/spark.svg"); colorize: C.teal; }
+                T { text: "Konfirmasi Data ke AI Eksternal"; font-size: 14.5px; font-weight: 700; }
+            }
+            T { text: root.purpose; font-size: 11px; color: C.muted; wrap: word-wrap; }
             Rectangle {
-                border-radius: 8px; background: C.subtle; border-width: 1px; border-color: C.line;
-                height: sn-t.preferred-height + 18px;
-                sn-t := Mono {
-                    x: 10px; y: 9px; width: parent.width - 20px;
-                    text: root.snippet; font-size: 11px; color: C.ink; wrap: word-wrap;
+                height: 52px; border-radius: 6px; background: C.subtle; border-width: 1px; border-color: C.line;
+                VerticalLayout {
+                    padding-left: 12px; padding-right: 12px; padding-top: 8px; padding-bottom: 8px; spacing: 3px; alignment: center;
+                    T { text: "TUJUAN"; font-size: 9px; font-weight: 700; color: C.muted; letter-spacing: 0.5px; }
+                    Mono { text: root.provider-label; font-size: 10.5px; overflow: elide; }
                 }
             }
-            T { text: "Tetap di laptop: " + root.stays-local; font-size: 11px; color: C.muted; wrap: word-wrap; }
+            VerticalLayout {
+                spacing: 3px;
+                T { text: "RINGKASAN OTOMATIS (TERSAMARKAN)"; font-size: 9px; font-weight: 700; color: C.muted; letter-spacing: 0.5px; }
+                T { text: root.summary-line; font-size: 11px; wrap: word-wrap; }
+            }
+            VerticalLayout {
+                spacing: 4px;
+                T { text: "CUPLIKAN TAMBAHAN (BISA DIBACA, TIDAK DAPAT DIEDIT)"; font-size: 9px; font-weight: 700; color: C.amber-fg; letter-spacing: 0.5px; }
+                Rectangle {
+                    height: 68px; border-radius: 6px; background: C.paper; border-width: 1px; border-color: C.amber; clip: true;
+                    ScrollView {
+                        x: 0px; y: 0px; width: parent.width; height: parent.height;
+                        VerticalLayout {
+                            padding: 8px; alignment: start;
+                            Mono { text: root.snippet; font-size: 10px; color: C.ink; wrap: word-wrap; horizontal-alignment: left; vertical-alignment: top; }
+                        }
+                    }
+                }
+            }
+            T { text: "Tetap lokal: " + root.stays-local; font-size: 10px; color: C.muted; wrap: word-wrap; }
             HorizontalLayout {
-                alignment: end; spacing: 8px; height: 32px;
-                Btn { height: 30px; label: "Gunakan ringkasan saja"; clicked => { root.use-summary-only(); } }
-                Btn { height: 30px; primary: true; label: "Kirim cuplikan ini sekali"; clicked => { root.send-once(); } }
+                spacing: 8px; alignment: end;
+                Btn { height: 30px; label: "Pakai ringkasan saja"; clicked => { root.use-summary-only(); } }
+                Btn { height: 30px; primary: true; label: "Kirim sekali ini"; clicked => { root.send-once(); } }
             }
         }
     }
@@ -803,29 +1709,145 @@ export component NetworkDeleteModal inherits Rectangle {
     callback delete-packets-only();
     callback delete-all();
     callback cancel();
-
-    x: 0px; y: 0px; width: 100%; height: 100%;
-    background: C.dark ? #000000b5 : #12171a70;
-    TouchArea {}
-
+    background: #00000088;
+    TouchArea { }
     Panel {
+        width: min(460px, parent.width - 32px);
+        height: max(246px, dl.preferred-height + 8px);
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        width: min(440px, parent.width - 32px);
-        height: dl-col.preferred-height;
-        border-radius: 12px;
-        dl-col := VerticalLayout {
-            x: 0px; y: 0px; width: parent.width; padding: 20px; spacing: 12px;
-            T { text: "Hapus rekaman jaringan"; font-size: 15.5px; font-weight: 700; }
+        dl := VerticalLayout {
+            padding: 18px; spacing: 11px;
+            T { text: "Hapus Data Jaringan"; font-size: 14.5px; font-weight: 700; }
             T {
-                text: "Pilih data yang ingin dihapus permanen. File ekspor PCAPNG milik Anda di luar aplikasi tidak ikut terhapus.";
-                font-size: 12px; color: C.muted; wrap: word-wrap;
+                text: "Data jaringan disimpan tanpa batas waktu hingga Anda hapus di sini atau kuota paket 10 GB penuh (FIFO). Pilih cakupan penghapusan:";
+                font-size: 11px; color: C.muted; wrap: word-wrap;
+            }
+            Btn { height: 34px; label: "Hapus file paket saja (simpan riwayat koneksi)"; clicked => { root.delete-packets-only(); } }
+            Btn { height: 34px; danger: true; label: "Hapus semua paket, koneksi, domain & sesi"; clicked => { root.delete-all(); } }
+            HorizontalLayout {
+                alignment: end; padding-top: 2px;
+                Btn { height: 30px; label: "Batal"; clicked => { root.cancel(); } }
+            }
+        }
+    }
+}
+
+export component PacketDetailModal inherits Rectangle {
+    in property <string> title;
+    in property <string> notes;
+    in property <string> hex-dump;
+    in property <string> byte-range;
+    in property <string> length-label;
+    in property <bool> truncated: false;
+    in property <bool> encrypted: false;
+    in property <bool> hex-truncated: false;
+    in property <[NetDissectRow]> dissect-rows;
+    callback toggle-layer(string);
+    callback select-row(int, int);
+    callback load-full-hex();
+    callback copy-hex();
+    callback copy-summary();
+    callback ask-ai();
+    callback close();
+    background: #000000aa;
+    TouchArea { }
+    Panel {
+        width: min(1140px, parent.width - 32px);
+        height: min(680px, parent.height - 32px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        VerticalLayout {
+            padding-left: 16px; padding-right: 16px; padding-top: 12px; padding-bottom: 12px; spacing: 10px;
+            HorizontalLayout {
+                spacing: 8px; cross-axis-alignment: center;
+                VerticalLayout {
+                    horizontal-stretch: 1; spacing: 2px;
+                    T { text: root.title; font-size: 13.5px; font-weight: 700; overflow: elide; }
+                    HorizontalLayout {
+                        spacing: 6px; cross-axis-alignment: center;
+                        Mono { text: root.length-label; font-size: 10px; color: C.muted; }
+                        if root.truncated : NetBadge { label: "Terpotong saat rekam"; tone: 2; }
+                        if root.encrypted : NetBadge { label: "Muatan terenkripsi"; tone: 0; }
+                    }
+                }
+                Btn { height: 26px; glyph: @image-url("icons/copy.svg"); label: "Salin HEX"; clicked => { root.copy-hex(); } }
+                Btn { height: 26px; label: "Salin Info"; clicked => { root.copy-summary(); } }
+                Btn { height: 26px; glyph: @image-url("icons/spark.svg"); label: "Tanya AI"; clicked => { root.ask-ai(); } }
+                Rectangle {
+                    width: 28px; height: 26px; border-radius: 6px;
+                    background: cl-ta.has-hover ? C.hover : C.subtle; border-width: 1px; border-color: C.line;
+                    Image { x: 7px; y: 6px; width: 14px; height: 14px; source: @image-url("icons/close.svg"); colorize: C.ink; }
+                    cl-ta := TouchArea { mouse-cursor: pointer; clicked => { root.close(); } }
+                }
+            }
+            if root.notes != "" : Rectangle {
+                height: max(28px, nt.preferred-height + 10px); border-radius: 6px; background: C.subtle; border-width: 1px; border-color: C.line;
+                nt := T { x: 10px; y: 5px; width: parent.width - 20px; text: root.notes; font-size: 10.5px; color: C.muted; wrap: word-wrap; }
             }
             HorizontalLayout {
-                alignment: end; spacing: 8px; height: 32px;
-                Btn { height: 30px; label: "Batal"; clicked => { root.cancel(); } }
-                Btn { height: 30px; label: "Hapus paket saja"; clicked => { root.delete-packets-only(); } }
-                Btn { height: 30px; danger: true; label: "Hapus semua"; clicked => { root.delete-all(); } }
+                vertical-stretch: 1; spacing: 10px;
+                // Left: full dissector tree
+                Rectangle {
+                    horizontal-stretch: 1; background: C.subtle; border-radius: 6px; border-width: 1px; border-color: C.line; clip: true;
+                    VerticalLayout {
+                        padding-left: 8px; padding-right: 8px; padding-top: 6px; padding-bottom: 6px; spacing: 4px;
+                        T { text: "POHON PROTOKOL L2–L7 (KLIK LAPISAN UNTUK BUKA/TUTUP)"; font-size: 9.5px; font-weight: 700; color: C.muted; letter-spacing: 0.5px; }
+                        ScrollView {
+                            vertical-stretch: 1;
+                            VerticalLayout {
+                                padding-right: 4px; spacing: 2px; alignment: start;
+                                for dr in root.dissect-rows : Rectangle {
+                                    height: dr.is-layer ? 24px : 20px;
+                                    border-radius: 4px;
+                                    background: mdr-ta.has-hover ? C.hover : (dr.is-layer ? C.soft : transparent);
+                                    HorizontalLayout {
+                                        padding-left: dr.is-layer ? 6px : 22px; padding-right: 6px;
+                                        spacing: 6px; cross-axis-alignment: center;
+                                        if dr.is-layer : Image {
+                                            width: 12px; height: 12px;
+                                            source: dr.expanded ? @image-url("icons/chevron-down.svg") : @image-url("icons/chevron-right.svg");
+                                            colorize: C.teal;
+                                        }
+                                        T { text: dr.name; font-size: dr.is-layer ? 11px : 10.5px; font-weight: dr.is-layer ? 700 : 500; color: dr.is-layer ? C.ink : C.muted; horizontal-stretch: 0; }
+                                        Mono { text: dr.value; font-size: 10px; color: dr.is-layer ? C.teal : C.ink; horizontal-stretch: 1; overflow: elide; }
+                                    }
+                                    mdr-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            if (dr.is-layer) { root.toggle-layer(dr.id); }
+                                            root.select-row(dr.byte-offset, dr.byte-len);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                // Right: full Hex / ASCII dump (up to 64 KB, top-left aligned)
+                Rectangle {
+                    horizontal-stretch: 1; background: C.subtle; border-radius: 6px; border-width: 1px; border-color: C.line; clip: true;
+                    VerticalLayout {
+                        padding-left: 8px; padding-right: 8px; padding-top: 6px; padding-bottom: 6px; spacing: 4px;
+                        HorizontalLayout {
+                            height: 20px; cross-axis-alignment: center;
+                            T { text: "DUMP HEX / ASCII (DATA LOKAL)"; font-size: 9.5px; font-weight: 700; color: C.muted; letter-spacing: 0.5px; horizontal-stretch: 1; }
+                            if root.byte-range != "" : Mono { text: root.byte-range; font-size: 9.5px; color: C.teal; }
+                            if root.hex-truncated : Btn { height: 20px; label: "Muat s.d. 64 KB"; clicked => { root.load-full-hex(); } }
+                        }
+                        ScrollView {
+                            vertical-stretch: 1;
+                            VerticalLayout {
+                                alignment: start; padding-top: 2px; padding-bottom: 4px;
+                                Mono {
+                                    text: root.hex-dump;
+                                    font-size: 9.5px; color: C.ink; wrap: no-wrap;
+                                    horizontal-alignment: left; vertical-alignment: top;
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

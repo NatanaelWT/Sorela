@@ -782,6 +782,21 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
             78 => {
                 snapshot(&ui, "v30-net-consent-modal");
                 ui.invoke_net_cancel_consent();
+                assert!(!ui.get_net_consent_open());
+                let before=ui.get_net_active_count();
+                ui.invoke_net_request_consent("conn-hpb-sim".into());
+                assert!(ui.get_net_consent_open());
+                ui.invoke_net_confirm_consent();
+                assert!(!ui.get_net_consent_open());
+                assert_eq!(ui.get_net_active_count(),before+1);
+                let granted=ui.get_net_clients().row_data(1).unwrap();
+                assert!(granted.authorized && granted.recording);
+                assert!(state.borrow().net.list_history().iter().any(|s|s.connection_id=="conn-hpb-sim" && s.ended_at.is_none()));
+                snapshot(&ui, "v311-net-consent-granted");
+                ui.invoke_net_revoke_client("conn-hpb-sim".into());
+                assert_eq!(ui.get_net_active_count(),before);
+                assert!(!ui.get_net_clients().row_data(1).unwrap().authorized);
+                assert!(state.borrow().net.list_history().iter().any(|s|s.connection_id=="conn-hpb-sim" && s.ended_at.is_some()));
                 ui.set_net_tab(5);
                 let pkts = ui.get_net_packets();
                 assert!(pkts.row_count() >= 1);
@@ -805,7 +820,7 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
             82 => {
                 assert_eq!(ui.get_net_hotspot_from().as_str(), "36.0 MB");
                 assert_eq!(ui.get_net_hotspot_to().as_str(), "480.0 MB");
-                assert!(ui.get_net_hotspot_since().starts_with("Gabungan sejak "));
+                assert!(ui.get_net_hotspot_since().starts_with("Sejak "));
                 snapshot(&ui, "v30-net-hotspot-dark-940");
                 ui.set_net_tab(4);
             }
@@ -858,6 +873,123 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
             }
             90 => {
                 snapshot(&ui, "v311-home-dark-1600");
+                // v0.32.0 Jaringan Overhaul QA (multi-size dark & light + protocol filters + pagination + dissector)
+                ui.invoke_navigate(16);
+                ui.set_net_tab(0);
+                ui.window().set_size(slint::LogicalSize::new(1600., 900.));
+                ui.invoke_set_theme_mode(0);
+            }
+            91 => {
+                snapshot(&ui, "v32-net-summary-1600-light");
+                ui.invoke_set_theme_mode(1);
+                ui.window().set_size(slint::LogicalSize::new(1280., 720.));
+                ui.set_net_tab(0);
+            }
+            92 => {
+                snapshot(&ui, "v32-net-summary-1280-dark");
+                ui.window().set_size(slint::LogicalSize::new(940., 644.));
+                ui.set_net_tab(0);
+            }
+            93 => {
+                snapshot(&ui, "v32-net-summary-940-dark");
+                ui.window().set_size(slint::LogicalSize::new(1280., 720.));
+                ui.set_net_tab(1);
+            }
+            94 => {
+                snapshot(&ui, "v32-net-flows-1280-dark");
+                ui.invoke_set_theme_mode(0);
+                ui.set_net_tab(2);
+            }
+            95 => {
+                snapshot(&ui, "v32-net-hotspot-1280-light");
+                ui.invoke_set_theme_mode(1);
+                ui.window().set_size(slint::LogicalSize::new(940., 644.));
+                ui.set_net_tab(3);
+            }
+            96 => {
+                snapshot(&ui, "v32-net-devices-940-dark");
+                ui.window().set_size(slint::LogicalSize::new(1280., 720.));
+                ui.set_net_tab(4);
+            }
+            97 => {
+                snapshot(&ui, "v32-net-domains-1280-dark");
+                ui.set_net_tab(5);
+                // Verify initial lazy page cap + total >= 140 + cursor load_more works!
+                assert!(ui.get_net_packets_total() >= 140, "expected >=140 seeded packets, got {}", ui.get_net_packets_total());
+                assert!(ui.get_net_packets().row_count() <= 50, "expected lazy initial page <=50");
+                assert!(ui.get_net_packets_has_more());
+                let before = ui.get_net_packets().row_count();
+                ui.invoke_net_load_more(5);
+                assert!(ui.get_net_packets().row_count() > before, "load_more must append packets");
+                // Verify protocol filtering (HTTPS, HTTPS+HTTP multi-select, ARP)
+                ui.invoke_net_toggle_proto_filter("HTTPS".into());
+                assert!(ui.get_net_packets().row_count() >= 1);
+                for i in 0..ui.get_net_packets().row_count() {
+                    assert_eq!(ui.get_net_packets().row_data(i).unwrap().app_proto.as_str(), "HTTPS");
+                }
+                ui.invoke_net_toggle_proto_filter("HTTP".into());
+                let mut saw_http = false;
+                let mut saw_https = false;
+                for i in 0..ui.get_net_packets().row_count() {
+                    match ui.get_net_packets().row_data(i).unwrap().app_proto.as_str() {
+                        "HTTP" => saw_http = true,
+                        "HTTPS" => saw_https = true,
+                        _ => {}
+                    }
+                }
+                assert!(saw_http && saw_https, "multi-select HTTP+HTTPS must include both");
+                // Select an HTTP packet to verify Cookie/Authorization masking in dissector tree!
+                let http_id = (0..ui.get_net_packets().row_count())
+                    .filter_map(|i| ui.get_net_packets().row_data(i))
+                    .find(|p| p.app_proto.as_str() == "HTTP")
+                    .unwrap()
+                    .id;
+                ui.invoke_net_select_packet(http_id);
+                let mut saw_masked = false;
+                for i in 0..ui.get_net_dissect_rows().row_count() {
+                    let row = ui.get_net_dissect_rows().row_data(i).unwrap();
+                    assert!(!row.value.contains("rahasia123"), "Cookie secret leaked into UI tree!");
+                    assert!(!row.value.contains("secret999"), "Authorization secret leaked into UI tree!");
+                    if row.value.contains("disembunyikan") || row.value.contains("***") || row.value.contains("tersamarkan") {
+                        saw_masked = true;
+                    }
+                }
+                assert!(saw_masked, "expected masked HTTP sensitive header in dissector tree");
+            }
+            98 => {
+                snapshot(&ui, "v32-net-packets-http-1280-dark");
+                ui.set_net_proto_popover_open(true);
+            }
+            99 => {
+                snapshot(&ui, "v32-net-packets-popover-1280-dark");
+                ui.set_net_proto_popover_open(false);
+                ui.invoke_net_reset_filters();
+                ui.invoke_net_toggle_proto_filter("ARP".into());
+                assert!(ui.get_net_packets().row_count() >= 1);
+                assert!(!ui.get_net_packets().row_data(0).unwrap().src_mac.is_empty());
+                ui.invoke_net_reset_filters();
+                let pid = ui.get_net_selected_pkt_id();
+                ui.invoke_set_theme_mode(0);
+                ui.invoke_net_open_packet_modal(pid);
+            }
+            100 => {
+                snapshot(&ui, "v32-net-packets-modal-1280-light");
+                ui.invoke_net_close_packet_modal();
+                ui.invoke_set_theme_mode(1);
+                ui.set_net_tab(6);
+            }
+            101 => {
+                snapshot(&ui, "v32-net-history-1280-dark");
+                ui.invoke_net_open_delete();
+            }
+            102 => {
+                snapshot(&ui, "v32-net-delete-modal-dark");
+                ui.invoke_net_delete_cancel();
+                ui.window().set_size(slint::LogicalSize::new(940., 644.));
+                ui.set_net_tab(5);
+            }
+            103 => {
+                snapshot(&ui, "v32-net-packets-940-dark");
                 let a = state.borrow();
                 let saved = Settings::read(&a.dir).unwrap();
                 assert_eq!(saved.windows, a.prefs.windows);
