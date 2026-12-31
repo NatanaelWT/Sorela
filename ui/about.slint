@@ -34,421 +34,447 @@ component SoftBadge inherits Rectangle {
     }
 }
 
+component AboutBrandBca inherits VerticalLayout {
+    in property <string> app-version: "0.31.1";
+    in property <bool> narrow: false;
+    callback copy-bca();
+    callback open-github();
+
+    horizontal-stretch: 1;
+    spacing: root.narrow ? 12px : 14px;
+
+    // Card 1: Brand Hero & Creator Profile
+    Panel {
+        border-radius: 12px;
+        clip: true;
+        background: C.dark
+            ? @linear-gradient(140deg, #0d221f 0%, #121819 48%, #131618 100%)
+            : @linear-gradient(140deg, #e7f5f1 0%, #f7fbfa 52%, #ffffff 100%);
+        border-color: C.dark ? #23403b : #c6ded8;
+        height: hero-col.preferred-height;
+        preferred-height: hero-col.preferred-height;
+
+        // Top subtle teal accent hairline
+        Rectangle {
+            x: 0px; y: 0px; width: parent.width; height: 2px;
+            background: @linear-gradient(90deg, C.teal 0%, #4eb9a244 65%, transparent 100%);
+        }
+
+        hero-col := VerticalLayout {
+            x: 0px; y: 0px; width: parent.width;
+            padding: root.narrow ? 16px : 20px;
+            spacing: root.narrow ? 12px : 14px; alignment: start;
+
+            // Brand lockup
+            HorizontalLayout {
+                spacing: 14px; cross-axis-alignment: center;
+                Rectangle {
+                    width: 52px; height: 52px; border-radius: 14px;
+                    background: C.dark ? #112a26 : #ffffff;
+                    border-width: 1px;
+                    border-color: C.dark ? #2c665b : #b7d7cf;
+                    Image {
+                        x: 8px; y: 8px; width: 36px; height: 36px;
+                        source: @image-url("brand.svg");
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1; spacing: 3px; alignment: center;
+                    HorizontalLayout {
+                        spacing: 8px; cross-axis-alignment: center; alignment: start;
+                        T {
+                            text: "Sorela";
+                            font-family: "Segoe UI Variable Display";
+                            font-size: 22px; font-weight: 700; letter-spacing: -0.3px;
+                        }
+                        SoftBadge {
+                            label: "v" + root.app-version;
+                            fg: C.teal; bg: C.pale;
+                            bd: C.dark ? #2f6b5f : #a8d5ca;
+                        }
+                        SoftBadge {
+                            label: "Windows x64";
+                            fg: C.muted; bg: C.subtle; bd: C.line;
+                        }
+                    }
+                    T {
+                        text: "Ruang kerja tenang untuk fokus, jendela, audio, disk, dan AI.";
+                        font-size: 12px; color: C.muted; wrap: word-wrap;
+                    }
+                }
+            }
+
+            // Creator profile strip
+            Rectangle {
+                height: 60px;
+                border-radius: 10px;
+                background: C.dark ? #0e1314cc : #ffffffd8;
+                border-width: 1px; border-color: C.line;
+                cr-row := HorizontalLayout {
+                    x: 12px; y: 0px; width: parent.width - 24px; height: parent.height;
+                    spacing: 12px; cross-axis-alignment: center;
+                    Rectangle {
+                        width: 40px; height: 40px; border-radius: 11px;
+                        background: @linear-gradient(135deg, #1b8772 0%, #0f5f50 100%);
+                        T {
+                            x: 0px; y: 0px; width: parent.width; height: parent.height;
+                            text: "NW"; font-size: 13.5px; font-weight: 700;
+                            color: #ffffff; horizontal-alignment: center; vertical-alignment: center;
+                        }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1; min-width: 0px; spacing: 1px; alignment: center;
+                        T {
+                            text: "Natanael Wijaya Tiono";
+                            font-size: 13px; font-weight: 650; color: C.ink;
+                        }
+                        T {
+                            text: "Pembuat & Pengembang · Surabaya, Indonesia";
+                            font-size: 11px; color: C.muted; overflow: elide;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center; horizontal-stretch: 0;
+                        Btn {
+                            height: 30px;
+                            label: "Buka GitHub";
+                            glyph: @image-url("icons/launch.svg");
+                            clicked => { root.open-github(); }
+                        }
+                    }
+                }
+            }
+
+            // 2-column Tech Stack + Global Shortcuts
+            HorizontalLayout {
+                spacing: 10px;
+                // Tech Stack mini-card
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 9px;
+                    background: C.dark ? #0f1315 : C.subtle;
+                    border-width: 1px; border-color: C.line;
+                    height: max(tech-col.preferred-height + 20px, key-col.preferred-height + 20px);
+                    tech-col := VerticalLayout {
+                        x: 12px; y: 10px; width: parent.width - 24px;
+                        spacing: 7px; alignment: start;
+                        T {
+                            text: "TEKNOLOGI";
+                            font-size: 9px; font-weight: 700; letter-spacing: 0.9px; color: C.muted;
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            TechPill { label: "Rust"; }
+                            TechPill { label: "Slint"; }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            TechPill { label: "SQLite"; }
+                            TechPill { label: "Win32"; }
+                        }
+                    }
+                }
+
+                // Global Shortcuts mini-card
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 9px;
+                    background: C.dark ? #0f1315 : C.subtle;
+                    border-width: 1px; border-color: C.line;
+                    height: max(tech-col.preferred-height + 20px, key-col.preferred-height + 20px);
+                    key-col := VerticalLayout {
+                        x: 12px; y: 10px; width: parent.width - 24px;
+                        spacing: 7px; alignment: start;
+                        T {
+                            text: "PINTASAN GLOBAL";
+                            font-size: 9px; font-weight: 700; letter-spacing: 0.9px; color: C.muted;
+                        }
+                        HorizontalLayout {
+                            height: 24px; spacing: 5px; cross-axis-alignment: center;
+                            Keycap { label: "Alt"; }
+                            T { text: "+"; font-size: 10.5px; color: C.muted; }
+                            Keycap { label: "Q"; }
+                            T {
+                                text: "AI Island"; font-size: 11px; color: C.muted;
+                                horizontal-stretch: 1; horizontal-alignment: right;
+                            }
+                        }
+                        HorizontalLayout {
+                            height: 24px; spacing: 5px; cross-axis-alignment: center;
+                            Keycap { label: "Win"; }
+                            T { text: "+"; font-size: 10.5px; color: C.muted; }
+                            Keycap { label: "T"; }
+                            T {
+                                text: "Pin Jendela"; font-size: 11px; color: C.muted;
+                                horizontal-stretch: 1; horizontal-alignment: right;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Card 2: Warm Voluntary Support & Virtual BCA Card
+    Panel {
+        border-radius: 12px;
+        clip: true;
+        background: C.dark
+            ? @linear-gradient(145deg, #211910 0%, #141618 45%, #121517 100%)
+            : @linear-gradient(145deg, #fef5e7 0%, #fffdf8 50%, #ffffff 100%);
+        border-color: C.dark ? #473620 : #ecd2aa;
+        height: bca-col.preferred-height;
+        preferred-height: bca-col.preferred-height;
+
+        // Warm top amber accent line
+        Rectangle {
+            x: 0px; y: 0px; width: parent.width; height: 2px;
+            background: @linear-gradient(90deg, C.amber 0%, #f0b36a44 65%, transparent 100%);
+        }
+
+        bca-col := VerticalLayout {
+            x: 0px; y: 0px; width: parent.width;
+            padding: root.narrow ? 16px : 20px;
+            spacing: root.narrow ? 10px : 12px; alignment: start;
+
+            HorizontalLayout {
+                spacing: 8px; cross-axis-alignment: center;
+                Rectangle { width: 6px; height: 6px; border-radius: 3px; background: C.amber; }
+                T {
+                    text: "DUKUNGAN SUKARELA";
+                    font-size: 9.5px; font-weight: 700; letter-spacing: 1px;
+                    color: C.amber-fg; horizontal-stretch: 1;
+                }
+                SoftBadge {
+                    label: "Gratis & Mandiri";
+                    fg: C.amber-fg;
+                    bg: C.dark ? #2d2214 : #fdf0da;
+                    bd: C.dark ? #543e22 : #ebd0a4;
+                }
+            }
+
+            T {
+                text: "Sorela gratis dan tanpa iklan. Dukunganmu sangat berarti untuk pengembangan berikutnya.";
+                font-size: 11.8px; color: C.muted; wrap: word-wrap;
+            }
+
+            // Virtual BCA Bank Card
+            Rectangle {
+                border-radius: 11px;
+                background: C.dark
+                    ? @linear-gradient(135deg, #102030 0%, #11181e 100%)
+                    : @linear-gradient(135deg, #eef5fc 0%, #f8fbff 100%);
+                border-width: 1px;
+                border-color: C.dark ? #24435c : #bfd5eb;
+                height: bc-inner.preferred-height;
+                clip: true;
+
+                // Subtle diagonal decorative arc glow
+                Rectangle {
+                    x: parent.width - 130px; y: -56px;
+                    width: 160px; height: 160px; border-radius: 80px;
+                    background: C.dark ? #3b82f60d : #1d4ed80b;
+                }
+
+                bc-inner := VerticalLayout {
+                    x: 0px; y: 0px; width: parent.width;
+                    padding-left: 16px; padding-right: 16px;
+                    padding-top: root.narrow ? 12px : 14px;
+                    padding-bottom: root.narrow ? 12px : 14px;
+                    spacing: root.narrow ? 8px : 10px;
+
+                    HorizontalLayout {
+                        spacing: 8px; cross-axis-alignment: center;
+                        Rectangle {
+                            height: 22px; width: bca-lbl.preferred-width + 16px;
+                            border-radius: 5px;
+                            background: C.dark ? #163959 : #dbeafe;
+                            border-width: 1px;
+                            border-color: C.dark ? #2b6696 : #93c5fd;
+                            bca-lbl := Mono {
+                                x: 0px; y: 0px; width: parent.width; height: parent.height;
+                                text: "BCA"; font-size: 10px; font-weight: 800;
+                                color: C.dark ? #7cc4fa : #1e40af;
+                                horizontal-alignment: center; vertical-alignment: center;
+                            }
+                        }
+                        T {
+                            text: "Bank Central Asia";
+                            font-size: 11px; font-weight: 600;
+                            color: C.dark ? #9cb6cb : #475569;
+                            horizontal-stretch: 1;
+                        }
+                        T {
+                            text: "Transfer Bank";
+                            font-size: 10px; color: C.muted;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px; cross-axis-alignment: center;
+                        Mono {
+                            text: "8221422554";
+                            font-size: root.narrow ? 22px : 24px;
+                            font-weight: 700; letter-spacing: 1.4px;
+                            color: C.dark ? #e9f5f2 : #0f172a;
+                            horizontal-stretch: 1;
+                        }
+                        Btn {
+                            height: 32px; primary: true;
+                            label: "Salin Nomor";
+                            glyph: @image-url("icons/copy.svg");
+                            clicked => { root.copy-bca(); }
+                        }
+                    }
+
+                    Rectangle { height: 1px; background: C.dark ? #233b4e : #d2e1f0; }
+
+                    HorizontalLayout {
+                        spacing: 6px; cross-axis-alignment: center;
+                        T { text: "Atas nama"; font-size: 10.5px; color: C.muted; }
+                        T {
+                            text: "Natanael Wijaya Tiono";
+                            font-size: 11.5px; font-weight: 650; color: C.ink;
+                            horizontal-stretch: 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component AboutQrisCard inherits Panel {
+    in property <bool> narrow: false;
+    border-radius: 12px;
+    clip: true;
+    border-color: C.dark ? #283635 : #cbd5e1;
+    background: C.dark
+        ? @linear-gradient(180deg, #131c1b 0%, #121517 100%)
+        : @linear-gradient(180deg, #f3f9f7 0%, #ffffff 100%);
+    preferred-height: qr-col.preferred-height;
+
+    Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: 2px;
+        background: @linear-gradient(90deg, C.teal 0%, #4eb9a244 100%);
+    }
+
+    qr-col := VerticalLayout {
+        x: 0px; y: 0px; width: parent.width;
+        padding: 18px;
+        spacing: 10px; alignment: center;
+
+        HorizontalLayout {
+            height: 20px; cross-axis-alignment: center;
+            T {
+                text: "SCAN QRIS";
+                font-size: 9.5px; font-weight: 700; letter-spacing: 1px;
+                color: C.ink; horizontal-stretch: 1;
+            }
+            SoftBadge {
+                label: "Bank & E-Wallet";
+                fg: C.teal; bg: C.pale;
+                bd: C.dark ? #2f6b5f : #a8d5ca;
+            }
+        }
+
+        // Pure-white square framed QR code (cropped clean, always scannable)
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                property <length> qr-sz: root.narrow ? 236px : 268px;
+                width: self.qr-sz;
+                height: self.qr-sz;
+                border-radius: 14px;
+                background: #ffffff;
+                border-width: 1px;
+                border-color: C.dark ? #2c383b : #b6c4d4;
+                drop-shadow-blur: 14px;
+                drop-shadow-offset-y: 4px;
+                drop-shadow-color: C.dark ? #00000055 : #0f172a18;
+                clip: true;
+
+                Image {
+                    x: 2px; y: 2px;
+                    width: parent.width - 4px;
+                    height: parent.height - 4px;
+                    source: @image-url("assets/qris-natanael.png");
+                    image-fit: contain;
+                }
+            }
+        }
+
+        VerticalLayout {
+            spacing: 4px; alignment: center;
+            T {
+                text: "NATANAEL WT, SURABAYA";
+                font-size: 12px; font-weight: 700;
+                color: C.ink; horizontal-alignment: center;
+            }
+            HorizontalLayout {
+                alignment: center;
+                SoftBadge {
+                    label: "NMID: ID1024325457165";
+                    fg: C.muted; bg: C.subtle; bd: C.line;
+                }
+            }
+        }
+
+        T {
+            text: "Dukung lewat m-Banking, GoPay, OVO, DANA, atau ShopeePay.";
+            font-size: 10.5px; color: C.muted;
+            horizontal-alignment: center; wrap: word-wrap;
+        }
+    }
+}
+
 export component AboutPanel inherits ScrollView {
-    in property <string> app-version: "0.28.3";
+    in property <string> app-version: "0.31.1";
     callback copy-bca();
     callback open-github();
 
     property <bool> narrow: root.width < 860px;
 
     content-width: root.width;
-    content-height: max(root.visible-height, body.preferred-height + (root.narrow ? 12px : 24px));
+    content-height: max(root.visible-height, body.preferred-height + 24px);
 
     stage := Rectangle {
         x: 0px; y: 0px;
         width: parent.width;
-        height: max(root.visible-height, body.preferred-height + (root.narrow ? 12px : 24px));
+        height: max(root.visible-height, body.preferred-height + 24px);
 
         body := VerticalLayout {
             x: max(0px, (parent.width - self.width) / 2);
-            y: max(4px, (parent.height - self.height) / 2);
-            width: min(960px, parent.width - 8px);
+            y: body.preferred-height + 24px < parent.height ? (parent.height - self.height) / 2 : 12px;
+            width: root.narrow ? min(640px, parent.width - 16px) : min(960px, parent.width - 8px);
             height: self.preferred-height;
-            spacing: root.narrow ? 10px : 14px;
+            spacing: root.narrow ? 12px : 14px;
             alignment: center;
 
-            // Main balanced 2-column showcase
-            HorizontalLayout {
+            // Side-by-side on wide displays; clean single-column stack on narrow windows
+            if !root.narrow : HorizontalLayout {
                 spacing: 14px;
-
-                // ── LEFT COLUMN: Hero Brand + Creator + Warm BCA Card ──
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    spacing: root.narrow ? 10px : 14px;
-
-                    // Card 1: Brand Hero & Creator Profile
-                    Panel {
-                        border-radius: 12px;
-                        clip: true;
-                        background: C.dark
-                            ? @linear-gradient(140deg, #0d221f 0%, #121819 48%, #131618 100%)
-                            : @linear-gradient(140deg, #e7f5f1 0%, #f7fbfa 52%, #ffffff 100%);
-                        border-color: C.dark ? #23403b : #c6ded8;
-                        height: hero-col.preferred-height;
-                        preferred-height: hero-col.preferred-height;
-
-                        // Top subtle teal accent hairline
-                        Rectangle {
-                            x: 0px; y: 0px; width: parent.width; height: 2px;
-                            background: @linear-gradient(90deg, C.teal 0%, #4eb9a244 65%, transparent 100%);
-                        }
-
-                        hero-col := VerticalLayout {
-                            x: 0px; y: 0px; width: parent.width;
-                            padding: root.narrow ? 14px : 20px;
-                            spacing: root.narrow ? 10px : 14px; alignment: start;
-
-                            // Brand lockup
-                            HorizontalLayout {
-                                spacing: 14px; cross-axis-alignment: center;
-                                Rectangle {
-                                    width: 52px; height: 52px; border-radius: 14px;
-                                    background: C.dark ? #112a26 : #ffffff;
-                                    border-width: 1px;
-                                    border-color: C.dark ? #2c665b : #b7d7cf;
-                                    Image {
-                                        x: 8px; y: 8px; width: 36px; height: 36px;
-                                        source: @image-url("brand.svg");
-                                    }
-                                }
-                                VerticalLayout {
-                                    horizontal-stretch: 1; spacing: 3px; alignment: center;
-                                    HorizontalLayout {
-                                        spacing: 8px; cross-axis-alignment: center; alignment: start;
-                                        T {
-                                            text: "Sorela";
-                                            font-family: "Segoe UI Variable Display";
-                                            font-size: 22px; font-weight: 700; letter-spacing: -0.3px;
-                                        }
-                                        SoftBadge {
-                                            label: "v" + root.app-version;
-                                            fg: C.teal; bg: C.pale;
-                                            bd: C.dark ? #2f6b5f : #a8d5ca;
-                                        }
-                                        if !root.narrow : SoftBadge {
-                                            label: "Windows x64";
-                                            fg: C.muted; bg: C.subtle; bd: C.line;
-                                        }
-                                    }
-                                    T {
-                                        text: "Ruang kerja tenang untuk fokus, jendela, audio, disk, dan AI.";
-                                        font-size: 12px; color: C.muted; wrap: word-wrap;
-                                    }
-                                }
-                            }
-
-                            // Creator profile strip
-                            Rectangle {
-                                height: root.narrow ? 56px : 60px;
-                                border-radius: 10px;
-                                background: C.dark ? #0e1314cc : #ffffffd8;
-                                border-width: 1px; border-color: C.line;
-                                cr-row := HorizontalLayout {
-                                    x: 12px; y: 0px; width: parent.width - 24px; height: parent.height;
-                                    spacing: 12px; cross-axis-alignment: center;
-                                    Rectangle {
-                                        width: 40px; height: 40px; border-radius: 11px;
-                                        background: @linear-gradient(135deg, #1b8772 0%, #0f5f50 100%);
-                                        T {
-                                            x: 0px; y: 0px; width: parent.width; height: parent.height;
-                                            text: "NW"; font-size: 13.5px; font-weight: 700;
-                                            color: #ffffff; horizontal-alignment: center; vertical-alignment: center;
-                                        }
-                                    }
-                                    VerticalLayout {
-                                        horizontal-stretch: 1; min-width: 0px; spacing: 1px; alignment: center;
-                                        T {
-                                            text: "Natanael Wijaya Tiono";
-                                            font-size: 13px; font-weight: 650; color: C.ink;
-                                        }
-                                        T {
-                                            text: "Pembuat & Pengembang · Surabaya, Indonesia";
-                                            font-size: 11px; color: C.muted; overflow: elide;
-                                        }
-                                    }
-                                    VerticalLayout {
-                                        alignment: center; horizontal-stretch: 0;
-                                        Btn {
-                                            height: 30px;
-                                            label: root.width < 960px ? "GitHub" : "Buka GitHub";
-                                            glyph: @image-url("icons/launch.svg");
-                                            clicked => { root.open-github(); }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // 2-column Tech Stack + Global Shortcuts
-                            HorizontalLayout {
-                                spacing: 10px;
-                                // Tech Stack mini-card
-                                Rectangle {
-                                    horizontal-stretch: 1;
-                                    border-radius: 9px;
-                                    background: C.dark ? #0f1315 : C.subtle;
-                                    border-width: 1px; border-color: C.line;
-                                    height: max(tech-col.preferred-height + 20px, key-col.preferred-height + 20px);
-                                    tech-col := VerticalLayout {
-                                        x: 12px; y: 10px; width: parent.width - 24px;
-                                        spacing: 7px; alignment: start;
-                                        T {
-                                            text: "TEKNOLOGI";
-                                            font-size: 9px; font-weight: 700; letter-spacing: 0.9px; color: C.muted;
-                                        }
-                                        HorizontalLayout {
-                                            spacing: 6px;
-                                            TechPill { label: "Rust"; }
-                                            TechPill { label: "Slint"; }
-                                        }
-                                        HorizontalLayout {
-                                            spacing: 6px;
-                                            TechPill { label: "SQLite"; }
-                                            TechPill { label: "Win32"; }
-                                        }
-                                    }
-                                }
-
-                                // Global Shortcuts mini-card
-                                Rectangle {
-                                    horizontal-stretch: 1;
-                                    border-radius: 9px;
-                                    background: C.dark ? #0f1315 : C.subtle;
-                                    border-width: 1px; border-color: C.line;
-                                    height: max(tech-col.preferred-height + 20px, key-col.preferred-height + 20px);
-                                    key-col := VerticalLayout {
-                                        x: 12px; y: 10px; width: parent.width - 24px;
-                                        spacing: 7px; alignment: start;
-                                        T {
-                                            text: "PINTASAN GLOBAL";
-                                            font-size: 9px; font-weight: 700; letter-spacing: 0.9px; color: C.muted;
-                                        }
-                                        HorizontalLayout {
-                                            height: 24px; spacing: 4px; cross-axis-alignment: center;
-                                            Keycap { label: "Alt"; }
-                                            T { text: "+"; font-size: 10px; color: C.muted; }
-                                            Keycap { label: "Q"; }
-                                            T {
-                                                text: "AI Island"; font-size: 11px; color: C.muted;
-                                                horizontal-stretch: 1; horizontal-alignment: right;
-                                            }
-                                        }
-                                        HorizontalLayout {
-                                            height: 24px; spacing: 4px; cross-axis-alignment: center;
-                                            Keycap { label: "Win"; }
-                                            T { text: "+"; font-size: 10px; color: C.muted; }
-                                            Keycap { label: "T"; }
-                                            T {
-                                                text: "Pin Jendela"; font-size: 11px; color: C.muted;
-                                                horizontal-stretch: 1; horizontal-alignment: right;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Card 2: Warm Voluntary Support & Virtual BCA Card
-                    Panel {
-                        border-radius: 12px;
-                        clip: true;
-                        background: C.dark
-                            ? @linear-gradient(145deg, #211910 0%, #141618 45%, #121517 100%)
-                            : @linear-gradient(145deg, #fef5e7 0%, #fffdf8 50%, #ffffff 100%);
-                        border-color: C.dark ? #473620 : #ecd2aa;
-                        height: bca-col.preferred-height;
-                        preferred-height: bca-col.preferred-height;
-
-                        // Warm top amber accent line
-                        Rectangle {
-                            x: 0px; y: 0px; width: parent.width; height: 2px;
-                            background: @linear-gradient(90deg, C.amber 0%, #f0b36a44 65%, transparent 100%);
-                        }
-
-                        bca-col := VerticalLayout {
-                            x: 0px; y: 0px; width: parent.width;
-                            padding: root.narrow ? 14px : 20px;
-                            spacing: root.narrow ? 9px : 12px; alignment: start;
-
-                            HorizontalLayout {
-                                spacing: 8px; cross-axis-alignment: center;
-                                Rectangle { width: 6px; height: 6px; border-radius: 3px; background: C.amber; }
-                                T {
-                                    text: "DUKUNGAN SUKARELA";
-                                    font-size: 9.5px; font-weight: 700; letter-spacing: 1px;
-                                    color: C.amber-fg; horizontal-stretch: 1;
-                                }
-                                SoftBadge {
-                                    label: "Gratis & Mandiri";
-                                    fg: C.amber-fg;
-                                    bg: C.dark ? #2d2214 : #fdf0da;
-                                    bd: C.dark ? #543e22 : #ebd0a4;
-                                }
-                            }
-
-                            T {
-                                text: "Sorela gratis dan tanpa iklan. Dukunganmu sangat berarti untuk pengembangan berikutnya.";
-                                font-size: 11.8px; color: C.muted; wrap: word-wrap;
-                            }
-
-                            // Virtual BCA Bank Card
-                            Rectangle {
-                                border-radius: 11px;
-                                background: C.dark
-                                    ? @linear-gradient(135deg, #102030 0%, #11181e 100%)
-                                    : @linear-gradient(135deg, #eef5fc 0%, #f8fbff 100%);
-                                border-width: 1px;
-                                border-color: C.dark ? #24435c : #bfd5eb;
-                                height: bc-inner.preferred-height;
-                                clip: true;
-
-                                // Subtle diagonal decorative arc glow
-                                Rectangle {
-                                    x: parent.width - 130px; y: -56px;
-                                    width: 160px; height: 160px; border-radius: 80px;
-                                    background: C.dark ? #3b82f60d : #1d4ed80b;
-                                }
-
-                                bc-inner := VerticalLayout {
-                                    x: 0px; y: 0px; width: parent.width;
-                                    padding-left: 16px; padding-right: 16px;
-                                    padding-top: root.narrow ? 12px : 14px;
-                                    padding-bottom: root.narrow ? 12px : 14px;
-                                    spacing: root.narrow ? 8px : 10px;
-
-                                    HorizontalLayout {
-                                        spacing: 8px; cross-axis-alignment: center;
-                                        Rectangle {
-                                            height: 22px; width: bca-lbl.preferred-width + 16px;
-                                            border-radius: 5px;
-                                            background: C.dark ? #163959 : #dbeafe;
-                                            border-width: 1px;
-                                            border-color: C.dark ? #2b6696 : #93c5fd;
-                                            bca-lbl := Mono {
-                                                x: 0px; y: 0px; width: parent.width; height: parent.height;
-                                                text: "BCA"; font-size: 10px; font-weight: 800;
-                                                color: C.dark ? #7cc4fa : #1e40af;
-                                                horizontal-alignment: center; vertical-alignment: center;
-                                            }
-                                        }
-                                        T {
-                                            text: "Bank Central Asia";
-                                            font-size: 11px; font-weight: 600;
-                                            color: C.dark ? #9cb6cb : #475569;
-                                            horizontal-stretch: 1;
-                                        }
-                                        T {
-                                            text: "Transfer Bank";
-                                            font-size: 10px; color: C.muted;
-                                        }
-                                    }
-
-                                    HorizontalLayout {
-                                        spacing: 10px; cross-axis-alignment: center;
-                                        Mono {
-                                            text: "8221422554";
-                                            font-size: root.narrow ? 20px : 24px;
-                                            font-weight: 700; letter-spacing: 1.4px;
-                                            color: C.dark ? #e9f5f2 : #0f172a;
-                                            horizontal-stretch: 1;
-                                        }
-                                        Btn {
-                                            height: 32px; primary: true;
-                                            label: root.narrow ? "Salin" : "Salin Nomor";
-                                            glyph: @image-url("icons/copy.svg");
-                                            clicked => { root.copy-bca(); }
-                                        }
-                                    }
-
-                                    Rectangle { height: 1px; background: C.dark ? #233b4e : #d2e1f0; }
-
-                                    HorizontalLayout {
-                                        spacing: 6px; cross-axis-alignment: center;
-                                        T { text: "Atas nama"; font-size: 10.5px; color: C.muted; }
-                                        T {
-                                            text: "Natanael Wijaya Tiono";
-                                            font-size: 11.5px; font-weight: 650; color: C.ink;
-                                            horizontal-stretch: 1;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                AboutBrandBca {
+                    app-version: root.app-version;
+                    narrow: false;
+                    copy-bca => { root.copy-bca(); }
+                    open-github => { root.open-github(); }
                 }
-
-                // ── RIGHT COLUMN: Digital QRIS Merchant Card ──
-                Panel {
-                    width: root.narrow ? 260px : 324px;
-                    border-radius: 12px;
-                    clip: true;
-                    border-color: C.dark ? #283635 : #cbd5e1;
-                    background: C.dark
-                        ? @linear-gradient(180deg, #131c1b 0%, #121517 100%)
-                        : @linear-gradient(180deg, #f3f9f7 0%, #ffffff 100%);
-
-                    Rectangle {
-                        x: 0px; y: 0px; width: parent.width; height: 2px;
-                        background: @linear-gradient(90deg, C.teal 0%, #4eb9a244 100%);
-                    }
-
-                    VerticalLayout {
-                        x: 0px; y: 0px; width: parent.width; height: parent.height;
-                        padding: root.narrow ? 14px : 18px;
-                        spacing: 10px; alignment: center;
-
-                        HorizontalLayout {
-                            height: 20px; cross-axis-alignment: center;
-                            T {
-                                text: "SCAN QRIS";
-                                font-size: 9.5px; font-weight: 700; letter-spacing: 1px;
-                                color: C.ink; horizontal-stretch: 1;
-                            }
-                            SoftBadge {
-                                label: "Bank & E-Wallet";
-                                fg: C.teal; bg: C.pale;
-                                bd: C.dark ? #2f6b5f : #a8d5ca;
-                            }
-                        }
-
-                        // Pure-white square framed QR code (cropped clean, always scannable)
-                        HorizontalLayout {
-                            alignment: center;
-                            Rectangle {
-                                property <length> qr-sz: root.narrow ? 228px : 268px;
-                                width: self.qr-sz;
-                                height: self.qr-sz;
-                                border-radius: 14px;
-                                background: #ffffff;
-                                border-width: 1px;
-                                border-color: C.dark ? #2c383b : #b6c4d4;
-                                drop-shadow-blur: 14px;
-                                drop-shadow-offset-y: 4px;
-                                drop-shadow-color: C.dark ? #00000055 : #0f172a18;
-                                clip: true;
-
-                                Image {
-                                    x: 2px; y: 2px;
-                                    width: parent.width - 4px;
-                                    height: parent.height - 4px;
-                                    source: @image-url("assets/qris-natanael.png");
-                                    image-fit: contain;
-                                }
-                            }
-                        }
-
-                        VerticalLayout {
-                            spacing: 4px; alignment: center;
-                            T {
-                                text: "NATANAEL WT, SURABAYA";
-                                font-size: 12px; font-weight: 700;
-                                color: C.ink; horizontal-alignment: center;
-                            }
-                            HorizontalLayout {
-                                alignment: center;
-                                SoftBadge {
-                                    label: "NMID: ID1024325457165";
-                                    fg: C.muted; bg: C.subtle; bd: C.line;
-                                }
-                            }
-                        }
-
-                        T {
-                            text: "Dukung lewat m-Banking, GoPay, OVO, DANA, atau ShopeePay.";
-                            font-size: 10.5px; color: C.muted;
-                            horizontal-alignment: center; wrap: word-wrap;
-                        }
-                    }
+                AboutQrisCard {
+                    width: 324px;
+                    narrow: false;
+                }
+            }
+            if root.narrow : VerticalLayout {
+                spacing: 12px;
+                AboutBrandBca {
+                    app-version: root.app-version;
+                    narrow: true;
+                    copy-bca => { root.copy-bca(); }
+                    open-github => { root.open-github(); }
+                }
+                AboutQrisCard {
+                    narrow: true;
                 }
             }
 

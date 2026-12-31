@@ -829,6 +829,35 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
             }
             85 => {
                 snapshot(&ui, "v30-ai-privacy-dark-940");
+                ui.invoke_navigate(16);
+                ui.set_net_tab(6);
+            }
+            86 => {
+                snapshot(&ui, "v311-net-history-dark-940");
+                ui.invoke_navigate(12);
+                ui.set_keylog_tab(1);
+            }
+            87 => {
+                snapshot(&ui, "v311-keylog-raw-dark-940");
+                ui.invoke_navigate(11);
+                ui.set_disk_tab(1);
+                ui.set_disk_selected_path("C:\\Users\\kuron\\Documents\\Proyek_Film_Dokumenter_Final_Cut_4K\\video_master.mkv".into());
+                ui.set_disk_selected_size("14.2 GB".into());
+                ui.set_disk_selected_alloc("14.2 GB".into());
+            }
+            88 => {
+                snapshot(&ui, "v311-disk-files-dock-940");
+                ui.invoke_set_theme_mode(0);
+                ui.invoke_navigate(15);
+            }
+            89 => {
+                snapshot(&ui, "v311-about-light-940");
+                ui.invoke_set_theme_mode(1);
+                ui.window().set_size(slint::LogicalSize::new(1600., 900.));
+                ui.invoke_navigate(0);
+            }
+            90 => {
+                snapshot(&ui, "v311-home-dark-1600");
                 let a = state.borrow();
                 let saved = Settings::read(&a.dir).unwrap();
                 assert_eq!(saved.windows, a.prefs.windows);

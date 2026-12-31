@@ -675,6 +675,7 @@ export component NetworkPanel inherits VerticalLayout {
                         T { width: 88px; text: "SUMBER"; font-size: 10px; font-weight: 700; color: C.muted; }
                         T { horizontal-stretch: 1; text: "WAKTU SESI"; font-size: 10px; font-weight: 700; color: C.muted; }
                         T { width: 162px; text: "VOLUME"; font-size: 10px; font-weight: 700; color: C.muted; horizontal-alignment: right; }
+                        Rectangle { width: 12px; }
                         T { width: 128px; text: "PAKET"; font-size: 10px; font-weight: 700; color: C.muted; }
                         T { width: 104px; text: "AKSES"; font-size: 10px; font-weight: 700; color: C.muted; horizontal-alignment: right; }
                     }
@@ -693,6 +694,7 @@ export component NetworkPanel inherits VerticalLayout {
                             T { width: 88px; text: ses.source-label; font-size: 11.5px; font-weight: 600; overflow: elide; }
                             T { horizontal-stretch: 1; text: ses.time-label + " · " + ses.state-label; font-size: 11px; color: C.muted; overflow: elide; }
                             Mono { width: 162px; text: ses.volume-label; font-size: 10.5px; horizontal-alignment: right; }
+                            Rectangle { width: 12px; }
                             HorizontalLayout {
                                 width: 128px; alignment: start; cross-axis-alignment: center;
                                 NetBadge {

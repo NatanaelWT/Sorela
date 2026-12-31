@@ -38,10 +38,10 @@ component ToolBtn inherits Rectangle {
     width: label == "" ? max(26px, root.min-w) : max(root.min-w, lbl.preferred-width + (root.has-glyph ? 18px : 0px) + 14px);
     horizontal-stretch: 0;
     border-radius: 5px;
-    opacity: root.enabled ? 1.0 : 0.6;
+    opacity: root.enabled ? 1.0 : 0.48;
     background: root.active ? C.pale : (ta.has-hover && root.enabled ? C.hover : C.surface);
     border-width: 1px;
-    border-color: root.active ? C.teal : C.line;
+    border-color: root.active ? C.teal : (root.enabled ? (C.dark ? #36414b : #cbd5e1) : C.line);
 
     HorizontalLayout {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
@@ -368,7 +368,7 @@ export component RichNoteModal inherits Rectangle {
                                 // TEXT / HEADING / BULLET / CHECKLIST BLOCK
                                 txt-row := HorizontalLayout {
                                     visible: !parent.is-media;
-                                    x: 10px; y: 5px; width: parent.width - 20px;
+                                    x: 14px; y: 5px; width: parent.width - 24px;
                                     spacing: 8px; cross-axis-alignment: center;
 
                                     if blk.kind == 3 : T {
@@ -727,7 +727,7 @@ export component VaultPasswordModal inherits Rectangle {
             padding: 22px; spacing: 12px;
 
             HorizontalLayout {
-                spacing: 10px; cross-axis-alignment: center;
+                spacing: 10px; cross-axis-alignment: start;
                 Rectangle {
                     width: 36px; height: 36px; border-radius: 10px;
                     background: C.amber-bg; border-width: 1px; border-color: C.amber;
@@ -745,6 +745,12 @@ export component VaultPasswordModal inherits Rectangle {
                             (root.mode == 2 ? "Masukkan password untuk mengakses catatan di dalam Vault." :
                             "Masukkan password lama dan password baru (minimal 4 karakter).");
                     }
+                }
+                Btn {
+                    width: 26px; height: 26px; quiet: true;
+                    glyph: @image-url("icons/close.svg");
+                    accessible-label: "Tutup";
+                    clicked => { root.cancel(); }
                 }
             }
 
@@ -797,6 +803,7 @@ export component VaultPasswordModal inherits Rectangle {
                 text: root.error-text; color: C.coral; font-size: 11.5px; wrap: word-wrap;
             }
 
+            Rectangle { height: 4px; }
             HorizontalLayout {
                 height: 32px; spacing: 8px; alignment: end;
                 Btn { height: 30px; label: "Batal"; clicked => { root.cancel(); } }

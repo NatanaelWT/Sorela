@@ -151,12 +151,12 @@ component MiniMetric inherits Rectangle {
     in property <bool> net;
     in property <bool> active-net;
     in property <color> accent: #4eb9a2;
-    height: 24px;
+    height: 25px;
     horizontal-stretch: net ? 1.5 : 1.0;
     background: transparent;
 
     HorizontalLayout {
-        x: 0px; y: 2px; width: parent.width; height: 15px;
+        x: 0px; y: 1px; width: parent.width; height: 15px;
         spacing: 3px; cross-axis-alignment: center; alignment: center;
         Rectangle {
             width: 4px; height: 4px; border-radius: 2px;
@@ -178,7 +178,7 @@ component MiniMetric inherits Rectangle {
     }
     // Animated micro usage bar tucked neatly underneath each metric
     Rectangle {
-        x: 6px; y: 20px; width: parent.width - 12px; height: 2px;
+        x: 6px; y: 19px; width: parent.width - 12px; height: 2px;
         border-radius: 1px; background: #1d2223; clip: true;
         Rectangle {
             x: 0px; y: 0px; height: parent.height; border-radius: 1px;
@@ -246,7 +246,7 @@ export component IslandWindow inherits Window {
     background: #070809;
     width: root.edge-w;
     height: root.mode == 2 ? 292px :
-        root.alert-active ? (root.alert-kind == 3 ? 36px : 44px) : 28px;
+        root.alert-active ? (root.alert-kind == 3 ? 36px : 52px) : 28px;
     property <length> bar-h: 28px;
     property <length> pill-w: root.mode == 2 ? 468px :
         root.alert-active ? (root.alert-kind == 3 ? 332px : 416px) : 468px;
@@ -440,7 +440,7 @@ export component IslandWindow inherits Window {
         // RIGHT WING: typing WPM chip (active) + SMTC media / smart contextual slot + optional audio dot + clock
         HorizontalLayout {
             x: parent.width - self.width - 10px; y: 0px; height: 28px;
-            spacing: 4px; cross-axis-alignment: center; alignment: end;
+            spacing: 7px; cross-axis-alignment: center; alignment: end;
             if root.keylogger-enabled && root.keylogger-actively-typing && root.keylogger-wpm-short != "" : Rectangle {
                 height: 20px; width: wpm-row.preferred-width + 12px;
                 border-radius: 5px;
@@ -534,7 +534,7 @@ export component IslandWindow inherits Window {
                 background: root.audio-all-muted ? #ee886f : #61c9b2;
             }
             if (root.show-media && root.media-has-session) || root.audio-on || root.right-slot-text != "" : Rectangle {
-                width: 1px; height: 12px; background: #1d2223;
+                width: 1px; height: 12px; background: #262e30;
             }
             Text {
                 text: root.clock-text;
@@ -607,6 +607,9 @@ export component IslandWindow inherits Window {
             opacity: root.mode == 1 ? 1.0 : 0.0;
             animate opacity { duration: 180ms; easing: ease-out; }
             PulseDot { dot-color: root.beacon-color; pulse-on: root.pulse-on; core: 5px; }
+            Rectangle { width: 4px; }
+            Rectangle { width: 1px; height: 12px; background: #262e30; }
+            Rectangle { width: 2px; }
             MiniMetric { label: "CPU"; value: root.cpu-pct + "%"; ratio: root.cpu-pct / 100.0; pct: root.cpu-pct; accent: #4eb9a2; }
             Rectangle { width: 1px; height: 12px; background: #1c2122; }
             MiniMetric { label: "RAM"; value: root.ram-pct + "%"; ratio: root.ram-pct / 100.0; pct: root.ram-pct; accent: #a78bfa; }
@@ -670,7 +673,7 @@ export component IslandWindow inherits Window {
                     }
                     Text {
                         text: root.alert-kind == 2 ? "Pembaruan tersedia" : "Pengingat jatuh tempo";
-                        font-size: 9.5px; color: #8b95a2;
+                        font-size: 9.5px; color: #b5bfc9;
                         overflow: elide; vertical-alignment: center;
                     }
                 }
@@ -781,8 +784,8 @@ export component IslandWindow inherits Window {
                 }
                 Rectangle {
                     vertical-stretch: 1;
-                    min-height: 82px;
-                    max-height: 118px;
+                    min-height: 92px;
+                    max-height: 132px;
                     border-radius: 8px; background: #101415;
                     border-width: 1px; border-color: #1c2223; clip: true;
                     VerticalLayout {
@@ -794,7 +797,7 @@ export component IslandWindow inherits Window {
                             ScrollView {
                                 x: 0px; y: 0px; width: parent.width; height: parent.height;
                                 VerticalLayout {
-                                    padding-right: 6px; padding-bottom: 12px; alignment: start;
+                                    padding-right: 6px; padding-bottom: 6px; alignment: start;
                                     Text {
                                         text: root.ai-busy ? "Asisten AI sedang memproses perintah…" :
                                             (root.ai-quick-reply == "" ? "Siap menjalankan perintah di Sorela." : root.ai-quick-reply);
@@ -803,10 +806,6 @@ export component IslandWindow inherits Window {
                                         wrap: word-wrap;
                                     }
                                 }
-                            }
-                            if !root.ai-busy && root.ai-quick-reply != "" : Rectangle {
-                                x: 0px; y: parent.height - 14px; width: parent.width - 8px; height: 14px;
-                                background: @linear-gradient(180deg, #10141500 0%, #101415 100%);
                             }
                         }
                         Rectangle { height: 1px; background: #1b2223; }
@@ -826,11 +825,23 @@ export component IslandWindow inherits Window {
             if !root.ai-quick-open && root.focus-running && root.show-media && root.media-has-session : VerticalLayout {
                 vertical-stretch: 1; spacing: 9px; alignment: center;
                 HorizontalLayout {
-                    height: 48px; spacing: 10px; cross-axis-alignment: center;
+                    height: 52px; spacing: 10px; cross-axis-alignment: center;
                     VerticalLayout {
-                        horizontal-stretch: 1; alignment: center; spacing: 4px;
+                        horizontal-stretch: 1; alignment: center; spacing: 2px;
+                        HorizontalLayout {
+                            spacing: 6px; cross-axis-alignment: center;
+                            Text {
+                                text: root.focus-target-reached ? "TARGET TERCAPAI" : "WAKTU KERJA";
+                                font-size: 8.5px; font-weight: 700; letter-spacing: 1.0px;
+                                color: root.focus-target-reached ? #61c9b2 : #f0b36a;
+                            }
+                            if root.focus-target-label != "" : Text {
+                                text: "· Target " + root.focus-target-label;
+                                font-size: 9px; font-weight: 500; color: #929c99;
+                            }
+                        }
                         Text {
-                            text: root.timer; font-family: "Cascadia Mono"; font-size: 24px; font-weight: 600;
+                            text: root.timer; font-family: "Cascadia Mono"; font-size: 22px; font-weight: 600;
                             color: #ffffff;
                         }
                         Rectangle {

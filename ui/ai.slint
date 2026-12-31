@@ -192,7 +192,7 @@ export component AiPanel inherits Rectangle {
     property <length> pane-gap: 12px;
     property <length> rail-w: root.width < 920px ? 184px : (root.width < 1100px ? 208px : 238px);
     property <bool> insp-overlay: root.width < 1060px;
-    property <length> insp-w: root.inspector-open ? min(268px, max(224px, root.width - 64px)) : 0px;
+    property <length> insp-w: root.inspector-open ? min(root.insp-overlay ? 296px : 268px, max(228px, root.width - 48px)) : 0px;
     property <length> center-x: root.rail-w + root.pane-gap;
     property <length> center-w: max(280px, root.width - root.center-x - (root.inspector-open && !root.insp-overlay ? root.insp-w + root.pane-gap : 0px));
     property <color> ctx-color: root.ctx-pct >= 85 ? C.coral : (root.ctx-pct >= 60 ? C.amber : C.teal);
@@ -418,8 +418,8 @@ export component AiPanel inherits Rectangle {
                         text: "Memori diringkas (" + root.summary-saved-label + ") · pesan lama tetap tersimpan.";
                         font-size: 10.5px; color: C.muted; horizontal-stretch: 1; overflow: elide;
                     }
-                    Btn { height: 20px; quiet: true; label: "Lihat"; clicked => { root.inspector-open = true; } }
-                    Btn { height: 20px; quiet: true; label: "Reset"; clicked => { root.reset-summary(); } }
+                    Btn { height: 22px; quiet: false; label: "Lihat"; clicked => { root.inspector-open = true; } }
+                    Btn { height: 22px; quiet: false; label: "Reset"; clicked => { root.reset-summary(); } }
                 }
             }
 
@@ -876,12 +876,16 @@ export component AiPanel inherits Rectangle {
     // Overlay backdrop when narrow viewport turns inspector into a floating drawer
     if root.inspector-open && root.insp-overlay : Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
-        background: C.dark ? #00000072 : #0f172a30;
+        background: C.dark ? #000000a8 : #0f172a66;
         TouchArea { clicked => { root.inspector-open = false; } }
     }
     // ─── RIGHT DRAWER: Simplified Detail & Privacy (technical stats collapsed by default) ───
     if root.inspector-open : Panel {
         x: parent.width - root.insp-w; y: 0px; width: root.insp-w; height: parent.height; clip: true;
+        border-color: root.insp-overlay ? (C.dark ? #36414a : #cbd5e1) : C.line;
+        drop-shadow-blur: root.insp-overlay ? 18px : 0px;
+        drop-shadow-color: #00000070;
+        drop-shadow-offset-x: -4px;
         VerticalLayout {
             padding: 12px; spacing: 8px;
             HorizontalLayout {
@@ -948,7 +952,7 @@ export component AiPanel inherits Rectangle {
                                     clicked => { root.compact-session(); }
                                 }
                                 if root.has-summary : Btn {
-                                    height: 24px; quiet: true; label: "Reset";
+                                    height: 24px; quiet: false; label: "Reset";
                                     clicked => { root.reset-summary(); }
                                 }
                             }
@@ -978,7 +982,7 @@ export component AiPanel inherits Rectangle {
                             height: 24px; cross-axis-alignment: center;
                             T { text: "Konfirmasi hapus"; font-size: 11px; color: C.ink; horizontal-stretch: 1; }
                             Btn {
-                                height: 22px; active: root.cfg-confirm-destructive; quiet: !root.cfg-confirm-destructive;
+                                height: 22px; active: root.cfg-confirm-destructive; quiet: false;
                                 label: root.cfg-confirm-destructive ? "Aktif" : "Mati";
                                 clicked => { root.toggle-privacy("confirm"); }
                             }
@@ -987,7 +991,7 @@ export component AiPanel inherits Rectangle {
                             height: 24px; cross-axis-alignment: center;
                             T { text: "Akses Catatan"; font-size: 11px; color: C.ink; horizontal-stretch: 1; }
                             Btn {
-                                height: 22px; active: root.cfg-allow-notes; quiet: !root.cfg-allow-notes;
+                                height: 22px; active: root.cfg-allow-notes; quiet: false;
                                 label: root.cfg-allow-notes ? "Izinkan" : "Tutup";
                                 clicked => { root.toggle-privacy("notes"); }
                             }
@@ -996,7 +1000,7 @@ export component AiPanel inherits Rectangle {
                             height: 24px; cross-axis-alignment: center;
                             T { text: "Akses Ketikan"; font-size: 11px; color: C.ink; horizontal-stretch: 1; }
                             Btn {
-                                height: 22px; active: root.cfg-allow-keylogs; quiet: !root.cfg-allow-keylogs;
+                                height: 22px; active: root.cfg-allow-keylogs; quiet: false;
                                 label: root.cfg-allow-keylogs ? "Izinkan" : "Tutup";
                                 clicked => { root.toggle-privacy("keylogs"); }
                             }
@@ -1005,7 +1009,7 @@ export component AiPanel inherits Rectangle {
                             height: 24px; cross-axis-alignment: center;
                             T { text: "Akses Jaringan (baca)"; font-size: 11px; color: C.ink; horizontal-stretch: 1; }
                             Btn {
-                                height: 22px; active: root.cfg-allow-network; quiet: !root.cfg-allow-network;
+                                height: 22px; active: root.cfg-allow-network; quiet: false;
                                 label: root.cfg-allow-network ? "Izinkan" : "Tutup";
                                 clicked => { root.toggle-privacy("network"); }
                             }

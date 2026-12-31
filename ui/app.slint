@@ -72,7 +72,7 @@ component FocusCard inherits Rectangle {
     fc-wide := HorizontalLayout {
         visible: !root.narrow;
         x: 0px; y: 0px; width: parent.width;
-        padding-left: 18px; padding-right: 18px; padding-top: 14px; padding-bottom: 14px;
+        padding-left: 18px; padding-right: 18px; padding-top: 16px; padding-bottom: 16px;
         spacing: 14px; cross-axis-alignment: center;
         VerticalLayout {
             horizontal-stretch: 1; alignment: center; spacing: 4px;
@@ -194,7 +194,7 @@ component FocusCard inherits Rectangle {
             }
         }
         HorizontalLayout {
-            height: 28px; spacing: 5px;
+            height: 28px; spacing: 5px; cross-axis-alignment: center;
             Btn { height: 28px; quiet: true; label: "-15m"; clicked => { root.command("focus-sub15"); } }
             Btn {
                 height: 28px; accent: true;
@@ -204,6 +204,24 @@ component FocusCard inherits Rectangle {
             }
             Btn { height: 28px; quiet: true; label: "+15m"; clicked => { root.command("focus-add15"); } }
             Rectangle { horizontal-stretch: 1; }
+            for m-idx in [1, 2, 3] : Rectangle {
+                property <string> lbl: m-idx == 1 ? "Hujan" : (m-idx == 2 ? "Brown" : "Angin");
+                height: 22px; width: am-n-lbl.preferred-width + 10px; border-radius: 4px;
+                background: root.ambient-mode == m-idx ? C.pale : (am-n-t.has-hover ? C.hover : C.subtle);
+                border-width: 1px;
+                border-color: root.ambient-mode == m-idx ? C.teal : C.line;
+                am-n-lbl := T {
+                    x: 5px; y: 0px; height: parent.height;
+                    text: parent.lbl; font-size: 9.5px;
+                    font-weight: root.ambient-mode == m-idx ? 650 : 500;
+                    color: root.ambient-mode == m-idx ? C.teal : C.muted;
+                    vertical-alignment: center;
+                }
+                am-n-t := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.set-ambient(root.ambient-mode == m-idx ? 0 : m-idx); }
+                }
+            }
             Btn {
                 height: 28px; width: 28px; quiet: true;
                 glyph: @image-url("icons/settings.svg");
@@ -235,6 +253,7 @@ export component MainWindow inherits Window {
     icon: @image-url("brand.svg");
     preferred-width: 1110px; preferred-height: 742px; min-width: 940px; min-height: 644px;
     default-font-family: "Segoe UI Variable Text"; default-font-size: 13px;
+    property <bool> toast-blocked: root.popup != 0 || root.rich-note-open || root.att-preview-open || root.vault-modal-mode != 0 || root.net-consent-open || root.net-disclosure-open || root.net-delete-open || (root.page == 11 && root.disk-modal-mode != 0) || (root.page == 13 && root.ai-inspector-open && root.width < 1280px);
     background: C.paper;
     in-out property <bool> sidebar-collapsed: false;
     in-out property <int> pc-cpu: 0;
@@ -269,7 +288,7 @@ export component MainWindow inherits Window {
     in-out property <int> ambient-volume: 45;
     in-out property <bool> ambient-follow: true;
     in-out property <bool> autostart: false;
-    in-out property <string> app-version: "0.31.0";
+    in-out property <string> app-version: "0.31.1";
     in-out property <bool> auto-check-updates: true;
     in-out property <string> update-repo: "NatanaelWT/Sorela";
     in-out property <string> update-status: "";
@@ -1051,7 +1070,6 @@ export component MainWindow inherits Window {
                 VerticalLayout {
                     horizontal-stretch: 1; spacing: 0px;
                     FocusCard {
-                        height: 112px;
                         timer: root.timer;
                         badge: root.focus-target-reached ? "Tercapai" : (root.focus-target-label == "" ? "Tanpa target" : "Target " + root.focus-target-label);
                         ambient-label: root.ambient-mode == 1 ? "Hujan" : root.ambient-mode == 2 ? "Brown" : root.ambient-mode == 3 ? "Angin" : "";
@@ -1126,7 +1144,8 @@ export component MainWindow inherits Window {
                     background: C.paper;
                     VerticalLayout {
                         x: 0px; y: 0px; width: parent.width; height: parent.height;
-                        padding: 14px; spacing: 12px;
+                        padding-left: 14px; padding-right: 14px; padding-top: 14px; padding-bottom: 16px;
+                        spacing: 10px;
 
                         // Inline summary metric strip
                         HorizontalLayout {
@@ -1185,7 +1204,7 @@ export component MainWindow inherits Window {
                             border-width: 1px; border-color: qai-t.has-hover ? C.teal : C.line;
                             qai-t := TouchArea { mouse-cursor: pointer; clicked => { root.navigate(13); } }
                             HorizontalLayout {
-                                x: 10px; y: 0px; width: parent.width - 20px; height: parent.height;
+                                x: 12px; y: 0px; width: parent.width - 24px; height: parent.height;
                                 spacing: 9px; cross-axis-alignment: center;
                                 Rectangle {
                                     width: 28px; height: 28px; border-radius: 6px;
@@ -1205,7 +1224,7 @@ export component MainWindow inherits Window {
 
                         // 7-day work chart
                         VerticalLayout {
-                            height: 90px; spacing: 6px;
+                            height: 100px; spacing: 5px;
                             HorizontalLayout {
                                 height: 16px; cross-axis-alignment: center;
                                 SectionLabel { text: "RITME KERJA 7 HARI"; }
@@ -1213,6 +1232,7 @@ export component MainWindow inherits Window {
                             }
                             WeekChart { days: root.focus-week; compact: true; vertical-stretch: 1; }
                         }
+                        Rectangle { height: 6px; }
                     }
                 }
             }
@@ -1915,22 +1935,25 @@ export component MainWindow inherits Window {
                                             on: root.auto-check-updates; clicked => { root.command("auto-update"); }
                                         }
                                         Rectangle { height: 1px; background: C.line; opacity: 0.7; }
-                                        HorizontalLayout {
-                                            min-height: 30px; cross-axis-alignment: center; spacing: 8px;
+                                        VerticalLayout {
+                                            spacing: 8px;
                                             T {
-                                                text: root.update-status; font-size: 11.5px; horizontal-stretch: 1; wrap: word-wrap;
+                                                text: root.update-status; font-size: 11.5px; wrap: word-wrap;
                                                 color: root.update-available || root.update-installing ? C.teal : C.muted;
                                             }
-                                            Btn {
-                                                height: 28px;
-                                                label: root.update-installing ? "Mengunduh…" : (root.update-busy ? "Memeriksa…" : "Cek update");
-                                                enabled: !root.update-busy;
-                                                clicked => { root.command("check-update"); }
-                                            }
-                                            if root.update-available : Btn {
-                                                height: 28px; primary: true; label: "Pasang update";
-                                                enabled: !root.update-busy;
-                                                clicked => { root.command("install-update"); }
+                                            HorizontalLayout {
+                                                height: 28px; spacing: 8px; alignment: end;
+                                                Btn {
+                                                    height: 28px;
+                                                    label: root.update-installing ? "Mengunduh…" : (root.update-busy ? "Memeriksa…" : "Cek update");
+                                                    enabled: !root.update-busy;
+                                                    clicked => { root.command("check-update"); }
+                                                }
+                                                if root.update-available : Btn {
+                                                    height: 28px; primary: true; label: "Pasang update";
+                                                    enabled: !root.update-busy;
+                                                    clicked => { root.command("install-update"); }
+                                                }
                                             }
                                         }
                                         if root.update-installing : Rectangle {
@@ -1958,6 +1981,35 @@ export component MainWindow inherits Window {
             }
         }
 
+        // ─── NON-OVERLAPPING DOCKED TOAST STRIP (shown only when active & no modal open) ───
+        if root.toast != "" && !root.toast-blocked : Rectangle {
+            height: 36px;
+            background: C.paper;
+            Rectangle { x: 0px; y: 0px; width: parent.width; height: 1px; background: C.line; opacity: 0.75; }
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: 4px;
+                width: min(parent.width - 28px, max(220px, toast-row.preferred-width + 26px));
+                height: 28px;
+                border-radius: 14px;
+                background: root.error ? #7f2920 : (C.dark ? #162126 : #111827);
+                border-width: 1px; border-color: root.error ? #f8717166 : #2dd4b450;
+                TouchArea { mouse-cursor: pointer; clicked => { root.toast = ""; root.toast-action-label = ""; } }
+                toast-row := HorizontalLayout {
+                    x: 12px; width: parent.width - 24px; height: parent.height; spacing: 8px; cross-axis-alignment: center;
+                    Rectangle {
+                        width: 6px; height: 6px; border-radius: 3px;
+                        background: root.error ? #f87171 : #2dd4b4;
+                    }
+                    T { color: #f3f6f8; text: root.toast; font-size: 11px; font-weight: 550; }
+                    if root.toast-action-label != "" : Btn {
+                        height: 20px; inverse: true; label: root.toast-action-label;
+                        clicked => { root.toast-action(); }
+                    }
+                }
+            }
+        }
+
         // ─── BOTTOM 24px NATIVE STATUS BAR ───
         Rectangle {
             height: 24px;
@@ -1975,7 +2027,7 @@ export component MainWindow inherits Window {
                     }
                     Mono {
                         text: root.audio-on ? (root.audio-all-muted ? "Audio: Mute" : "Audio: Aktif (" + root.audio-active-count + ")") : "Audio: Mati";
-                        font-size: 9.5px; color: C.muted; vertical-alignment: center;
+                        font-size: 9.5px; color: C.dark ? #a7b1be : #475569; vertical-alignment: center;
                     }
                 }
                 HorizontalLayout {
@@ -1986,17 +2038,17 @@ export component MainWindow inherits Window {
                     }
                     Mono {
                         text: root.keylog-enabled ? "Ketikan: Siap" : "Ketikan: Dijeda";
-                        font-size: 9.5px; color: C.muted; vertical-alignment: center;
+                        font-size: 9.5px; color: C.dark ? #a7b1be : #475569; vertical-alignment: center;
                     }
                 }
                 Mono {
                     text: "Pin: " + root.pin-count + " (Win+T)";
-                    font-size: 9.5px; color: C.muted; vertical-alignment: center;
+                    font-size: 9.5px; color: C.dark ? #a7b1be : #475569; vertical-alignment: center;
                 }
                 Rectangle { horizontal-stretch: 1; }
                 Mono {
                     text: "Shift+Seret Zona";
-                    font-size: 9.5px; color: C.muted; vertical-alignment: center;
+                    font-size: 9.5px; color: C.dark ? #a7b1be : #475569; vertical-alignment: center;
                 }
                 Mono {
                     text: "v" + root.app-version;
@@ -2011,10 +2063,10 @@ export component MainWindow inherits Window {
         background: #07090d8c;
         TouchArea { }
         Panel {
-            width: min(root.edit-kind == 5 && root.popup == 1 ? 610px : 500px, parent.width - 28px);
-            height: min(root.popup == 2 ? 212px : root.edit-kind == 5 ? (root.draft-is-chrome ? 560px : 480px) : 384px, parent.height - 28px);
-            VerticalLayout {
-                padding: 20px; spacing: 10px;
+            width: min(root.edit-kind == 5 && root.popup == 1 ? 610px : (root.popup == 2 ? 440px : 500px), parent.width - 28px);
+            height: min(root.popup == 2 ? pop-body.preferred-height : (root.edit-kind == 5 ? (root.draft-is-chrome ? 560px : 480px) : 384px), parent.height - 28px);
+            pop-body := VerticalLayout {
+                padding: 20px; spacing: 12px;
                 HorizontalLayout {
                     cross-axis-alignment: center; height: 34px; spacing: 8px;
                     T {
@@ -2145,7 +2197,7 @@ export component MainWindow inherits Window {
                     }
                     if root.edit-kind == 5 : Rectangle { vertical-stretch: 1; }
                 }
-                if root.popup == 2 : T { text: root.warning; wrap: word-wrap; font-size: 14px; vertical-stretch: 1; }
+                if root.popup == 2 : T { text: root.warning; wrap: word-wrap; font-size: 13.5px; }
                 HorizontalLayout {
                     cross-axis-alignment: center; height: 36px; spacing: 8px;
                     if root.popup == 1 && root.agenda-edit : Btn { height: 30px; quiet: true; label: "Salin"; glyph: @image-url("icons/copy.svg"); clicked => { root.command("copy-note"); } }
@@ -2167,7 +2219,8 @@ export component MainWindow inherits Window {
         background: #07090d8c;
         TouchArea { clicked => { root.popup = root.app-return-popup; } }
         Panel {
-            width: 560px; height: 500px;
+            width: min(560px, parent.width - 28px);
+            height: min(500px, max(260px, 178px + root.app-picks.length * 48px), parent.height - 28px);
             VerticalLayout {
                 padding: 18px; spacing: 10px;
                 HorizontalLayout {
@@ -2213,7 +2266,16 @@ export component MainWindow inherits Window {
                                 Mono { text: ap.target; font-size: 10.5px; color: C.muted; height: 14px; }
                             }
                             if ap-hit.has-hover : Keycap { label: "↵ Pilih"; }
-                            if !ap-hit.has-hover : T { text: "Pilih"; font-size: 11.5px; color: C.muted; }
+                            if !ap-hit.has-hover : Rectangle {
+                                height: 22px; width: pl-t.preferred-width + 16px;
+                                border-radius: 5px; background: C.subtle;
+                                border-width: 1px; border-color: C.line;
+                                pl-t := T {
+                                    x: 8px; y: 0px; height: parent.height;
+                                    text: "Pilih"; font-size: 11px; font-weight: 550; color: C.ink;
+                                    vertical-alignment: center;
+                                }
+                            }
                         }
                     }
                 }
@@ -2321,7 +2383,8 @@ export component MainWindow inherits Window {
                     Rectangle { horizontal-stretch: 1; }
                 }
                 HorizontalLayout {
-                    cross-axis-alignment: center; spacing: 6px; height: 30px;
+                    cross-axis-alignment: center; spacing: 8px; height: 30px;
+                    T { text: "Opsi"; width: 84px; font-size: 12px; color: C.muted; }
                     Btn { height: 28px; label: "Suara target"; active: root.focus-sound; clicked => { root.command("focus-sound"); } }
                     Btn { height: 28px; label: "Layar tetap nyala"; active: root.focus-awake; clicked => { root.command("focus-awake"); } }
                     Rectangle { horizontal-stretch: 1; }
@@ -2441,27 +2504,4 @@ export component MainWindow inherits Window {
         cancel => { root.net-delete-cancel(); }
     }
 
-    // TOAST
-    if root.toast != "" : Rectangle {
-        x: max(16px, parent.width - self.width - 20px);
-        y: parent.height - self.height - ((root.page == 11 && root.disk-selected-path != "") || root.page == 13 ? 124px : (root.page == 16 ? 56px : 38px));
-        width: min(parent.width - 32px, max(240px, toast-row.preferred-width + 26px));
-        height: 36px;
-        border-radius: 18px;
-        background: root.error ? #7f2920 : (C.dark ? #14191f : #111827);
-        border-width: 1px; border-color: root.error ? #f8717166 : #2dd4b448;
-        TouchArea { mouse-cursor: pointer; clicked => { root.toast = ""; root.toast-action-label = ""; } }
-        toast-row := HorizontalLayout {
-            x: 13px; width: parent.width - 26px; height: parent.height; spacing: 8px; cross-axis-alignment: center;
-            Rectangle {
-                width: 6px; height: 6px; border-radius: 3px;
-                background: root.error ? #f87171 : #2dd4b4;
-            }
-            T { color: #f3f6f8; text: root.toast; font-size: 11.5px; font-weight: 550; }
-            if root.toast-action-label != "" : Btn {
-                height: 22px; inverse: true; label: root.toast-action-label;
-                clicked => { root.toast-action(); }
-            }
-        }
-    }
 }

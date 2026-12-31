@@ -242,19 +242,20 @@ export component Btn inherits Rectangle {
     in property <bool> has-icon: glyph.width > 0;
     out property <bool> hovering: touch.has-hover;
     callback clicked();
-    property <color> fg: inverse ? #fffefb : danger ? C.coral : primary ? #fffefb : accent ? #1d1912 : active ? C.teal : quiet ? C.muted : C.ink;
+    property <color> fg: !enabled && primary ? (C.dark ? #9ca6b3 : #475569) : (!enabled && !accent && !inverse ? C.muted : (inverse ? #fffefb : danger ? C.coral : primary ? #fffefb : accent ? #1d1912 : active ? C.teal : quiet ? C.muted : C.ink));
     height: 30px;
     width: label == "" ? 30px : lbl.preferred-width + (root.has-icon ? 21px : 0px) + 24px;
     horizontal-stretch: 0;
     border-radius: 6px;
-    opacity: enabled ? 1 : 0.45;
-    background: primary ? (touch.has-hover ? C.teal-hover : C.teal-btn) :
+    opacity: enabled ? 1.0 : (primary || accent ? 1.0 : 0.72);
+    background: !enabled && primary ? (C.dark ? #1e262e : #dce2e8) :
+        primary ? (touch.has-hover ? C.teal-hover : C.teal-btn) :
         accent ? (touch.has-hover ? #f4bc76 : #eaa552) :
         inverse ? (touch.has-hover ? #ffffff36 : #ffffff1d) :
         danger ? (touch.has-hover ? C.danger-hover : C.danger-bg) :
         active ? C.pale : touch.has-hover ? C.hover : quiet ? transparent : C.surface;
-    border-width: !primary && !accent && !quiet && !active && !danger && !inverse ? 1px : 0px;
-    border-color: C.line;
+    border-width: (!primary || !enabled) && !accent && !quiet && !active && !danger && !inverse ? 1px : 0px;
+    border-color: !enabled && primary ? (C.dark ? #303a44 : #bcc6d1) : C.line;
     accessible-role: button;
     accessible-label: label;
     accessible-action-default => { if (enabled) { root.clicked(); } }
@@ -300,9 +301,10 @@ export component Nav inherits Rectangle {
         colorize: root.chosen ? C.teal : C.muted;
     }
     if root.collapsed && root.count > 0 : Rectangle {
-        x: parent.width - 10px; y: 5px;
-        width: 6px; height: 6px; border-radius: 3px;
+        x: parent.width - 10px; y: 4px;
+        width: 8px; height: 8px; border-radius: 4px;
         background: C.amber;
+        border-width: 1.5px; border-color: C.sidebar;
     }
     if !root.collapsed : HorizontalLayout {
         cross-axis-alignment: center;
@@ -412,11 +414,12 @@ export component WeekChart inherits VerticalLayout {
         }
     }
     HorizontalLayout {
-        height: 20px;
+        height: 22px;
+        padding-bottom: 2px;
         spacing: compact ? 6px : 10px;
         for bar in root.days : Rectangle {
             horizontal-stretch: 1;
-            height: parent.height;
+            height: 20px;
             T {
                 x: 0px; y: 0px; width: parent.width; height: 14px;
                 text: bar.label; font-size: 11px;
@@ -426,8 +429,8 @@ export component WeekChart inherits VerticalLayout {
                 overflow: clip;
             }
             Rectangle {
-                width: 4px; height: 3px;
-                x: (parent.width - 4px) / 2; y: 16px;
+                width: 6px; height: 3px;
+                x: (parent.width - 6px) / 2; y: 16px;
                 border-radius: 1.5px;
                 background: bar.today ? C.amber : transparent;
             }
@@ -518,20 +521,20 @@ export component Row inherits Rectangle {
                 visible: !root.compact && root.item.remind && !root.item.done;
                 width: self.visible ? 38px : 0px; height: 26px;
                 quiet: true; label: "+5m";
-                opacity: root.hovered ? 1.0 : 0.45;
+                opacity: root.hovered ? 1.0 : 0.72;
                 clicked => { root.act("snooze5", root.item); }
             }
             btn-sn15 := Btn {
                 visible: !root.compact && root.item.remind && !root.item.done;
                 width: self.visible ? 44px : 0px; height: 26px;
                 quiet: true; label: "+15m";
-                opacity: root.hovered ? 1.0 : 0.45;
+                opacity: root.hovered ? 1.0 : 0.72;
                 clicked => { root.act("snooze15", root.item); }
             }
             btn-act := Btn {
                 visible: !root.compact && !root.select-mode && root.item.kind == 5;
                 width: self.visible ? 56px : 0px; height: 28px;
-                quiet: !root.hovered; active: root.hovered;
+                quiet: false; active: root.hovered;
                 label: "Buka";
                 clicked => { root.act("open", root.item); }
             }
@@ -539,14 +542,14 @@ export component Row inherits Rectangle {
                 visible: !root.compact && !root.select-mode;
                 width: self.visible ? 28px : 0px; height: 28px;
                 quiet: true; glyph: @image-url("icons/edit.svg");
-                opacity: root.hovered ? 1.0 : 0.25;
+                opacity: root.hovered ? 1.0 : 0.96;
                 accessible-label: "Ubah"; clicked => { root.act("edit", root.item); }
             }
             btn-del := Btn {
                 visible: !root.compact && !root.select-mode;
                 width: self.visible ? 28px : 0px; height: 28px;
                 quiet: true; glyph: @image-url("icons/delete.svg");
-                opacity: root.hovered ? 1.0 : 0.25;
+                opacity: root.hovered ? 1.0 : 0.96;
                 accessible-label: "Hapus"; clicked => { root.act("remove", root.item); }
             }
         }

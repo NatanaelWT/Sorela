@@ -128,12 +128,13 @@ export component WindowsPanel inherits Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height; spacing: 14px;
         // Unified top control strip
         Panel {
-            height: 98px;
-            HorizontalLayout {
-                x: 0px; y: 0px; width: parent.width; height: parent.height;
-                padding-left: 18px; padding-right: 18px; spacing: 20px; cross-axis-alignment: center;
+            height: max(92px, zt-row.preferred-height);
+            zt-row := HorizontalLayout {
+                x: 0px; y: 0px; width: parent.width;
+                padding-left: 18px; padding-right: 18px; padding-top: 16px; padding-bottom: 16px;
+                spacing: 20px; cross-axis-alignment: start;
                 VerticalLayout {
-                    horizontal-stretch: 1; spacing: 7px; alignment: center;
+                    horizontal-stretch: 1; spacing: 7px; alignment: start;
                     HorizontalLayout {
                         height: 22px; cross-axis-alignment: center; spacing: 8px;
                         T { text: "Always on Top"; font-size: 14px; font-weight: 650; horizontal-stretch: 1; }
@@ -147,7 +148,7 @@ export component WindowsPanel inherits Rectangle {
                         Rectangle { width: 4px; }
                         Btn {
                             height: 26px; label: "Kelola (" + root.pinned + ")";
-                            active: root.show-pins; quiet: !root.show-pins; enabled: root.pinned > 0;
+                            active: root.show-pins; quiet: false; enabled: root.pinned > 0;
                             clicked => { root.refresh-pins(); root.show-pins = true; }
                         }
                         if root.pinned > 0 : Btn {
@@ -159,9 +160,9 @@ export component WindowsPanel inherits Rectangle {
                         text: "Win + T sedang dipakai aplikasi lain"; color: C.coral; font-size: 11.5px; height: 15px;
                     }
                 }
-                Rectangle { width: 1px; height: 56px; background: C.line; }
+                Rectangle { width: 1px; height: 54px; background: C.line; }
                 VerticalLayout {
-                    horizontal-stretch: 1; spacing: 7px; alignment: center;
+                    horizontal-stretch: 1; spacing: 7px; alignment: start;
                     HorizontalLayout {
                         height: 22px; cross-axis-alignment: center; spacing: 8px;
                         T { text: "Zona jendela"; font-size: 14px; font-weight: 650; horizontal-stretch: 1; }
@@ -221,7 +222,7 @@ export component WindowsPanel inherits Rectangle {
                 HorizontalLayout {
                     height: 28px; spacing: 7px; cross-axis-alignment: center; alignment: start;
                     T { text: "PRESET"; font-size: 10.5px; font-weight: 650; color: C.muted; letter-spacing: 0.9px; }
-                    if !root.adding-preset : Btn { height: 26px; label: "+ Simpan"; quiet: true; clicked => { root.preset-name = ""; root.adding-preset = true; } }
+                    if !root.adding-preset : Btn { height: 26px; label: "+ Simpan"; quiet: false; clicked => { root.preset-name = ""; root.adding-preset = true; } }
                     if root.adding-preset : Field {
                         height: 28px; width: 148px; value <=> root.preset-name; hint: "Nama preset…";
                         accepted => { root.save-preset(root.preset-name); root.adding-preset = false; }

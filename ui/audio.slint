@@ -33,7 +33,7 @@ component VolumeBar inherits Rectangle {
     callback changed(int);
     height: 24px;
     width: 100px;
-    opacity: enabled ? 1 : 0.4;
+    opacity: enabled ? 1 : 0.6;
     Rectangle {
         x: 0px; y: 10px; width: parent.width; height: 4px; border-radius: 2px; background: C.track;
         Rectangle {
@@ -90,8 +90,8 @@ component OutputRow inherits Rectangle {
         // Checkbox aligned with indicator
         Rectangle {
             width: 18px; height: 18px; border-radius: 5px;
-            opacity: dev.is-source || !dev.connected ? 0.35 : 1;
-            border-color: dev.is-source ? C.line : (dev.enabled ? C.teal : (C.dark ? #454f5d : #b6bec9));
+            opacity: dev.is-source || !dev.connected ? 0.62 : 1;
+            border-color: dev.is-source ? (C.dark ? #4b5563 : #94a3b8) : (dev.enabled ? C.teal : (C.dark ? #4b5563 : #94a3b8));
             border-width: 1.5px;
             background: dev.enabled && !dev.is-source ? C.teal-btn : transparent;
             if dev.enabled && !dev.is-source : Image {
@@ -123,7 +123,7 @@ component OutputRow inherits Rectangle {
             clicked => { root.test-output(dev.id); }
         }
         if dev.connected : HorizontalLayout {
-            width: 288px; cross-axis-alignment: center; spacing: 8px; alignment: end;
+            width: 298px; cross-axis-alignment: center; spacing: 10px; alignment: end;
             if dev.is-source : Rectangle {
                 width: 98px; height: 24px;
                 HorizontalLayout {
