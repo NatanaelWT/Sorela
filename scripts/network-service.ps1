@@ -39,7 +39,7 @@ function Test-ServiceBinary([string]$Path) {
     $check = & $Path --selftest
     if ($LASTEXITCODE -ne 0) { throw 'Pemeriksaan mandiri layanan gagal.' }
     $result = $check | ConvertFrom-Json -ErrorAction Stop
-    if ($result.ok -ne $true -or $result.db_ready -ne $true -or $result.proto_version -ne 2) {
+    if ($result.ok -ne $true -or $result.db_ready -ne $true -or $result.proto_version -ne 3) {
         throw 'Basis data belum siap atau protokol layanan tidak cocok dengan Sorela.'
     }
     return $hash
@@ -82,7 +82,7 @@ function Copy-ServiceBinary([string]$Source, [string]$Checksum) {
 switch ($Action) {
     'Verify' {
         $hash = Test-ServiceBinary $SourceExe
-        Write-Output "STATUS=VERIFIED PROTO=2 SHA256=$hash"
+        Write-Output "STATUS=VERIFIED PROTO=3 SHA256=$hash"
     }
     'Status' {
         $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue

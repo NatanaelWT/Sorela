@@ -336,6 +336,101 @@ impl NetworkStore {
         Ok(())
     }
 
+    pub fn update_session_label(&self, session_id: &str, label: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE net_sessions SET display_label=? WHERE session_id=? AND read_revoked=0",
+            params![label, session_id],
+        )?;
+        Ok(())
+    }
+
+    /// Atomically persist one captured `PktMon` micro-batch (bytes, flows, domains, PCAPNG packets).
+    /// Rechecks session active & non-revoked status inside the same transaction so stopped/revoked
+    /// sessions never receive late packets.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_captured_batch(
+        &mut self,
+        sid: &str,
+        now: i64,
+        rx_delta: u64,
+        tx_delta: u64,
+        pkts_dropped: u64,
+        flows: &[FlowView],
+        domains: &[(i64, String, &str, &str)],
+        packets: &[(i64, u32, Vec<u8>)],
+    ) -> Result<bool> {
+        let allowed: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM net_sessions s
+             WHERE s.session_id=? AND s.ended_at IS NULL AND s.read_revoked=0)",
+            params![sid],
+            |r| r.get(0),
+        )?;
+        if !allowed {
+            return Ok(false);
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let bucket_ts = (now / 10) * 10;
+        let pkts_cnt = packets.len() as u64;
+        if rx_delta > 0 || tx_delta > 0 || pkts_cnt > 0 || pkts_dropped > 0 {
+            tx.execute(
+                "INSERT INTO net_buckets(session_id, bucket_ts, interval_secs, rx_bytes, tx_bytes, packets, dropped)
+                 VALUES(?,?,10,?,?,?,?)
+                 ON CONFLICT(session_id, bucket_ts, interval_secs) DO UPDATE SET
+                   rx_bytes = rx_bytes + excluded.rx_bytes,
+                   tx_bytes = tx_bytes + excluded.tx_bytes,
+                   packets = packets + excluded.packets,
+                   dropped = dropped + excluded.dropped",
+                params![sid, bucket_ts, rx_delta as i64, tx_delta as i64, pkts_cnt as i64, pkts_dropped as i64],
+            )?;
+            tx.execute(
+                "UPDATE net_sessions SET rx_bytes=COALESCE(rx_bytes,0)+?, tx_bytes=COALESCE(tx_bytes,0)+?, pkts_dropped=pkts_dropped+?, state='recording', quality='ok'
+                 WHERE session_id=? AND ended_at IS NULL AND read_revoked=0",
+                params![rx_delta as i64, tx_delta as i64, pkts_dropped as i64, sid],
+            )?;
+        }
+        {
+            let mut fstmt = tx.prepare_cached(
+                "INSERT INTO net_flows(flow_id, session_id, started_at, ended_at, local_ip, local_port, remote_ip, remote_port, proto, app_name, rx_bytes, tx_bytes, quality)
+                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+                 ON CONFLICT(flow_id) DO UPDATE SET
+                   ended_at = MAX(ended_at, excluded.ended_at),
+                   rx_bytes = COALESCE(rx_bytes,0) + COALESCE(excluded.rx_bytes,0),
+                   tx_bytes = COALESCE(tx_bytes,0) + COALESCE(excluded.tx_bytes,0)",
+            )?;
+            for f in flows {
+                fstmt.execute(params![
+                    f.flow_id,
+                    sid,
+                    f.started_at,
+                    f.ended_at,
+                    f.local_ip,
+                    f.local_port as i64,
+                    f.remote_ip,
+                    f.remote_port as i64,
+                    f.proto,
+                    f.app_name,
+                    f.rx_bytes.map(|v| v as i64),
+                    f.tx_bytes.map(|v| v as i64),
+                    f.quality,
+                ])?;
+            }
+        }
+        {
+            let mut dstmt = tx.prepare_cached(
+                "INSERT INTO net_domains(session_id, flow_id, observed_at, domain, evidence_kind, confidence)
+                 VALUES(?,NULL,?,?,?,?)",
+            )?;
+            for (ts, domain, ev_kind, conf) in domains {
+                dstmt.execute(params![sid, *ts, domain, *ev_kind, *conf])?;
+            }
+        }
+        tx.commit()?;
+        if !packets.is_empty() {
+            let _ = self.write_packet_segment(sid, now, packets)?;
+        }
+        Ok(true)
+    }
+
     pub fn insert_session(&self, s: &SessionView, consent_granted: bool) -> Result<()> {
         let state_s = match s.state {
             SessionStateKind::Preparing => "preparing",

@@ -1,11 +1,14 @@
-//! Keep WinRT, process lookup, IPC and archive queries off the Slint event loop.
-//! Each worker can have at most one in-flight job. The caller coalesces updates.
-use super::{core::*, store::NetworkStore, windows_net};
+//! Keep WinRT, WLAN Event Log, process lookup, IPC and archive queries off the Slint event loop.
+//! Each worker has at most one in-flight job. Preserves idle hotspot peers across transient NUD gaps.
+use super::{core::*, ipc, store::NetworkStore, windows_net};
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::mpsc::{self, Receiver, SyncSender},
-    time::Instant,
+    time::{Duration, Instant},
 };
+
+const PEER_GRACE: Duration = Duration::from_secs(90);
 
 pub struct Worker<Q, R> {
     tx: SyncSender<Q>,
@@ -54,7 +57,6 @@ impl<Q: Send + 'static, R: Send + 'static> Worker<Q, R> {
 }
 
 pub struct Probe {
-    /// Only a previously inferred guest can trigger a second look at a zero.
     pub check_guest_loss: bool,
     pub target: Option<bool>,
     pub laptop: Option<String>,
@@ -107,14 +109,50 @@ fn read_counters(sample: &Sample) -> Option<Reading> {
     None
 }
 
+fn stabilize_hotspot_peers(
+    hs: &mut HotspotStatusView,
+    grace: &mut HashMap<String, (HotspotClientInfo, u64, Instant)>,
+    now: Instant,
+) {
+    if hs.state != Some(HotspotState::On) {
+        grace.clear();
+        return;
+    }
+    let Some(luid) = hs.counters.map(|c| c.luid) else {
+        grace.clear();
+        return;
+    };
+    grace.retain(|_, (_, prev_luid, seen)| *prev_luid == luid && now.duration_since(*seen) <= PEER_GRACE);
+    for c in &hs.clients {
+        if let Some(ref mac) = c.mac {
+            let key = mac.replace('-', ":").to_ascii_uppercase();
+            grace.insert(key, (c.clone(), luid, now));
+        }
+    }
+    if hs.clients.is_empty() && !grace.is_empty() {
+        // Keep recently verified peers on the SAME hotspot adapter alive across brief NUD/power-save gaps.
+        for (saved, _, _) in grace.values() {
+            let mut saved = saved.clone();
+            saved.authorized = false;
+            saved.active_session_id = None;
+            hs.clients.push(saved);
+        }
+        hs.client_count = Some(hs.clients.len() as u32);
+        if hs.reason.is_empty() {
+            hs.reason = "Menjaga koneksi perangkat stabil saat HP sedang diam.".into();
+        }
+    }
+}
+
 pub fn samplers(dir: PathBuf) -> Worker<Probe, Sample> {
-    use std::collections::HashMap;
     let mut db: Option<NetworkStore> = None;
     let mut previous = HashMap::<_, (String, i64)>::new();
+    let mut grace = HashMap::<String, (HotspotClientInfo, u64, Instant)>::new();
     let mut cleaned = Instant::now();
     let mut baseline = None;
     Worker::new("sorela-network-probe", move |req| {
         let mut sample = probe(req);
+        stabilize_hotspot_peers(&mut sample.hs, &mut grace, Instant::now());
         let mut active = HashMap::new();
         let reading = read_counters(&sample);
         let delta = interval(baseline.as_ref(), reading.as_ref());
@@ -151,8 +189,6 @@ pub fn samplers(dir: PathBuf) -> Worker<Probe, Sample> {
                     let _ = st.enforce_retention_and_quota(chrono::Utc::now().timestamp(), 0);
                     cleaned = Instant::now();
                 }
-            } else {
-                sample.error = Some("Penyimpanan jaringan tidak tersedia.".into());
             }
         }
         previous = active;
@@ -160,10 +196,6 @@ pub fn samplers(dir: PathBuf) -> Worker<Probe, Sample> {
     })
 }
 
-// A Windows neighbor may briefly become stale before returning to Probe.
-// Re-read the OS on the worker. Never count a stale row or reuse a previous
-// count. Confirmed disconnects, pending grants and authorized devices bypass
-// the grace period. The intermediate loss still invalidates connection IDs.
 fn verify_guest_loss(
     hs: &mut HotspotStatusView,
     mut read_after: impl FnMut(u64) -> HotspotStatusView,
@@ -195,13 +227,14 @@ fn probe(req: Probe) -> Sample {
     let observed_empty = req.check_guest_loss
         && req.target.is_none()
         && verify_guest_loss(&mut hs, |ms| {
-            std::thread::sleep(std::time::Duration::from_millis(ms));
+            std::thread::sleep(Duration::from_millis(ms));
             windows_net::query_hotspot_status()
         });
-    // The desktop socket table can't distinguish local connections to a guest
-    // when ICS is sharing a link. Don't collect guest endpoints on that path.
     let flows = if req.laptop.is_some() && hs.state == Some(HotspotState::Off) {
         windows_net::list_laptop_connections(512)
+    } else if req.laptop.is_some() {
+        // Still list local laptop PID sockets even when hotspot is ON (ICS NAT doesn't appear as local PID TCP sockets).
+        windows_net::list_laptop_connections(256)
     } else {
         Vec::new()
     };
@@ -222,6 +255,8 @@ pub struct Selection {
     pub proto: String,
     pub access: u64,
     pub generation: u64,
+    pub service_pipe: Option<String>,
+    pub guest_count: u32,
 }
 #[derive(Default)]
 pub struct Panel {
@@ -243,7 +278,7 @@ impl Panel {
         let mut p = Self::default();
         let tab = selection.tab;
         if tab == 0 || all {
-            p.usage = st.usage_summary(now - 30 * 86400, now + 60, 0)?;
+            p.usage = st.usage_summary(now - 30 * 86400, now + 60, selection.guest_count)?;
             p.storage = st.storage_state()?;
         }
         if tab == 1 || all {
@@ -263,15 +298,112 @@ impl Panel {
         p.selection = selection;
         Ok(p)
     }
+
+    fn read_from_service(pipe: &str, selection: &Selection, local: Option<&NetworkStore>) -> Option<Self> {
+        let now = chrono::Utc::now().timestamp();
+        let mut p = Self {
+            selection: selection.clone(),
+            ..Default::default()
+        };
+        let tab = selection.tab;
+        if tab == 0 {
+            if let Ok(IpcResponse::Usage { summary, .. }) = ipc::send_request(
+                pipe,
+                &IpcRequest::GetUsageSummary {
+                    start_ts: now - 30 * 86400,
+                    end_ts: now + 60,
+                    guest_count: selection.guest_count,
+                },
+            ) {
+                p.usage = summary;
+            }
+            if let Ok(IpcResponse::Status { storage, .. }) =
+                ipc::send_request(pipe, &IpcRequest::GetStatus)
+            {
+                p.storage = storage;
+            }
+            return Some(p);
+        }
+        if tab == 1 {
+            if let Ok(IpcResponse::Flows { rows, .. }) = ipc::send_request(
+                pipe,
+                &IpcRequest::ListFlows {
+                    session_id: None,
+                    query: (!selection.query.is_empty()).then(|| selection.query.clone()),
+                    limit: 120,
+                    offset: 0,
+                },
+            ) {
+                p.flows = rows;
+            }
+            // Merge local laptop PID flow history when available.
+            if let Some(st) = local
+                && let Ok((loc, _)) = st.list_flows(None, &selection.query, now, 60, 0)
+            {
+                for f in loc {
+                    if !p.flows.iter().any(|x| x.flow_id == f.flow_id) {
+                        p.flows.push(f);
+                    }
+                }
+            }
+            return Some(p);
+        }
+        if tab == 4 {
+            if let Ok(IpcResponse::Domains { rows, .. }) = ipc::send_request(
+                pipe,
+                &IpcRequest::ListDomains {
+                    session_id: None,
+                    query: (!selection.query.is_empty()).then(|| selection.query.clone()),
+                    limit: 120,
+                    offset: 0,
+                },
+            ) {
+                p.domains = rows;
+            }
+            return Some(p);
+        }
+        if tab == 5 {
+            if let Ok(IpcResponse::Packets { rows, .. }) = ipc::send_request(
+                pipe,
+                &IpcRequest::ListPackets {
+                    session_id: None,
+                    query: (!selection.query.is_empty()).then(|| selection.query.clone()),
+                    proto: (!selection.proto.is_empty()).then(|| selection.proto.clone()),
+                    limit: 150,
+                    offset: 0,
+                },
+            ) {
+                p.packets = rows;
+            }
+            return Some(p);
+        }
+        if tab == 6 {
+            if let Ok(IpcResponse::History { sessions, .. }) =
+                ipc::send_request(pipe, &IpcRequest::ReadHistory { limit: 100, offset: 0 })
+            {
+                p.history = sessions;
+            }
+            return Some(p);
+        }
+        Some(p)
+    }
 }
 
 pub fn reader(dir: PathBuf) -> Worker<Selection, Result<Panel, String>> {
     let mut store = None;
-    Worker::new("sorela-network-reader", move |selection| {
+    Worker::new("sorela-network-reader", move |selection: Selection| {
         if store.is_none() {
-            store = Some(NetworkStore::worker_connection(&dir, false).map_err(|e| e.to_string())?);
+            store = NetworkStore::worker_connection(&dir, false).ok();
         }
-        Panel::read(store.as_ref().unwrap(), selection, false).map_err(|e| e.to_string())
+        if let Some(ref pipe) = selection.service_pipe
+            && let Some(p) = Panel::read_from_service(pipe, &selection, store.as_ref())
+        {
+            return Ok(p);
+        }
+        let st = store
+            .as_ref()
+            .ok_or_else(|| "Database jaringan tidak tersedia.".to_string())?;
+        Panel::read(st, selection, false).map_err(|e| e.to_string())
     })
 }
 
@@ -298,6 +430,46 @@ mod tests {
             assert_eq!(interval(Some(&a), Some(&b)), None);
         }
         assert_eq!(interval(Some(&a), None), None);
+    }
+
+    #[test]
+    fn stabilize_hotspot_peers_prevents_transient_drop_on_same_adapter() {
+        let mut grace = HashMap::new();
+        let t0 = Instant::now();
+        let mut hs1 = HotspotStatusView {
+            state: Some(HotspotState::On),
+            client_count: Some(1),
+            counters: Some(HotspotCounters {
+                luid: 42,
+                incoming: 100,
+                outgoing: 200,
+            }),
+            clients: vec![HotspotClientInfo {
+                display_name: "HP".into(),
+                mac: Some("BE:5B:15:CB:87:C6".into()),
+                ip: Some("192.168.137.50".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        stabilize_hotspot_peers(&mut hs1, &mut grace, t0);
+        let mut hs2 = HotspotStatusView {
+            state: Some(HotspotState::On),
+            client_count: Some(0),
+            counters: Some(HotspotCounters {
+                luid: 42,
+                incoming: 100,
+                outgoing: 200,
+            }),
+            clients: Vec::new(),
+            ..Default::default()
+        };
+        stabilize_hotspot_peers(&mut hs2, &mut grace, t0 + Duration::from_secs(10));
+        assert_eq!(hs2.clients.len(), 1);
+        assert_eq!(hs2.client_count, Some(1));
+        hs2.state = Some(HotspotState::Off);
+        stabilize_hotspot_peers(&mut hs2, &mut grace, t0 + Duration::from_secs(11));
+        assert!(grace.is_empty());
     }
 
     #[test]

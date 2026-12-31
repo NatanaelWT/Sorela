@@ -3546,6 +3546,9 @@ impl App {
             proto:ui.get_net_proto().to_string(),
             access:self.net.access_gen,
             generation:self.net.sessions.generation,
+            service_pipe:(!self.net.simulated && self.net.caps.service_connected && !self.net.pipe_name.is_empty())
+                .then(|| self.net.pipe_name.clone()),
+            guest_count:self.net.guest_count(),
         }
     }
 
@@ -3565,10 +3568,12 @@ impl App {
         ui.set_net_service_label(
             if caps.service_connected {
                 if self.net.service_session_active {
-                    format!("Layanan: v{} · sesi laptop", caps.service_version)
+                    format!("Layanan: v{} · {} aktif", caps.service_version, active_cnt)
                 } else {
                     format!("Layanan: v{}", caps.service_version)
                 }
+            } else if !self.net.service_checked {
+                "Layanan: menghubungkan…".into()
             } else {
                 "Layanan: belum terhubung".into()
             }
@@ -3662,10 +3667,11 @@ impl App {
                 let dur = network::core::format_duration_id((now - c.connected_since).max(0));
                 let vol = match (c.rx_bytes, c.tx_bytes) {
                     (Some(rx), Some(tx)) => format!(
-                        "Terima {} · Kirim {}",
+                        "Unduh {} · Unggah {}",
                         network::core::format_bytes_dec(rx),
                         network::core::format_bytes_dec(tx)
                     ),
+                    _ if c.authorized => "Menunggu paket…".into(),
                     _ => "Volume belum terukur (Dasar)".into(),
                 };
                 NetClientItem {

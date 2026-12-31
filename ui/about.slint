@@ -129,12 +129,12 @@ export component AboutPanel inherits ScrollView {
 
                             // Creator profile strip
                             Rectangle {
-                                height: cr-row.preferred-height + (root.narrow ? 16px : 20px);
+                                height: root.narrow ? 56px : 60px;
                                 border-radius: 10px;
                                 background: C.dark ? #0e1314cc : #ffffffd8;
                                 border-width: 1px; border-color: C.line;
                                 cr-row := HorizontalLayout {
-                                    x: 12px; y: root.narrow ? 8px : 10px; width: parent.width - 24px;
+                                    x: 12px; y: 0px; width: parent.width - 24px; height: parent.height;
                                     spacing: 12px; cross-axis-alignment: center;
                                     Rectangle {
                                         width: 40px; height: 40px; border-radius: 11px;
@@ -153,14 +153,17 @@ export component AboutPanel inherits ScrollView {
                                         }
                                         T {
                                             text: "Pembuat & Pengembang · Surabaya, Indonesia";
-                                            font-size: 11px; color: C.muted; wrap: word-wrap;
+                                            font-size: 11px; color: C.muted; overflow: elide;
                                         }
                                     }
-                                    Btn {
-                                        height: 30px; horizontal-stretch: 0;
-                                        label: root.width < 960px ? "GitHub" : "Buka GitHub";
-                                        glyph: @image-url("icons/launch.svg");
-                                        clicked => { root.open-github(); }
+                                    VerticalLayout {
+                                        alignment: center; horizontal-stretch: 0;
+                                        Btn {
+                                            height: 30px;
+                                            label: root.width < 960px ? "GitHub" : "Buka GitHub";
+                                            glyph: @image-url("icons/launch.svg");
+                                            clicked => { root.open-github(); }
+                                        }
                                     }
                                 }
                             }

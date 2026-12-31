@@ -1,4 +1,4 @@
-# Sorela 0.30.4
+# Sorela 0.31.0
 
 *Sela tenang untuk fokus, jendela, suara, dan jaringan.*
 
@@ -15,8 +15,9 @@ Pasang ke `%LOCALAPPDATA%\Programs\Sorela\Sorela.exe` dan buat shortcut Start Me
 
 - Di **Ruang Disk** (gaya WizTree, tanpa UAC/Admin), pindai drive (`C:\`, `D:\`, dll.) atau folder pilihan secara paralel memakai Win32 `FindFirstFileExW`. Tersedia tab **Pohon & Peta** (tabel folder + *squarified treemap* berwarna per kategori file dengan hover tooltip & klik ganda untuk *zoom*), **File Terbesar** (500 file terbesar dengan filter ekstensi), **Tipe File** (ringkasan per ekstensi — klik untuk memfilter), **Ekspor CSV**, buka di Explorer, salin path, dan hapus aman ke **Recycle Bin** dengan konfirmasi.
 - **Alat Desktop → Jaringan** menampilkan laju unduh dan unggah, status Mobile Hotspot, serta perangkat yang dilaporkan Windows atau terdeteksi pada adaptor hotspot. Izin pemantauan berlaku per sambungan. Aktifkan pemantauan laptop untuk melihat koneksi dan menyimpan riwayat TCP IPv4 dan IPv6 saat hotspot mati. Saat pemisahan trafik belum dapat dibuktikan, Sorela menjeda pencatatan detail dan volume per sumber. Panel tetap menampilkan laju gabungan adaptor fisik. Tab Hotspot menunjukkan jumlah data dari dan ke seluruh perangkat sejak pengamatan dimulai bila adaptor hotspot dapat dikenali.
-- **Sorela Network Service** menggunakan protokol versi 2 sejak Sorela 0.30.4. Layanan mencatat sesi laptop setelah izin diberikan. Pemasangan layanan memerlukan administrator. Jenis mulai layanan adalah Manual. Untuk memeriksa statusnya, jalankan `.\scripts\network-service.ps1 -Action Status` dari PowerShell di folder ini.
-- **Packet Analyzer** dapat membaca paket yang sudah tersedia, menampilkan HEX dan mengekspor PCAPNG. Pada versi ini sumber paket langsung dan riwayat domain otomatis belum terhubung. Pemasangan layanan saja tidak mengaktifkan perekaman paket. [Laporan pengujian jaringan](docs/jaringan-sorela/LAPORAN-IMPLEMENTASI.md) menjelaskan dukungan yang sudah diuji dan batasnya.
+- **Sorela Network Service** menggunakan protokol versi 3 sejak Sorela 0.31.0 dan menjalankan perekaman `PktMon.exe` terisolasi per perangkat (adaptor Wi-Fi Direct khusus tamu hotspot dengan filter MAC kernel, serta adaptor fisik laptop saat hotspot mati). Pemasangan/pembaruan layanan memerlukan PowerShell Administrator (`.\scripts\network-service.ps1 -Action Update`). Jenis mulai layanan adalah Manual. Untuk memeriksa statusnya, jalankan `.\scripts\network-service.ps1 -Action Status`.
+- **Deteksi Hotspot stabil**: Sorela menggabungkan WinRT `NetworkOperatorTetheringManager`, log event `Microsoft-Windows-WLAN-AutoConfig/Operational` (`EventID 20019`), serta tabel tetangga Windows (mempertahankan entri `Stale` saat HP diam sehingga tidak putus-nyambung meski ubin `0/8` Windows tidak menampilkan perangkat ber-MAC acak).
+- **Packet Analyzer** membaca paket PCAPNG hasil `PktMon`, mengekstrak byte unduh/unggah, aliran TCP/UDP, DNS, TLS SNI, dan nama perangkat DHCPv4 (Option 12) secara pasif, menampilkan HEX, dan mengekspor PCAPNG melalui layanan. [Laporan pengujian jaringan](docs/jaringan-sorela/LAPORAN-IMPLEMENTASI.md) menjelaskan dukungan yang sudah diuji dan batasnya.
 
 ## Jendela
 

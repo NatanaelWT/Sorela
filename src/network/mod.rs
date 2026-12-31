@@ -82,9 +82,11 @@ pub struct NetworkManager {
     sampler: worker::Worker<worker::Probe, worker::Sample>,
     service: service_link::ServiceLink,
     pub service_session_active: bool,
+    pub service_checked: bool,
+    pub capture_health: core::CaptureHealth,
     reader: worker::Worker<worker::Selection, Result<worker::Panel, String>>,
     next_panel: Option<worker::Selection>,
-    export: Option<std::sync::mpsc::Receiver<(u64, Result<store::PendingExport, String>)>>,
+    export: Option<std::sync::mpsc::Receiver<(u64, Result<(PathBuf, PathBuf, ExportReport), String>)>>,
     last_check: Option<Instant>,
     last_sample: Option<i64>,
     queued_toggle: Option<bool>,
@@ -128,6 +130,8 @@ impl NetworkManager {
             sampler: worker::samplers(base_dir.to_owned()),
             service: service_link::ServiceLink::new(pipe_name.clone(), instance_id.clone()),
             service_session_active: false,
+            service_checked: simulated,
+            capture_health: core::CaptureHealth::default(),
             reader: worker::reader(base_dir.to_owned()),
             next_panel: None,
             export: None,
@@ -177,16 +181,24 @@ impl NetworkManager {
         if self.simulated {
             return;
         }
-        let local = self
+        let desired: Vec<service_link::DesiredSession> = self
             .sessions
             .active_sessions
             .values()
-            .find(|s| s.source_kind == SourceKind::Laptop && !s.read_revoked)
-            .map(|s| s.session_id.clone());
-        if local.is_none() {
+            .filter(|s| !s.read_revoked)
+            .map(|s| service_link::DesiredSession {
+                local_id: s.session_id.clone(),
+                source_kind: s.source_kind,
+                connection_id: s.connection_id.clone(),
+                display_label: s.display_label.clone(),
+                ip: s.ip.clone(),
+                mac: s.mac.clone(),
+            })
+            .collect();
+        if desired.is_empty() {
             self.service_session_active = false;
         }
-        self.service.request(local, reason);
+        self.service.request(desired, reason);
         self.last_check = Some(Instant::now());
     }
 
@@ -246,11 +258,67 @@ impl NetworkManager {
         }
         let mut changed = false;
         if let Some(result) = self.service.take() {
-            self.caps.service_connected = result.is_ok();
-            self.service_error = result.as_ref().err().cloned().unwrap_or_default();
-            self.service_session_active = result.as_ref().is_ok_and(|r| r.session_active);
-            self.caps.service_version = result.map(|r| r.version).unwrap_or_default();
-            // A limited service session is not a packet capture confirmation.
+            self.service_checked = true;
+            match result {
+                Ok(snap) => {
+                    self.caps = snap.caps;
+                    self.caps.service_connected = true;
+                    self.caps.service_version = snap.version;
+                    self.service_error.clear();
+                    self.capture_health = snap.health;
+                    self.service_session_active = !snap.sessions.is_empty();
+                    // Promote active sessions to Recording and sync live captured byte counts + DHCP hostnames.
+                    for (local_id, remote) in snap.sessions {
+                        if let Some(ses) = self.sessions.active_sessions.get_mut(&local_id) {
+                            ses.state = remote.state;
+                            ses.stop_reason = remote.stop_reason;
+                            ses.quality = remote.quality;
+                            if remote.rx_bytes.is_some() {
+                                ses.rx_bytes = remote.rx_bytes;
+                            }
+                            if remote.tx_bytes.is_some() {
+                                ses.tx_bytes = remote.tx_bytes;
+                            }
+                            ses.pkts_captured = remote.pkts_captured;
+                            ses.pkts_dropped = remote.pkts_dropped;
+                            ses.pkts_truncated = remote.pkts_truncated;
+                            if !remote.display_label.is_empty()
+                                && remote.source_kind == SourceKind::HotspotClient
+                                && ses.display_label == "Perangkat Wi-Fi Direct"
+                            {
+                                ses.display_label = remote.display_label.clone();
+                            }
+                            if let Some(c) = self
+                                .clients
+                                .iter_mut()
+                                .find(|cl| cl.connection_id == ses.connection_id)
+                            {
+                                c.rx_bytes = ses.rx_bytes;
+                                c.tx_bytes = ses.tx_bytes;
+                                if ses.display_label != "Perangkat Wi-Fi Direct" {
+                                    c.display_name = ses.display_label.clone();
+                                }
+                            }
+                        }
+                    }
+                    self.hotspot.clients = self.clients.clone();
+                    if self.sessions.active_count() > 0 && self.caps.full_packet_capture {
+                        self.last_status_msg = format!(
+                            "Merekam {} sesi aktif (terisolasi per perangkat).",
+                            self.sessions.active_count()
+                        );
+                    }
+                }
+                Err(e) => {
+                    self.caps.service_connected = false;
+                    self.caps.service_version.clear();
+                    self.caps.laptop_capture = false;
+                    self.caps.full_packet_capture = false;
+                    self.caps.hotspot_isolation_verified = false;
+                    self.service_session_active = false;
+                    self.service_error = e;
+                }
+            }
             changed = true;
         }
         let now = chrono::Utc::now().timestamp();
@@ -350,8 +418,22 @@ impl NetworkManager {
             .reconcile_hotspot_clients(on, &observations, now);
         for (c, original) in clients.iter_mut().zip(&hs.clients) {
             c.needs_reconfirm = original.needs_reconfirm;
+            // Preserve live captured bytes & discovered DHCP name from active service session.
+            if let Some(ref sid) = c.active_session_id
+                && let Some(ses) = self.sessions.active_sessions.get(sid)
+            {
+                c.rx_bytes = ses.rx_bytes;
+                c.tx_bytes = ses.tx_bytes;
+                if ses.display_label != "Perangkat Wi-Fi Direct" {
+                    c.display_name = ses.display_label.clone();
+                }
+            }
         }
+        let had_ended = !ended.is_empty();
         self.close_ended(ended, now);
+        if had_ended {
+            self.sync_service("disconnected");
+        }
         if self
             .pending_consent
             .as_ref()
@@ -385,8 +467,10 @@ impl NetworkManager {
             };
             let reason = if self.caps.service_connected {
                 ""
+            } else if !self.service_checked {
+                "Menghubungkan ke Sorela Network Service…"
             } else {
-                "Paket tidak direkam: layanan Sorela Network Service belum terpasang. Menampilkan tabel koneksi lokal."
+                "Paket tidak direkam: layanan Sorela Network Service belum terhubung. Menampilkan tabel koneksi lokal."
             };
             let ses = self.sessions.start_laptop_session(now, state, reason);
             if !self
@@ -402,8 +486,10 @@ impl NetworkManager {
             }
             self.last_status_msg = if state == SessionStateKind::Recording {
                 "Pemantauan laptop aktif (merekam).".into()
+            } else if !self.service_checked {
+                "Pemantauan laptop aktif. Menghubungkan ke layanan perekam…".into()
             } else {
-                "Pemantauan terbatas. Riwayat TCP laptop dijeda saat hotspot aktif. Paket tidak direkam.".into()
+                "Pemantauan terbatas. Layanan perekam belum terhubung; tabel koneksi lokal tetap ditampilkan.".into()
             };
         } else {
             let laptop_ids: Vec<String> = self
@@ -537,13 +623,26 @@ impl NetworkManager {
         }
         self.hotspot.clients = self.clients.clone();
         self.last_status_msg = if state == SessionStateKind::Limited {
+            if !self.caps.service_connected {
+                format!(
+                    "Izin {} tercatat. Hubungkan/perbarui Sorela Network Service (Admin) untuk mulai merekam paket.",
+                    ses.display_label
+                )
+            } else {
+                format!(
+                    "Izin {} tercatat. Paket belum direkam karena layanan belum siap.",
+                    ses.display_label
+                )
+            }
+        } else {
             format!(
-                "Izin {} tercatat. Paket belum direkam karena trafik tamu belum dapat dipisahkan.",
+                "Izin {} aktif — merekam trafik terisolasi per perangkat.",
                 ses.display_label
             )
-        } else {
-            format!("Izin {} dicatat ({}).", ses.display_label, state.label_id())
         };
+        if !self.simulated {
+            self.sync_service("consent_granted");
+        }
         Ok(ses)
     }
 
@@ -566,9 +665,14 @@ impl NetworkManager {
             if c.connection_id == connection_id {
                 c.authorized = false;
                 c.active_session_id = None;
+                c.rx_bytes = None;
+                c.tx_bytes = None;
             }
         }
         self.hotspot.clients = self.clients.clone();
+        if !self.simulated {
+            self.sync_service("consent_revoked");
+        }
         self.last_status_msg =
             "Izin dicabut. Perangkat kembali ke status Dasar (Wi-Fi tetap tersambung).".into();
     }
@@ -606,6 +710,14 @@ impl NetworkManager {
         self.pending_disclosure = None;
         if let Some(ref st) = self.store {
             let _ = st.revoke_read_access(session_id, chrono::Utc::now().timestamp());
+        }
+        if !self.simulated && self.caps.service_connected && !self.pipe_name.is_empty() {
+            let _ = ipc::send_request(
+                &self.pipe_name,
+                &core::IpcRequest::RevokeReadAccess {
+                    session_id: session_id.to_string(),
+                },
+            );
         }
         if let Some(s) = self.sessions.active_sessions.get_mut(session_id) {
             s.read_revoked = true;
@@ -697,6 +809,14 @@ impl NetworkManager {
     }
 
     pub fn packet_detail(&self, packet_id: i64) -> Option<PacketDetail> {
+        if !self.simulated && self.caps.service_connected && !self.pipe_name.is_empty() {
+            if let Ok(core::IpcResponse::Packet { detail: Some(d), .. }) = ipc::send_request(
+                &self.pipe_name,
+                &core::IpcRequest::GetPacketDetail { packet_id },
+            ) {
+                return Some(d);
+            }
+        }
         let now = chrono::Utc::now().timestamp();
         self.store
             .as_ref()
@@ -729,12 +849,26 @@ impl NetworkManager {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         let dir = self.base_dir.clone();
         let generation = self.access_gen;
+        let use_pipe = (!self.simulated && self.caps.service_connected && !self.pipe_name.is_empty())
+            .then(|| self.pipe_name.clone());
         std::thread::Builder::new()
             .name("sorela-network-export".into())
             .spawn(move || {
-                let result = NetworkStore::worker_connection(&dir, false)
-                    .and_then(|db| db.prepare_export(&[], &dest, chrono::Utc::now().timestamp()))
-                    .map_err(|e| e.to_string());
+                let result = if let Some(pipe) = use_pipe {
+                    export_via_service(&pipe, &dest)
+                } else {
+                    let partial = dest.with_file_name(format!(".{}.partial.pcapng", make_opaque_id("sorela-export")));
+                    NetworkStore::worker_connection(&dir, false)
+                        .and_then(|db| {
+                            db.prepare_export(&[], &partial, chrono::Utc::now().timestamp())
+                                .and_then(|p| p.publish(chrono::Utc::now().timestamp()))
+                        })
+                        .map(|mut rep| {
+                            rep.path = dest.to_string_lossy().to_string();
+                            (partial, dest, rep)
+                        })
+                        .map_err(|e| e.to_string())
+                };
                 let _ = tx.send((generation, result));
             })
             .map_err(|e| e.to_string())?;
@@ -749,12 +883,22 @@ impl NetworkManager {
         }
         self.export = None;
         Some(match result {
+            Ok((generation, Ok((partial, _, _)))) if generation != self.access_gen => {
+                let _ = std::fs::remove_file(&partial);
+                Err("Hak akses berubah. Ekspor dibatalkan.".into())
+            }
             Ok((generation, _)) if generation != self.access_gen => {
                 Err("Hak akses berubah. Ekspor dibatalkan.".into())
             }
-            Ok((_, Ok(pending))) => pending
-                .publish(chrono::Utc::now().timestamp())
-                .map_err(|e| e.to_string()),
+            Ok((_, Ok((partial, dest, mut report)))) => {
+                if let Err(e) = std::fs::rename(&partial, &dest) {
+                    let _ = std::fs::remove_file(&partial);
+                    Err(e.to_string())
+                } else {
+                    report.path = dest.to_string_lossy().to_string();
+                    Ok(report)
+                }
+            }
             Ok((_, Err(e))) => Err(e),
             Err(_) => Err("Proses ekspor terhenti.".into()),
         })
@@ -771,12 +915,33 @@ impl NetworkManager {
         if metadata {
             self.stop_all_recording("history_deleted");
         }
-        let st = self
-            .store
-            .as_mut()
-            .ok_or_else(|| "Database jaringan tidak tersedia.".to_string())?;
-        st.delete_data(session_id, packets, metadata)
-            .map_err(|e| e.to_string())
+        let mut rep = DeleteReport::default();
+        if !self.simulated && self.caps.service_connected && !self.pipe_name.is_empty() {
+            if let Ok(core::IpcResponse::Deleted { report, .. }) = ipc::send_request(
+                &self.pipe_name,
+                &core::IpcRequest::DeleteData {
+                    instance_id: self.instance_id.clone(),
+                    proto_version: core::NETWORK_PROTO_VERSION,
+                    session_id: session_id.map(str::to_string),
+                    delete_packets: packets,
+                    delete_metadata: metadata,
+                },
+            ) {
+                rep.sessions_affected = report.sessions_affected;
+                rep.packets_removed = report.packets_removed;
+                rep.metadata_removed = report.metadata_removed;
+                rep.files_removed = report.files_removed;
+            }
+        }
+        if let Some(st) = self.store.as_mut() {
+            if let Ok(loc) = st.delete_data(session_id, packets, metadata) {
+                rep.sessions_affected = rep.sessions_affected.saturating_add(loc.sessions_affected);
+                rep.packets_removed = rep.packets_removed.saturating_add(loc.packets_removed);
+                rep.metadata_removed = rep.metadata_removed.saturating_add(loc.metadata_removed);
+                rep.files_removed = rep.files_removed.saturating_add(loc.files_removed);
+            }
+        }
+        Ok(rep)
     }
 
     /// Seed realistic synthetic data matching Ch. 10 examples (Laptop 120 MB, HP A 480 MB, HP B guest).
@@ -983,6 +1148,62 @@ impl NetworkManager {
         }
         self.last_status_msg = "Simulasi aktif: Laptop & HP A merekam, HP B tamu (Dasar).".into();
     }
+}
+
+fn export_via_service(pipe: &str, dest: &Path) -> Result<(PathBuf, PathBuf, ExportReport), String> {
+    use std::io::Write;
+    let (export_id, report) = match ipc::send_request(
+        pipe,
+        &core::IpcRequest::ExportPrepare {
+            session_ids: Vec::new(),
+        },
+    )? {
+        core::IpcResponse::ExportReady {
+            export_id, report, ..
+        } => (export_id, report),
+        core::IpcResponse::Error { message, .. } => return Err(message),
+        _ => return Err("Layanan gagal menyiapkan ekspor PCAPNG.".into()),
+    };
+    let partial = dest.with_file_name(format!(".{}.partial", make_opaque_id("sorela-export")));
+    let mut out = match std::fs::File::create_new(&partial) {
+        Ok(f) => f,
+        Err(e) => {
+            let _ = ipc::send_request(pipe, &core::IpcRequest::ExportClose { export_id });
+            return Err(e.to_string());
+        }
+    };
+    let mut offset = 0u64;
+    let copy_res = (|| -> Result<(), String> {
+        loop {
+            match ipc::send_request(
+                pipe,
+                &core::IpcRequest::ExportReadChunk {
+                    export_id: export_id.clone(),
+                    offset,
+                    max_bytes: 256 * 1024,
+                },
+            )? {
+                core::IpcResponse::ExportData { data_b64, eof, .. } => {
+                    let bytes = core::b64_decode(&data_b64)?;
+                    offset = offset.saturating_add(bytes.len() as u64);
+                    out.write_all(&bytes).map_err(|e| e.to_string())?;
+                    if eof {
+                        break;
+                    }
+                }
+                core::IpcResponse::Error { message, .. } => return Err(message),
+                _ => return Err("Aliran ekspor layanan terputus.".into()),
+            }
+        }
+        out.flush().map_err(|e| e.to_string())
+    })();
+    drop(out);
+    let _ = ipc::send_request(pipe, &core::IpcRequest::ExportClose { export_id });
+    if let Err(e) = copy_res {
+        let _ = std::fs::remove_file(&partial);
+        return Err(e);
+    }
+    Ok((partial, dest.to_owned(), report))
 }
 
 #[cfg(test)]

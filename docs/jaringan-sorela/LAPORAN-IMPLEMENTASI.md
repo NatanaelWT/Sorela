@@ -1,3 +1,24 @@
+# Hasil pengujian Jaringan Sorela 0.31.0
+
+31 Desember 2026 · Windows x64 · Peningkatan di atas 0.30.4
+
+## Perbaikan Utama pada 0.31.0
+
+- **Deteksi perangkat stabil (hilang-muncul diperbaiki).** Sebelumnya `interfaces.rs` membuang tetangga `NlnsStale`, sehingga HP yang diam ~15–45 detik langsung dianggap `disconnected` (`S-...` berhenti dalam 0–9 detik di `network.sqlite3`). Sekarang Sorela:
+  - Membaca `Microsoft-Windows-WLAN-AutoConfig/Operational` (`EventID 20019` asosiasi + `11004`/`8003`/`8008` berhenti) langsung lewat API `wevtapi.dll` tanpa PowerShell, sehingga perangkat terdeteksi terus dan waktu mulai sambungan (`connected_since`) sesuai realitas.
+  - Mempertahankan status `NlnsStale` dan *grace window* 90 detik pada adaptor hotspot `LUID` yang sama.
+  - Catatan jujur: ubin Quick Settings Windows (`0/8 - FLIP`) merupakan keterbatasan API WinRT `NetworkOperatorTetheringManager` pada adaptor Wi-Fi Direct dengan MAC acak; Sorela sendiri mendeteksi stabil **12/12 sampel `count=1 max=8 rows=1 inferred=0`** (`32.7–55.3 ms`, UI drain `p95=21 µs`).
+- **Perekaman trafik nyata per perangkat (`PktMon.exe`).**
+  - Menambahkan `src/network/capture.rs` di `sorela-network-service.exe` (`NETWORK_PROTO_VERSION = 3`).
+  - Memfilter di tingkat kernel (`pktmon filter add -m <MAC>`) dan verifikasi header Ethernet per MAC sehingga perangkat tamu tanpa izin dibuang dan tidak pernah dicampur.
+  - Mendukung pembacaan PCAPNG (`if_tsresol` µs/ns) untuk `pktmon etl2pcap`, menghitung `rx_bytes`/`tx_bytes` IP akurat, aliran 5-tuple, DNS, TLS SNI, nama DHCPv4 Option 12, dan arsip segmen bergulir 10 GB.
+  - Menghubungkan `ServiceLink` multi-sesi (`Laptop` + semua `HotspotClient` berizin) serta pembacaan data, hapus, cabut akses, dan ekspor PCAPNG terpotong (*chunked*) dari layanan lewat Named Pipe.
+  - Memperbaiki *race* startup sehingga sesi laptop otomatis promosi ke `Merekam` setelah layanan merespons.
+- **Perbaikan layout Tentang & Donasi.** Baris profil pembuat (`NW · Natanael Wijaya Tiono · Buka GitHub`) pada `ui/about.slint` diperbaiki tingginya agar rata tengah vertikal di mode gelap, terang, dan sempit (`940px`).
+- **Status verifikasi `0.31.0` sebelum pembaruan SCM Admin:** `81/81` tes aplikasi + `15/15` tes layanan lulus tanpa peringatan, `STATUS=VERIFIED PROTO=3`, dan diagnostik live `FLIP` lulus `12/12`. Pembaruan biner layanan di `C:\Program Files\Sorela\NetworkService` dan uji perekaman `PktMon` langsung pada HP memerlukan PowerShell Administrator (`.\scripts\network-service.ps1 -Action Update`).
+
+---
+
 # Hasil pengujian Jaringan Sorela 0.30.4
 
 31 Desember 2026 · Windows x64 · Dibandingkan dengan versi 0.30.1

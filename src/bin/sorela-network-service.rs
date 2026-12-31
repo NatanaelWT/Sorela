@@ -1,8 +1,10 @@
 //! Standalone `sorela-network-service.exe` companion binary (K07).
-//! Runs separately with admin rights when installed; enforces user-SID ACL named pipe IPC,
-//! `PIPE_REJECT_REMOTE_CLIENTS`, heartbeat 5s watchdog, session/consent policy, and 10 GB rolling archive.
-//! Never runs capture without an active authorized session and never bypasses guest isolation checks.
+//! Runs separately with admin rights (`LocalSystem` in SCM); enforces user-SID ACL named pipe IPC,
+//! `PIPE_REJECT_REMOTE_CLIENTS`, heartbeat 5s watchdog, real `PktMon.exe` per-device isolated capture,
+//! passive DHCP/DNS/TLS SNI extraction, and 10 GB rolling PCAPNG archive.
 
+#[path = "../network/capture.rs"]
+mod capture;
 #[path = "../network/core.rs"]
 mod core;
 #[path = "../network/ipc.rs"]
@@ -16,21 +18,23 @@ mod store;
 #[path = "../network/windows_net.rs"]
 mod windows_net;
 
-// Re-export module root expected by `crate::network::...` paths inside shared modules.
 mod network {
     pub(crate) use crate::core;
     pub(crate) use crate::pcapng;
-    #[cfg(test)]
+    pub(crate) use crate::store;
     pub(crate) use crate::windows_net;
 }
 
 use crate::core::{
     IpcRequest, IpcResponse, NETWORK_APP_VERSION, NETWORK_PROTO_VERSION, SessionStateKind,
-    SourceKind, pipe_name_for_key,
+    SourceKind, b64_encode, make_opaque_id, pipe_name_for_key,
 };
-use crate::sessions::SessionManager;
+use crate::sessions::{PendingConsent, SessionManager};
 use crate::store::NetworkStore;
+use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -206,8 +210,6 @@ mod scm {
         let h = unsafe { RegisterServiceCtrlHandlerW(name.as_ptr(), Some(ctrl_handler)) };
         STATUS_HANDLE.store(h, Ordering::Relaxed);
         set_state(SERVICE_START_PENDING, 0);
-        // SCM normally runs as LocalSystem. The pipe must belong to the
-        // specific desktop account selected by the administrator at install.
         let Some(owner_sid) = std::env::args()
             .skip_while(|arg| arg != "--owner-sid")
             .nth(1)
@@ -253,7 +255,7 @@ mod scm {
         ];
         let _ = null_mut::<c_void>();
         if unsafe { StartServiceCtrlDispatcherW(table.as_ptr()) } == 0 {
-            return Err("Gagal mendaftarkan SorelaNetworkService ke Windows SCM (jalankan melalui SCM atau gunakan --run-pipe).".into());
+            return Err("Gagal mendaftarkan SorelaNetworkService ke Windows SCM.".into());
         }
         Ok(())
     }
@@ -271,6 +273,20 @@ fn sanitize_sid(sid: &str) -> String {
         .collect()
 }
 
+fn capture_targets_from_sessions(sm: &SessionManager) -> Vec<capture::CaptureTarget> {
+    sm.active_sessions
+        .values()
+        .filter(|s| !s.read_revoked)
+        .map(|s| capture::CaptureTarget {
+            session_id: s.session_id.clone(),
+            source_kind: s.source_kind,
+            mac: s.mac.as_deref().and_then(pcapng::parse_mac_bytes),
+            ip: s.ip.clone(),
+            label: s.display_label.clone(),
+        })
+        .collect()
+}
+
 fn serve_pipe(
     pipe_name: &str,
     owner_sid: &str,
@@ -284,37 +300,101 @@ fn serve_pipe(
     #[cfg(target_os = "windows")]
     {
         let state = std::sync::Arc::new(std::sync::Mutex::new((sm, store)));
+        let cap_enabled = max_requests.is_none() && caps.pktmon_available && caps.laptop_capture;
+        let mut capturer = if cap_enabled {
+            Some(capture::CaptureHandle::spawn(
+                data_dir.to_owned(),
+                state.clone(),
+            ))
+        } else {
+            None
+        };
+        let cap_targets_sync = capturer.as_ref().map(|c| c.status.clone());
+        let cap_err_ref = capturer.as_ref().map(|c| c.last_error.clone());
+        let cap_ref = capturer.as_ref().map(|c| {
+            // Cheap target sync helper via CaptureHandle
+            (c.status.clone(), c.last_error.clone())
+        });
+        let _ = (cap_targets_sync, cap_ref);
+        let export_dir = data_dir.join("exports");
+        let _ = std::fs::remove_dir_all(&export_dir);
+        let _ = std::fs::create_dir_all(&export_dir);
+        let exports: std::sync::Arc<std::sync::Mutex<HashMap<String, (PathBuf, Instant)>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(HashMap::new()));
+
         let watch = std::sync::Arc::downgrade(&state);
-        // ConnectNamedPipe can block forever after the desktop exits. Expire
-        // abandoned sessions independently of the next incoming request.
+        let exp_watch = exports.clone();
+        // Watchdog expires abandoned sessions (>5s no heartbeat) and cleans old temp exports.
         std::thread::Builder::new()
             .name("network-watchdog".into())
             .spawn(move || {
-                let mut last_cleanup = std::time::Instant::now();
+                let mut last_cleanup = Instant::now();
                 loop {
-                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    std::thread::sleep(Duration::from_millis(250));
                     let Some(state) = watch.upgrade() else {
                         break;
                     };
-                    let Ok(mut guard) = state.lock() else {
-                        break;
-                    };
-                    let (sessions, storage) = &mut *guard;
-                    let now = chrono::Utc::now().timestamp();
-                    for s in sessions.check_heartbeat_expired(now) {
-                        let _ = storage.close_session(&s.session_id, now, &s.stop_reason);
+                    if let Ok(mut guard) = state.lock() {
+                        let (sessions, storage) = &mut *guard;
+                        let now = chrono::Utc::now().timestamp();
+                        let expired = sessions.check_heartbeat_expired(now);
+                        if !expired.is_empty() {
+                            for s in expired {
+                                let _ = storage.close_session(&s.session_id, now, &s.stop_reason);
+                            }
+                        }
+                        if last_cleanup.elapsed().as_secs() >= 300 {
+                            let _ = storage.enforce_retention_and_quota(now, 0);
+                            last_cleanup = Instant::now();
+                        }
                     }
-                    if last_cleanup.elapsed().as_secs() >= 300 {
-                        let _ = storage.enforce_retention_and_quota(now, 0);
-                        last_cleanup = std::time::Instant::now();
+                    if let Ok(mut eg) = exp_watch.lock() {
+                        eg.retain(|_, (p, at)| {
+                            if at.elapsed() > Duration::from_secs(120) {
+                                let _ = std::fs::remove_file(p);
+                                false
+                            } else {
+                                true
+                            }
+                        });
                     }
                 }
             })
             .map_err(|e| e.to_string())?;
-        // The pipe ACL selects the Windows account. Bind each granted session
-        // to an instance and a specific opt-in cycle of that account.
-        let mut owner: Option<(String, String)> = None;
+
+        // Sync active sessions to CaptureHandle cleanly from watchdog/handler via shared callback.
+        let mut owner_instance: Option<String> = None;
         let control = state.clone();
+        let exports_h = exports.clone();
+        let export_dir_h = export_dir.clone();
+        // Move capturer into a Mutex shared with IPC handler and shutdown path.
+        let cap_mutex = std::sync::Arc::new(std::sync::Mutex::new(capturer.take()));
+        let cap_for_handler = cap_mutex.clone();
+        let cap_for_watch = cap_mutex.clone();
+        let state_for_cap_watch = state.clone();
+        std::thread::Builder::new()
+            .name("network-cap-sync".into())
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(Duration::from_millis(300));
+                    if scm::stopping() {
+                        break;
+                    }
+                    let targets = state_for_cap_watch
+                        .lock()
+                        .map(|g| capture_targets_from_sessions(&g.0))
+                        .unwrap_or_default();
+                    if let Ok(cg) = cap_for_watch.lock()
+                        && let Some(ref c) = *cg
+                    {
+                        c.sync_targets(targets);
+                    } else {
+                        break;
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+
         let mut handler = move |req| {
             let Ok(mut guard) = control.lock() else {
                 return IpcResponse::Error {
@@ -332,17 +412,16 @@ fn serve_pipe(
             }
             let (sm, store) = &mut *guard;
             let now = chrono::Utc::now().timestamp();
-            // Always stop orphaned sessions if desktop heartbeat lapsed > 5 seconds!
             for expired in sm.check_heartbeat_expired(now) {
                 let _ = store.close_session(&expired.session_id, now, &expired.stop_reason);
             }
             if sm.active_count() == 0 {
-                owner = None;
+                owner_instance = None;
             }
-            let reject = |code: &str, message: &str| IpcResponse::Error {
+            let reject = |generation: u64, code: &str, message: &str| IpcResponse::Error {
                 code: code.into(),
                 message: message.into(),
-                generation: sm.generation,
+                generation,
             };
             match &req {
                 IpcRequest::StartSession {
@@ -364,20 +443,42 @@ fn serve_pipe(
                     ..
                 } => {
                     if *proto_version != NETWORK_PROTO_VERSION {
-                        return reject("wrong_protocol", "Versi aplikasi dan layanan tidak cocok.");
+                        return reject(sm.generation, "wrong_protocol", "Versi aplikasi dan layanan tidak cocok.");
                     }
                     if instance_id.is_empty()
                         || instance_id.len() > 128
-                        || owner.as_ref().is_some_and(|(app, _)| app != instance_id)
+                        || owner_instance.as_ref().is_some_and(|app| app != instance_id)
                     {
-                        return reject("wrong_instance", "Sesi dikendalikan oleh aplikasi lain.");
+                        return reject(sm.generation, "wrong_instance", "Sesi dikendalikan oleh aplikasi lain.");
                     }
                     if *generation != sm.generation {
-                        return reject("stale_generation", "Status sesi telah berubah.");
+                        return reject(sm.generation, "stale_generation", "Status sesi telah berubah.");
+                    }
+                }
+                IpcRequest::DeleteData {
+                    proto_version,
+                    instance_id,
+                    ..
+                } => {
+                    if *proto_version != NETWORK_PROTO_VERSION {
+                        return reject(sm.generation, "wrong_protocol", "Versi aplikasi dan layanan tidak cocok.");
+                    }
+                    if instance_id.is_empty()
+                        || instance_id.len() > 128
+                        || owner_instance.as_ref().is_some_and(|app| app != instance_id)
+                    {
+                        return reject(sm.generation, "wrong_instance", "Sesi dikendalikan oleh aplikasi lain.");
                     }
                 }
                 _ => {}
             }
+            let sync_cap = |sm: &SessionManager| {
+                if let Ok(cg) = cap_for_handler.lock()
+                    && let Some(ref c) = *cg
+                {
+                    c.sync_targets(capture_targets_from_sessions(sm));
+                }
+            };
             match req {
                 IpcRequest::Hello { proto_version, .. } => {
                     let compatible = proto_version == NETWORK_PROTO_VERSION;
@@ -399,33 +500,50 @@ fn serve_pipe(
                     caps: caps.clone(),
                     generation: sm.generation,
                 },
-                IpcRequest::GetStatus => IpcResponse::Status {
-                    sessions: sm.active_sessions.values().cloned().collect(),
-                    storage: store.storage_state().unwrap_or_default(),
-                    health: core::CaptureHealth {
-                        state: if sm.active_count() > 0 {
-                            "active"
-                        } else {
-                            "idle"
-                        }
-                        .into(),
-                        active_sessions: sm.active_count() as u32,
-                        total_dropped: 0,
-                        total_truncated: 0,
-                        last_gap_reason: String::new(),
-                    },
-                    generation: sm.generation,
-                },
+                IpcRequest::GetStatus => {
+                    let cap_state = if let Ok(cg) = cap_for_handler.lock()
+                        && let Some(ref c) = *cg
+                    {
+                        c.status
+                            .lock()
+                            .map(|s| s.clone())
+                            .unwrap_or_else(|_| "idle".into())
+                    } else if sm.active_count() > 0 {
+                        "limited".into()
+                    } else {
+                        "idle".into()
+                    };
+                    let last_gap = cap_err_ref
+                        .as_ref()
+                        .and_then(|e| e.lock().ok().map(|s| s.clone()))
+                        .unwrap_or_default();
+                    let dropped: u64 = sm.active_sessions.values().map(|s| s.pkts_dropped).sum();
+                    let trunc: u64 = sm.active_sessions.values().map(|s| s.pkts_truncated).sum();
+                    IpcResponse::Status {
+                        sessions: sm.active_sessions.values().cloned().collect(),
+                        storage: store.storage_state().unwrap_or_default(),
+                        health: core::CaptureHealth {
+                            state: cap_state,
+                            active_sessions: sm.active_count() as u32,
+                            total_dropped: dropped,
+                            total_truncated: trunc,
+                            last_gap_reason: last_gap,
+                        },
+                        generation: sm.generation,
+                    }
+                }
                 IpcRequest::Heartbeat {
                     instance_id,
-                    session_id,
+                    session_ids,
                     generation,
                 } => {
-                    if !owner.as_ref().is_some_and(|(app, _)| app == &instance_id)
+                    if !owner_instance.as_ref().is_some_and(|app| app == &instance_id)
                         || generation != sm.generation
-                        || !sm.active_sessions.contains_key(&session_id)
+                        || session_ids.is_empty()
+                        || !session_ids.iter().all(|id| sm.active_sessions.contains_key(id))
                     {
                         return reject(
+                            sm.generation,
                             "inactive_session",
                             "Sesi layanan sudah berakhir atau berbeda.",
                         );
@@ -433,7 +551,7 @@ fn serve_pipe(
                     sm.touch_heartbeat(now);
                     IpcResponse::Ack {
                         ok: true,
-                        session_id: Some(session_id),
+                        session_id: session_ids.first().cloned(),
                         message: "ok".into(),
                         generation: sm.generation,
                     }
@@ -442,6 +560,7 @@ fn serve_pipe(
                     instance_id,
                     connection_id,
                     source_kind,
+                    display_label,
                     ip,
                     mac,
                     consent_confirmed,
@@ -466,46 +585,99 @@ fn serve_pipe(
                             generation: sm.generation,
                         };
                     }
-                    if connection_id.is_empty()
-                        || connection_id.len() > 128
-                        || owner.as_ref().is_some_and(|(_, key)| key != &connection_id)
-                    {
-                        return reject(
-                            "wrong_connection",
-                            "Selesaikan sesi lama sebelum memulai sesi baru.",
-                        );
+                    if connection_id.is_empty() || connection_id.len() > 128 {
+                        return reject(sm.generation, "bad_connection", "ID koneksi tidak valid.");
                     }
-                    let already_active = sm.has_active_laptop();
+                    let ses_state = if caps.full_packet_capture && caps.pktmon_available {
+                        SessionStateKind::Recording
+                    } else {
+                        SessionStateKind::Limited
+                    };
                     let ses = match source_kind {
-                        SourceKind::Laptop => sm.start_laptop_session(
-                            now,
-                            SessionStateKind::Limited,
-                            "Pemantauan laptop terbatas",
-                        ),
+                        SourceKind::Laptop => {
+                            let already = sm.has_active_laptop();
+                            let s = sm.start_laptop_session(
+                                now,
+                                ses_state,
+                                if ses_state == SessionStateKind::Recording {
+                                    ""
+                                } else {
+                                    "Pemantauan laptop terbatas"
+                                },
+                            );
+                            if !already && store.insert_session(&s, true).is_err() {
+                                sm.stop_session(&s.session_id, "storage_failed", now);
+                                return reject(sm.generation, "storage_failed", "Sesi tidak dapat disimpan.");
+                            }
+                            s
+                        }
                         SourceKind::HotspotClient => {
-                            return IpcResponse::Error {
-                                code: "isolation_unverified".into(),
-                                message:
-                                    "Pemisahan tamu hotspot memerlukan uji perangkat fisik tahap 1."
-                                        .into(),
-                                generation: sm.generation,
+                            let Some(mac_str) = mac.clone().filter(|m| core::is_valid_mac(m)) else {
+                                return reject(
+                                    sm.generation,
+                                    "missing_mac",
+                                    "Alamat MAC perangkat wajib ada untuk isolasi trafik tamu.",
+                                );
                             };
+                            if let Some(existing) = sm
+                                .active_sessions
+                                .values()
+                                .find(|s| s.connection_id == connection_id)
+                            {
+                                existing.clone()
+                            } else {
+                                let label = if display_label.trim().is_empty() {
+                                    "Perangkat Wi-Fi Direct".to_string()
+                                } else {
+                                    display_label.trim().to_string()
+                                };
+                                let clients = vec![core::HotspotClientInfo {
+                                    connection_id: connection_id.clone(),
+                                    display_name: label.clone(),
+                                    ip: ip.clone(),
+                                    mac: Some(mac_str.clone()),
+                                    connected_since: now,
+                                    rx_bytes: Some(0),
+                                    tx_bytes: Some(0),
+                                    authorized: false,
+                                    needs_reconfirm: false,
+                                    active_session_id: None,
+                                }];
+                                let pend = PendingConsent {
+                                    connection_id: connection_id.clone(),
+                                    display_name: label,
+                                    ip,
+                                    mac: Some(mac_str),
+                                    opened_at: now,
+                                };
+                                match sm.grant_client_consent(&pend, &clients, now, ses_state) {
+                                    Ok(s) => {
+                                        if store.insert_session(&s, true).is_err() {
+                                            sm.stop_session(&s.session_id, "storage_failed", now);
+                                            return reject(
+                                                sm.generation,
+                                                "storage_failed",
+                                                "Sesi perangkat tidak dapat disimpan.",
+                                            );
+                                        }
+                                        s
+                                    }
+                                    Err(e) => return reject(sm.generation, "consent_invalid", &e),
+                                }
+                            }
                         }
                     };
-                    if !already_active && store.insert_session(&ses, true).is_err() {
-                        sm.stop_session(&ses.session_id, "storage_failed", now);
-                        return IpcResponse::Error {
-                            code: "storage_failed".into(),
-                            message: "Sesi tidak dapat disimpan.".into(),
-                            generation: sm.generation,
-                        };
-                    }
-                    owner = Some((instance_id, connection_id));
+                    owner_instance = Some(instance_id);
                     sm.touch_heartbeat(now);
+                    sync_cap(sm);
                     IpcResponse::Ack {
                         ok: true,
                         session_id: Some(ses.session_id),
-                        message: "Sesi terbatas. Paket tidak direkam.".into(),
+                        message: if ses.state == SessionStateKind::Recording {
+                            "Merekam paket & statistik.".into()
+                        } else {
+                            "Sesi terbatas.".into()
+                        },
                         generation: sm.generation,
                     }
                 }
@@ -515,6 +687,7 @@ fn serve_pipe(
                     if let Some(s) = sm.stop_session(&session_id, &reason, now) {
                         let _ = store.close_session(&s.session_id, now, &reason);
                     }
+                    sync_cap(sm);
                     IpcResponse::Ack {
                         ok: true,
                         session_id: Some(session_id),
@@ -526,10 +699,112 @@ fn serve_pipe(
                     for s in sm.stop_all(&reason, now) {
                         let _ = store.close_session(&s.session_id, now, &reason);
                     }
+                    sync_cap(sm);
                     IpcResponse::Ack {
                         ok: true,
                         session_id: None,
                         message: "Semua sesi dihentikan.".into(),
+                        generation: sm.generation,
+                    }
+                }
+                IpcRequest::GetUsageSummary {
+                    start_ts,
+                    end_ts,
+                    guest_count,
+                } => IpcResponse::Usage {
+                    summary: store
+                        .usage_summary(start_ts, end_ts, guest_count)
+                        .unwrap_or_default(),
+                    generation: sm.generation,
+                },
+                IpcRequest::DeleteData {
+                    session_id,
+                    delete_packets,
+                    delete_metadata,
+                    ..
+                } => {
+                    if delete_metadata {
+                        if let Some(ref sid) = session_id {
+                            if let Some(s) = sm.stop_session(sid, "history_deleted", now) {
+                                let _ = store.close_session(&s.session_id, now, "history_deleted");
+                            }
+                        } else {
+                            for s in sm.stop_all("history_deleted", now) {
+                                let _ = store.close_session(&s.session_id, now, "history_deleted");
+                            }
+                        }
+                        sync_cap(sm);
+                    }
+                    match store.delete_data(session_id.as_deref(), delete_packets, delete_metadata) {
+                        Ok(report) => IpcResponse::Deleted {
+                            report,
+                            generation: sm.generation,
+                        },
+                        Err(e) => reject(sm.generation, "storage_failed", &e.to_string()),
+                    }
+                }
+                IpcRequest::ExportPrepare { session_ids } => {
+                    let exp_id = make_opaque_id("exp");
+                    let dest = export_dir_h.join(format!("{exp_id}.pcapng"));
+                    match store.prepare_export(&session_ids, &dest, now).and_then(|p| p.publish(now)) {
+                        Ok(report) => {
+                            let total_bytes = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+                            if let Ok(mut eg) = exports_h.lock() {
+                                eg.insert(exp_id.clone(), (dest, Instant::now()));
+                            }
+                            IpcResponse::ExportReady {
+                                export_id: exp_id,
+                                total_bytes,
+                                report,
+                                generation: sm.generation,
+                            }
+                        }
+                        Err(e) => reject(sm.generation, "export_failed", &e.to_string()),
+                    }
+                }
+                IpcRequest::ExportReadChunk {
+                    export_id,
+                    offset,
+                    max_bytes,
+                } => {
+                    let path_opt = exports_h
+                        .lock()
+                        .ok()
+                        .and_then(|eg| eg.get(&export_id).map(|(p, _)| p.clone()));
+                    let Some(path) = path_opt else {
+                        return reject(sm.generation, "not_found", "Ekspor tidak ditemukan atau kedaluwarsa.");
+                    };
+                    let want = (max_bytes as usize).clamp(1, 512 * 1024);
+                    let res = (|| -> std::io::Result<(Vec<u8>, bool)> {
+                        let mut f = std::fs::File::open(&path)?;
+                        let len = f.metadata()?.len();
+                        f.seek(SeekFrom::Start(offset))?;
+                        let mut buf = vec![0u8; want];
+                        let n = f.read(&mut buf)?;
+                        buf.truncate(n);
+                        Ok((buf, offset + n as u64 >= len || n == 0))
+                    })();
+                    match res {
+                        Ok((bytes, eof)) => IpcResponse::ExportData {
+                            export_id,
+                            offset,
+                            data_b64: b64_encode(&bytes),
+                            eof,
+                            generation: sm.generation,
+                        },
+                        Err(e) => reject(sm.generation, "export_io", &e.to_string()),
+                    }
+                }
+                IpcRequest::ExportClose { export_id } => {
+                    if let Ok(mut eg) = exports_h.lock()
+                        && let Some((p, _)) = eg.remove(&export_id)
+                    {
+                        let _ = std::fs::remove_file(p);
+                    }
+                    IpcResponse::Ack {
+                        ok: true,
+                        session_id: None,
+                        message: "Ekspor ditutup.".into(),
                         generation: sm.generation,
                     }
                 }
@@ -624,12 +899,9 @@ fn serve_pipe(
                     if sm.stop_session(&session_id, "read_revoked", now).is_some() {
                         let _ = store.close_session(&session_id, now, "read_revoked");
                     }
+                    sync_cap(sm);
                     if store.revoke_read_access(&session_id, now).is_err() {
-                        return IpcResponse::Error {
-                            code: "storage_failed".into(),
-                            message: "Hak baca belum berhasil dicabut.".into(),
-                            generation: sm.generation,
-                        };
+                        return reject(sm.generation, "storage_failed", "Hak baca belum berhasil dicabut.");
                     }
                     IpcResponse::Ack {
                         ok: true,
@@ -640,8 +912,7 @@ fn serve_pipe(
                 }
             }
         };
-        // A blocked pipe read must not keep SCM from stopping the process.
-        // The control thread closes active records before reporting STOPPED.
+
         let pipe = pipe_name.to_owned();
         let sid = owner_sid.to_owned();
         let server = std::thread::Builder::new()
@@ -649,8 +920,14 @@ fn serve_pipe(
             .spawn(move || ipc::run_pipe_server_limited(&pipe, &sid, max_requests, &mut handler))
             .map_err(|e| e.to_string())?;
         while !server.is_finished() && !scm::stopping() {
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(50));
         }
+        if let Ok(mut cg) = cap_mutex.lock()
+            && let Some(mut c) = cg.take()
+        {
+            c.shutdown();
+        }
+        let _ = std::fs::remove_dir_all(&export_dir);
         {
             let mut guard = state
                 .lock()

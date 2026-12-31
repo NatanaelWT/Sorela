@@ -31,13 +31,14 @@ fn device(
     ip: Option<String>,
     mac: Option<String>,
     inferred: bool,
+    connected_since: Option<i64>,
 ) -> HotspotClientInfo {
     HotspotClientInfo {
         connection_id: String::new(),
         display_name: name,
         ip,
         mac,
-        connected_since: chrono::Utc::now().timestamp(),
+        connected_since: connected_since.unwrap_or_else(|| chrono::Utc::now().timestamp()),
         rx_bytes: None,
         tx_bytes: None,
         authorized: false,
@@ -53,37 +54,41 @@ fn mac_key(s: &str) -> String {
         .collect()
 }
 
-fn merge_neighbors(status: &mut HotspotStatusView, peers: Vec<(String, String)>) {
+fn merge_neighbors(status: &mut HotspotStatusView, peers: Vec<interfaces::ObservedPeer>) {
     if status.state != Some(HotspotState::On) {
         return;
     }
     let mut inferred = false;
-    for (mac, ip) in peers {
-        let key = mac_key(&mac);
+    for peer in peers {
+        let key = mac_key(&peer.mac);
         if let Some(client) = status
             .clients
             .iter_mut()
             .find(|c| c.mac.as_deref().is_some_and(|m| mac_key(m) == key))
         {
-            if client.ip.is_none() {
-                client.ip = Some(ip);
+            if client.ip.is_none() && peer.ip.is_some() {
+                client.ip = peer.ip;
             }
-        } else if !status
-            .clients
-            .iter()
-            .any(|c| c.ip.as_deref() == Some(ip.as_str()))
+            if let Some(ts) = peer.connected_since {
+                client.connected_since = client.connected_since.min(ts);
+            }
+        } else if !peer
+            .ip
+            .as_deref()
+            .is_some_and(|ip| status.clients.iter().any(|c| c.ip.as_deref() == Some(ip)))
         {
             status.clients.push(device(
                 "Perangkat Wi-Fi Direct".into(),
-                Some(ip),
-                Some(mac),
-                true,
+                peer.ip,
+                Some(peer.mac),
+                !peer.stable,
+                peer.connected_since,
             ));
             inferred = true;
         }
     }
     if inferred {
-        status.reason = "Sebagian perangkat terdeteksi lewat adaptor hotspot. Daftar dapat terlambat berubah saat perangkat diam atau terputus.".into();
+        status.reason = "Perangkat terdeteksi lewat adaptor Wi-Fi Direct & log WLAN Windows (ikon 0/8 Windows sering tidak menampilkan perangkat bermac acak).".into();
     }
     if !status.clients.is_empty() {
         status.client_count = Some(
@@ -101,7 +106,9 @@ fn merge_link(result: &mut HotspotStatusView, observed: Option<interfaces::Hotsp
         merge_neighbors(result, link.peers);
         if link.inconclusive && result.clients.is_empty() && result.client_count.unwrap_or(0) == 0 {
             result.client_count = None;
-            result.reason="Windows sedang memeriksa sambungan perangkat. Jumlah klien belum dapat dipastikan.".into();
+            result.reason =
+                "Windows sedang memeriksa sambungan perangkat. Jumlah klien belum dapat dipastikan."
+                    .into();
         }
     } else {
         merge_neighbors(result, Vec::new());
@@ -161,6 +168,7 @@ fn status(tm: &Manager) -> Result<HotspotStatusView, String> {
                 ip,
                 mac,
                 false,
+                None,
             ));
         }
     } else {
@@ -171,9 +179,6 @@ fn status(tm: &Manager) -> Result<HotspotStatusView, String> {
 }
 
 pub fn read_or_change(target: Option<bool>) -> Result<HotspotStatusView, String> {
-    // windows-rs caches agile activation factories process-wide. The last worker
-    // leaving its apartment must not tear down the MTA before a replacement
-    // worker reuses a cached factory. Hold one MTA reference until process exit.
     static MTA: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
     MTA.get_or_init(|| {
         unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() }
@@ -226,6 +231,10 @@ mod tests {
     fn incomplete_neighbor_is_not_a_confirmed_zero_or_an_authorized_client() {
         let link = |inconclusive| {
             Some(interfaces::HotspotLink {
+                guid: "test-guid".into(),
+                local_mac: "8E:B8:7E:8F:43:E6".into(),
+                alias: "Local Area Connection* 10".into(),
+                gateway: "192.168.137.1".parse().unwrap(),
                 counters: crate::network::core::HotspotCounters {
                     luid: 1,
                     incoming: 9,
@@ -252,21 +261,28 @@ mod tests {
     }
 
     #[test]
-    fn wifi_direct_repairs_zero_and_deduplicates_by_mac() {
+    fn wifi_direct_repairs_zero_preserves_since_and_deduplicates_by_mac() {
         let mut s = HotspotStatusView {
             state: Some(HotspotState::On),
             client_count: Some(0),
             ..Default::default()
         };
-        let rows = vec![("AA:BB:CC:11:22:33".to_string(), "192.168.77.2".to_string())];
+        let rows = vec![interfaces::ObservedPeer {
+            mac: "BE:5B:15:CB:87:C6".into(),
+            ip: Some("192.168.137.50".into()),
+            connected_since: Some(1_798_681_101),
+            stable: true,
+        }];
         merge_neighbors(&mut s, rows.clone());
         assert_eq!(s.client_count, Some(1));
         assert!(!s.clients[0].authorized);
-        s.clients[0].mac = Some("aa-bb-cc-11-22-33".into());
+        assert_eq!(s.clients[0].connected_since, 1_798_681_101);
+        assert!(!s.clients[0].needs_reconfirm);
+        s.clients[0].mac = Some("be-5b-15-cb-87-c6".into());
         s.clients[0].ip = None;
         merge_neighbors(&mut s, rows.clone());
         assert_eq!(s.clients.len(), 1);
-        assert_eq!(s.clients[0].ip.as_deref(), Some("192.168.77.2"));
+        assert_eq!(s.clients[0].ip.as_deref(), Some("192.168.137.50"));
         s.clients.clear();
         s.state = Some(HotspotState::Off);
         merge_neighbors(&mut s, rows);

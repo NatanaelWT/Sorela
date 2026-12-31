@@ -229,7 +229,7 @@ export component NetworkPanel inherits VerticalLayout {
     if root.active-tab == 0 : ScrollView {
         vertical-stretch: 1;
         VerticalLayout {
-            spacing: 10px; padding-right: 4px; alignment: start;
+            spacing: root.narrow ? 7px : 10px; padding-right: 4px; alignment: start;
             if !root.narrow : HorizontalLayout {
                 spacing: 10px;
                 KpiCard { label: "UNDUH"; value: root.rx-rate-label; val-color: C.teal; sub: "Semua adaptor fisik"; }
@@ -266,7 +266,7 @@ export component NetworkPanel inherits VerticalLayout {
                 }
             }
             Panel {
-                height: 152px;
+                height: root.narrow ? 110px : 152px;
                 VerticalLayout {
                     x: 14px; y: 12px; width: parent.width - 28px; height: parent.height - 24px; spacing: 8px;
                     HorizontalLayout {
@@ -296,9 +296,9 @@ export component NetworkPanel inherits VerticalLayout {
                 }
             }
             Panel {
-                height: cap-col.preferred-height + 20px;
+                height: cap-col.preferred-height + 16px;
                 cap-col := VerticalLayout {
-                    x: 14px; y: 10px; width: parent.width - 28px; spacing: 6px;
+                    x: 14px; y: 8px; width: parent.width - 28px; height: parent.height - 16px; spacing: 4px;
                     HorizontalLayout {
                         spacing: 12px; cross-axis-alignment: center;
                         T { text: "Pantau laptop ini saat Sorela dibuka"; font-size: 12px; font-weight: 600; horizontal-stretch: 1; }
@@ -480,7 +480,7 @@ export component NetworkPanel inherits VerticalLayout {
                             HorizontalLayout {
                                 width: 116px; alignment: start; cross-axis-alignment: center;
                                 NetBadge {
-                                    label: cl.authorized ? "Izin tercatat" : (cl.needs-reconfirm ? "Terdeteksi" : "Dasar");
+                                    label: cl.authorized ? (root.service-connected ? "Merekam" : "Izin tercatat") : (cl.needs-reconfirm ? "Terdeteksi" : "Dasar");
                                     tone: cl.authorized ? 1 : 2;
                                 }
                             }

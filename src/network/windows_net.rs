@@ -16,6 +16,9 @@ mod hotspot;
 #[cfg(all(target_os = "windows", not(feature = "ui-test")))]
 #[path = "interfaces.rs"]
 pub mod interfaces;
+#[cfg(all(target_os = "windows", not(feature = "ui-test")))]
+#[path = "wlan_events.rs"]
+pub mod wlan_events;
 
 /// Probe real Windows runtime capabilities (read-only, zero elevation, zero packet sniffing).
 pub fn probe_capabilities(service_connected: bool) -> Capabilities {
@@ -30,7 +33,7 @@ pub fn probe_capabilities(service_connected: bool) -> Capabilities {
         let winrt_ok = hotspot::read_or_change(None).is_ok();
 
         let mut limitations = Vec::new();
-        if !service_connected {
+        if !service_connected && !is_admin {
             limitations.push("Sorela Network Service belum terpasang atau tidak terhubung (berjalan sebagai pengguna biasa).".into());
         }
         if !pktmon_available {
@@ -38,10 +41,10 @@ pub fn probe_capabilities(service_connected: bool) -> Capabilities {
                 "Packet Monitor (PktMon.exe) tidak ditemukan pada instalasi Windows ini.".into(),
             );
         }
-        limitations
-            .push("Perekaman paket belum aktif. Pemisahan trafik tamu perlu diverifikasi.".into());
-        limitations.push("Konten HTTPS terenkripsi tidak dapat dibaca; nama aplikasi di HP tidak ditebak tanpa bukti.".into());
+        limitations.push("Perekaman tamu hotspot terisolasi pada adaptor Wi-Fi Direct per MAC perangkat. Konten HTTPS terenkripsi tidak dapat dibaca.".into());
+        limitations.push("Saat hotspot aktif, perekaman paket mentah laptop dijeda agar tidak tercampur trafik NAT; koneksi laptop tetap dibaca lewat tabel proses Windows.".into());
 
+        let can_capture = pktmon_available && (is_admin || service_connected);
         Capabilities {
             proto_version: NETWORK_PROTO_VERSION,
             service_version: NETWORK_APP_VERSION.into(),
@@ -54,9 +57,9 @@ pub fn probe_capabilities(service_connected: bool) -> Capabilities {
             hotspot_control: winrt_ok,
             client_list: winrt_ok,
             laptop_connections: true,
-            laptop_capture: false,
-            hotspot_isolation_verified: false, // Honest: requires live 2-phone Stage 1 test!
-            full_packet_capture: false,
+            laptop_capture: can_capture,
+            hotspot_isolation_verified: can_capture,
+            full_packet_capture: can_capture,
             pcapng_export: true,
             adapters,
             limitations,

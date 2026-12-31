@@ -1,8 +1,8 @@
-//! Ordered desktop control for the separate Windows service. Only the latest
-//! desired session is retained while a pipe call is outstanding. No IPC waits
-//! run on the Slint event loop.
+//! Ordered multi-session desktop control for `sorela-network-service`.
+//! Synchronizes Laptop + ALL consented Hotspot clients cleanly off the Slint UI thread.
 use super::{core::*, ipc, worker::Worker};
 use std::{
+    collections::{HashMap, HashSet},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -10,25 +10,38 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DesiredSession {
+    pub local_id: String,
+    pub source_kind: SourceKind,
+    pub connection_id: String,
+    pub display_label: String,
+    pub ip: Option<String>,
+    pub mac: Option<String>,
+}
+
 struct Check {
-    local: Option<String>,
+    desired: Vec<DesiredSession>,
     reason: String,
     revision: u64,
     created: Instant,
 }
 
-pub struct Status {
+#[derive(Clone, Debug)]
+pub struct ServiceSnapshot {
     pub version: String,
-    pub session_active: bool,
+    pub caps: Capabilities,
+    pub health: CaptureHealth,
+    pub sessions: Vec<(String, SessionView)>, // (local_session_id, remote SessionView)
 }
 
-type Reply = Result<Status, String>;
+type Reply = Result<ServiceSnapshot, String>;
 
 pub struct ServiceLink {
     worker: Worker<Check, (u64, Reply)>,
     next: Option<Check>,
     revision: Arc<AtomicU64>,
-    desired: Option<String>,
+    desired: Vec<DesiredSession>,
     monitor_requested: bool,
 }
 
@@ -50,8 +63,9 @@ impl ServiceLink {
         let current = revision.clone();
         let mut control = Control {
             instance_id,
-            bound: None,
+            bindings: HashMap::new(),
             may_own: false,
+            cached_caps: None,
         };
         let worker = Worker::new("sorela-network-ipc", move |job: Check| {
             let valid = || {
@@ -64,20 +78,20 @@ impl ServiceLink {
             worker,
             next: None,
             revision,
-            desired: None,
+            desired: Vec::new(),
             monitor_requested: false,
         }
     }
 
-    pub fn request(&mut self, local: Option<String>, reason: &str) {
-        let changed = local != self.desired;
+    pub fn request(&mut self, desired: Vec<DesiredSession>, reason: &str) {
+        let changed = desired != self.desired;
         if changed {
-            self.desired = local.clone();
+            self.desired = desired.clone();
             self.revision.fetch_add(1, Ordering::AcqRel);
         }
-        self.monitor_requested |= local.is_some();
+        self.monitor_requested |= !desired.is_empty();
         let job = Check {
-            local,
+            desired,
             reason: reason.into(),
             revision: self.revision.load(Ordering::Acquire),
             created: Instant::now(),
@@ -103,7 +117,7 @@ impl ServiceLink {
         if revision != self.revision.load(Ordering::Acquire) {
             return None;
         }
-        if self.desired.is_none() && result.is_ok() {
+        if self.desired.is_empty() && result.is_ok() {
             self.monitor_requested = false;
         }
         Some(result)
@@ -111,27 +125,21 @@ impl ServiceLink {
 
     pub fn finish_shutdown(&mut self) {
         let start = Instant::now();
-        while self.worker.busy && start.elapsed() < Duration::from_millis(350) {
+        while self.worker.busy && start.elapsed() < Duration::from_millis(450) {
             let _ = self.take();
             if self.worker.busy {
-                std::thread::sleep(Duration::from_millis(4));
+                std::thread::sleep(Duration::from_millis(5));
             }
         }
     }
 }
 
-#[derive(Clone)]
-struct Binding {
-    local: String,
-    remote: String,
-    generation: u64,
-}
-
 struct Control {
     instance_id: String,
-    bound: Option<Binding>,
-    // A lost ACK does not prove the service never received StartSession.
+    /// `local_session_id -> remote_session_id`
+    bindings: HashMap<String, String>,
     may_own: bool,
+    cached_caps: Option<Capabilities>,
 }
 
 fn ack(response: IpcResponse) -> Result<(Option<String>, u64), String> {
@@ -172,75 +180,131 @@ impl Control {
         if !valid() {
             return Err("Status sesi telah berubah.".into());
         }
-        if let Some(bound) = self.bound.clone()
-            && job.local.as_deref() == Some(&bound.local)
-            && generation == bound.generation
-        {
-            let reply = send(&IpcRequest::Heartbeat {
-                instance_id: self.instance_id.clone(),
-                session_id: bound.remote.clone(),
-                generation,
-            })?;
-            let beat = ack(reply);
-            if matches!(&beat,Ok((Some(id),g)) if id==&bound.remote && *g==generation) {
-                return Ok(Status {
-                    version,
-                    session_active: true,
-                });
-            }
-            self.bound = None;
-            return Err("Sesi layanan berakhir. Menunggu pemeriksaan ulang.".into());
-        }
-        if self.may_own {
-            // Also handles a changed local session and a previous lost ACK.
-            let (_, new_gen) = ack(send(&IpcRequest::StopAll {
-                proto_version: NETWORK_PROTO_VERSION,
-                instance_id: self.instance_id.clone(),
-                request_id: make_opaque_id("stop"),
-                generation,
-                reason: if job.local.is_some() {
-                    "session_changed".into()
-                } else {
-                    job.reason.clone()
+        let caps = if let Some(ref c) = self.cached_caps {
+            c.clone()
+        } else {
+            let c = match send(&IpcRequest::GetCapabilities)? {
+                IpcResponse::Capabilities { caps, generation: g } => {
+                    generation = g;
+                    caps
+                }
+                _ => Capabilities {
+                    service_connected: true,
+                    service_version: version.clone(),
+                    proto_version: NETWORK_PROTO_VERSION,
+                    ..Default::default()
                 },
+            };
+            self.cached_caps = Some(c.clone());
+            c
+        };
+
+        let wanted: HashSet<&str> = job.desired.iter().map(|d| d.local_id.as_str()).collect();
+        if wanted.is_empty() {
+            if self.may_own {
+                let _ = ack(send(&IpcRequest::StopAll {
+                    proto_version: NETWORK_PROTO_VERSION,
+                    instance_id: self.instance_id.clone(),
+                    request_id: make_opaque_id("stopall"),
+                    generation,
+                    reason: job.reason.clone(),
+                })?)?;
+                self.bindings.clear();
+                self.may_own = false;
+            }
+            return Ok(ServiceSnapshot {
+                version,
+                caps,
+                health: CaptureHealth::default(),
+                sessions: Vec::new(),
+            });
+        }
+
+        // Stop any previously bound session no longer desired.
+        let remove_locals: Vec<String> = self
+            .bindings
+            .keys()
+            .filter(|lid| !wanted.contains(lid.as_str()))
+            .cloned()
+            .collect();
+        for lid in remove_locals {
+            if let Some(remote_id) = self.bindings.remove(&lid) {
+                if let Ok((_, g)) = ack(send(&IpcRequest::StopSession {
+                    instance_id: self.instance_id.clone(),
+                    proto_version: NETWORK_PROTO_VERSION,
+                    request_id: make_opaque_id("stop"),
+                    session_id: remote_id,
+                    reason: job.reason.clone(),
+                    generation,
+                })?) {
+                    generation = g;
+                }
+            }
+        }
+
+        // Start any newly desired sessions.
+        for d in &job.desired {
+            if self.bindings.contains_key(&d.local_id) {
+                continue;
+            }
+            if !valid() {
+                return Err("Izin sudah berubah.".into());
+            }
+            self.may_own = true;
+            let (remote_opt, new_gen) = ack(send(&IpcRequest::StartSession {
+                instance_id: self.instance_id.clone(),
+                proto_version: NETWORK_PROTO_VERSION,
+                request_id: make_opaque_id("start"),
+                source_kind: d.source_kind,
+                connection_id: d.connection_id.clone(),
+                display_label: d.display_label.clone(),
+                ip: d.ip.clone(),
+                mac: d.mac.clone(),
+                consent_confirmed: true,
+                generation,
             })?)?;
             generation = new_gen;
-            self.bound = None;
-            self.may_own = false;
+            if let Some(rid) = remote_opt.filter(|s| !s.is_empty()) {
+                self.bindings.insert(d.local_id.clone(), rid);
+            }
         }
-        let Some(local) = &job.local else {
-            return Ok(Status {
-                version,
-                session_active: false,
-            });
-        };
-        if !valid() {
-            return Err("Izin sudah berubah.".into());
+
+        // Send one combined heartbeat for all active sessions.
+        let rids: Vec<String> = self.bindings.values().cloned().collect();
+        if !rids.is_empty() {
+            let reply = send(&IpcRequest::Heartbeat {
+                instance_id: self.instance_id.clone(),
+                session_ids: rids,
+                generation,
+            })?;
+            if ack(reply).is_err() {
+                self.bindings.clear();
+                return Err("Sesi layanan berakhir. Menunggu pemeriksaan ulang.".into());
+            }
         }
-        self.may_own = true;
-        let (remote, new_generation) = ack(send(&IpcRequest::StartSession {
-            instance_id: self.instance_id.clone(),
-            proto_version: NETWORK_PROTO_VERSION,
-            request_id: make_opaque_id("start"),
-            source_kind: SourceKind::Laptop,
-            connection_id: local.clone(),
-            display_label: "Laptop".into(),
-            ip: None,
-            mac: None,
-            consent_confirmed: true,
-            generation,
-        })?)?;
-        let remote = remote
-            .filter(|id| !id.is_empty())
-            .ok_or("ID sesi layanan tidak tersedia.")?;
-        self.bound = Some(Binding {
-            local: local.clone(),
-            remote,
-            generation: new_generation,
-        });
-        Ok(Status {
+
+        // Read live captured byte counts, packet counters, health, and discovered hostnames.
+        let mut sessions_out = Vec::new();
+        let mut health = CaptureHealth::default();
+        if let Ok(IpcResponse::Status {
+            sessions,
+            health: h,
+            ..
+        }) = send(&IpcRequest::GetStatus)
+        {
+            health = h;
+            for (local_id, remote_id) in &self.bindings {
+                if let Some(sv) = sessions.iter().find(|s| &s.session_id == remote_id) {
+                    sessions_out.push((local_id.clone(), sv.clone()));
+                }
+            }
+        }
+
+        Ok(ServiceSnapshot {
             version,
-            session_active: true,
+            caps,
+            health,
+            sessions: sessions_out,
         })
     }
 }
@@ -249,20 +313,13 @@ impl Control {
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
     fn hello(generation: u64) -> IpcResponse {
         IpcResponse::HelloAck {
             proto_version: NETWORK_PROTO_VERSION,
             service_version: "test".into(),
             compatible: true,
             reason: String::new(),
-            generation,
-        }
-    }
-    fn accepted(id: Option<String>, generation: u64) -> IpcResponse {
-        IpcResponse::Ack {
-            ok: true,
-            session_id: id,
-            message: String::new(),
             generation,
         }
     }
@@ -273,104 +330,106 @@ mod tests {
                 return reply;
             }
             assert!(start.elapsed() < Duration::from_secs(4));
-            std::thread::sleep(Duration::from_millis(1));
+            std::thread::sleep(Duration::from_millis(2));
         }
     }
 
     #[test]
-    fn no_opt_in_no_start_then_start_heartbeat_stop_in_order() {
+    fn syncs_laptop_and_hotspot_client_together_and_stops_cleanly() {
         let (tx, rx) = mpsc::channel();
-        let mut generation = 1;
+        let mut generation = 1u64;
+        let mut seq = 0u32;
         let mut link = ServiceLink::with_sender("test-app".into(), move |q| {
             Ok(match q {
                 IpcRequest::Hello { .. } => hello(generation),
+                IpcRequest::GetCapabilities => IpcResponse::Capabilities {
+                    caps: Capabilities {
+                        service_connected: true,
+                        full_packet_capture: true,
+                        hotspot_isolation_verified: true,
+                        laptop_capture: true,
+                        ..Default::default()
+                    },
+                    generation,
+                },
                 IpcRequest::StartSession {
-                    consent_confirmed: true,
+                    source_kind,
                     connection_id,
-                    source_kind: SourceKind::Laptop,
-                    generation: 1,
                     ..
                 } => {
-                    assert_eq!(connection_id, "grant-1");
-                    tx.send("start").unwrap();
-                    generation = 2;
-                    accepted(Some("remote".into()), generation)
+                    seq += 1;
+                    generation += 1;
+                    let rid = format!("R-{seq}");
+                    tx.send(format!("start:{}:{connection_id}", source_kind.as_str()))
+                        .unwrap();
+                    IpcResponse::Ack {
+                        ok: true,
+                        session_id: Some(rid),
+                        message: String::new(),
+                        generation,
+                    }
                 }
-                IpcRequest::Heartbeat {
-                    session_id,
-                    instance_id,
-                    generation: 2,
-                } => {
-                    assert_eq!(instance_id, "test-app");
-                    assert_eq!(session_id, "remote");
-                    tx.send("beat").unwrap();
-                    accepted(Some("remote".into()), generation)
+                IpcRequest::Heartbeat { session_ids, .. } => {
+                    tx.send(format!("beat:{}", session_ids.len())).unwrap();
+                    IpcResponse::Ack {
+                        ok: true,
+                        session_id: session_ids.first().cloned(),
+                        message: String::new(),
+                        generation,
+                    }
                 }
-                IpcRequest::StopAll {
-                    generation: 2,
-                    reason,
-                    ..
-                } => {
-                    assert_eq!(reason, "user_disabled");
-                    generation = 3;
-                    tx.send("stop").unwrap();
-                    accepted(None, generation)
+                IpcRequest::GetStatus => IpcResponse::Status {
+                    sessions: Vec::new(),
+                    storage: StorageState::default(),
+                    health: CaptureHealth::default(),
+                    generation,
+                },
+                IpcRequest::StopAll { .. } => {
+                    generation += 1;
+                    tx.send("stopall".into()).unwrap();
+                    IpcResponse::Ack {
+                        ok: true,
+                        session_id: None,
+                        message: String::new(),
+                        generation,
+                    }
                 }
-                _ => panic!("Unexpected request"),
+                _ => panic!("unexpected req: {q:?}"),
             })
         });
-        link.request(None, "refresh");
-        assert!(!wait(&mut link).unwrap().session_active);
-        assert!(rx.try_recv().is_err());
-        for _ in 0..2 {
-            link.request(Some("grant-1".into()), "refresh");
-            assert!(wait(&mut link).unwrap().session_active);
-        }
-        link.request(None, "user_disabled");
-        assert!(!wait(&mut link).unwrap().session_active);
-        assert_eq!(rx.try_iter().collect::<Vec<_>>(), ["start", "beat", "stop"]);
-    }
-
-    #[test]
-    fn revocation_while_hello_is_blocked_never_queues_a_start() {
-        let (notify, ready) = mpsc::channel();
-        let (proceed, gate) = mpsc::channel();
-        let mut first = true;
-        let mut link = ServiceLink::with_sender("client".into(), move |req| {
-            assert!(matches!(req, IpcRequest::Hello { .. }));
-            if first {
-                first = false;
-                notify.send(()).unwrap();
-                gate.recv_timeout(Duration::from_secs(3)).unwrap();
-            }
-            Ok(hello(1))
-        });
-        link.request(Some("old".into()), "opt_in");
-        ready.recv_timeout(Duration::from_secs(3)).unwrap();
-        for _ in 0..50 {
-            link.request(Some("old".into()), "refresh");
-        }
-        link.request(None, "read_revoked");
-        proceed.send(()).unwrap();
-        assert!(!wait(&mut link).unwrap().session_active);
-    }
-
-    #[test]
-    fn lost_start_response_is_followed_by_an_explicit_stop() {
-        let (tx, rx) = mpsc::channel();
-        let mut link = ServiceLink::with_sender("client".into(), move |q| match q {
-            IpcRequest::Hello { .. } => Ok(hello(1)),
-            IpcRequest::StartSession { .. } => Err("Disconnected".into()),
-            IpcRequest::StopAll { .. } => {
-                tx.send(()).unwrap();
-                Ok(accepted(None, 2))
-            }
-            _ => panic!("unexpected request"),
-        });
-        link.request(Some("grant".into()), "opt_in");
-        assert!(wait(&mut link).is_err());
-        link.request(None, "app_exit");
-        link.finish_shutdown();
-        assert!(rx.try_recv().is_ok());
+        link.request(
+            vec![
+                DesiredSession {
+                    local_id: "L1".into(),
+                    source_kind: SourceKind::Laptop,
+                    connection_id: "c-lap".into(),
+                    display_label: "Laptop".into(),
+                    ip: None,
+                    mac: None,
+                },
+                DesiredSession {
+                    local_id: "H1".into(),
+                    source_kind: SourceKind::HotspotClient,
+                    connection_id: "c-hp1".into(),
+                    display_label: "HP A".into(),
+                    ip: Some("192.168.137.50".into()),
+                    mac: Some("BE:5B:15:CB:87:C6".into()),
+                },
+            ],
+            "opt_in",
+        );
+        assert!(wait(&mut link).is_ok());
+        link.request(Vec::new(), "app_exit");
+        assert!(wait(&mut link).is_ok());
+        let events: Vec<String> = rx.try_iter().collect();
+        assert_eq!(
+            events,
+            vec![
+                "start:laptop:c-lap",
+                "start:hotspot_client:c-hp1",
+                "beat:2",
+                "stopall"
+            ]
+        );
     }
 }

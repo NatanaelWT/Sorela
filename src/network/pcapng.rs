@@ -375,6 +375,216 @@ fn parse_tls_sni(payload: &[u8]) -> Option<String> {
     None
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EthernetFrame<'a> {
+    pub src_mac: [u8; 6],
+    pub dst_mac: [u8; 6],
+    pub ethertype: u16,
+    pub payload: &'a [u8],
+}
+
+pub fn parse_ethernet_frame(raw: &[u8]) -> Option<EthernetFrame<'_>> {
+    if raw.len() < 14 {
+        return None;
+    }
+    let mut dst_mac = [0u8; 6];
+    let mut src_mac = [0u8; 6];
+    dst_mac.copy_from_slice(&raw[0..6]);
+    src_mac.copy_from_slice(&raw[6..12]);
+    let mut ethertype = u16::from_be_bytes([raw[12], raw[13]]);
+    let mut off = 14usize;
+    // Handle single 802.1Q VLAN tag cleanly.
+    if ethertype == 0x8100 && raw.len() >= 18 {
+        ethertype = u16::from_be_bytes([raw[16], raw[17]]);
+        off = 18;
+    }
+    Some(EthernetFrame {
+        src_mac,
+        dst_mac,
+        ethertype,
+        payload: &raw[off..],
+    })
+}
+
+pub fn format_mac(mac: [u8; 6]) -> String {
+    format!(
+        "{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
+        mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]
+    )
+}
+
+pub fn parse_mac_bytes(s: &str) -> Option<[u8; 6]> {
+    let parts: Vec<&str> = s.split([':', '-']).collect();
+    if parts.len() != 6 {
+        return None;
+    }
+    let mut out = [0u8; 6];
+    for (i, p) in parts.iter().enumerate() {
+        if p.len() != 2 {
+            return None;
+        }
+        out[i] = u8::from_str_radix(p, 16).ok()?;
+    }
+    Some(out)
+}
+
+/// Passively extract DHCPv4 Option 12 (Host Name) from an IPv4 UDP port 67/68 packet payload.
+pub fn parse_dhcp_hostname(ip_payload: &[u8]) -> Option<String> {
+    if ip_payload.len() < 28 || (ip_payload[0] >> 4) != 4 || ip_payload[9] != 17 {
+        return None;
+    }
+    let ihl = ((ip_payload[0] & 0x0F) as usize) * 4;
+    if ihl < 20 || ip_payload.len() < ihl + 8 {
+        return None;
+    }
+    let udp = &ip_payload[ihl..];
+    let src_p = u16::from_be_bytes([udp[0], udp[1]]);
+    let dst_p = u16::from_be_bytes([udp[2], udp[3]]);
+    if !((src_p == 68 && dst_p == 67) || (src_p == 67 && dst_p == 68)) {
+        return None;
+    }
+    let bootp = &udp[8..];
+    if bootp.len() < 244 || bootp[0] != 1 {
+        return None;
+    }
+    // DHCP magic cookie: 99.130.83.99
+    if bootp[236..240] != [99, 130, 83, 99] {
+        return None;
+    }
+    let mut i = 240usize;
+    while i < bootp.len() {
+        let code = bootp[i];
+        if code == 255 {
+            break;
+        }
+        if code == 0 {
+            i += 1;
+            continue;
+        }
+        if i + 1 >= bootp.len() {
+            break;
+        }
+        let len = bootp[i + 1] as usize;
+        i += 2;
+        if i + len > bootp.len() {
+            break;
+        }
+        if code == 12 && (1..=63).contains(&len) {
+            let name = std::str::from_utf8(&bootp[i..i + len]).ok()?.trim();
+            if !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b' '))
+            {
+                return Some(name.to_string());
+            }
+        }
+        i += len;
+    }
+    None
+}
+
+/// Read all Enhanced Packet Blocks from any PCAPNG file (e.g. `pktmon etl2pcap` output),
+/// normalizing timestamps to microseconds according to each IDB's `if_tsresol` (us or ns).
+pub fn read_pcapng_packets(
+    path: &Path,
+    mut on_pkt: impl FnMut(i64, u32, u16, &[u8]),
+) -> std::io::Result<u64> {
+    let mut f = File::open(path)?;
+    let mut hdr = [0u8; 8];
+    let mut ifaces: Vec<(u16, f64)> = Vec::new(); // (link_type, ticks_per_microsecond)
+    let mut count = 0u64;
+    let mut big_endian = false;
+    let ru32 = |b: &[u8], be: bool| -> u32 {
+        let a = [b[0], b[1], b[2], b[3]];
+        if be { u32::from_be_bytes(a) } else { u32::from_le_bytes(a) }
+    };
+    let ru16 = |b: &[u8], be: bool| -> u16 {
+        let a = [b[0], b[1]];
+        if be { u16::from_be_bytes(a) } else { u16::from_le_bytes(a) }
+    };
+    loop {
+        match f.read_exact(&mut hdr) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(e) => return Err(e),
+        }
+        let raw_type = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
+        if raw_type == SHB_TYPE {
+            // `hdr` already holds block_type (0..4) + total_len (4..8). Read byte-order magic (4 bytes).
+            let mut shb_magic = [0u8; 4];
+            f.read_exact(&mut shb_magic)?;
+            let magic_le = u32::from_le_bytes(shb_magic);
+            big_endian = magic_le != BYTE_ORDER_MAGIC;
+            let total = ru32(&hdr[4..8], big_endian) as usize;
+            if total < 28 || total > 16 * 1024 * 1024 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "SHB PCAPNG tidak valid.",
+                ));
+            }
+            let skip = (total - 12) as i64;
+            f.seek(SeekFrom::Current(skip))?;
+            ifaces.clear();
+            continue;
+        }
+        let btype = ru32(&hdr[0..4], big_endian);
+        let total = ru32(&hdr[4..8], big_endian) as usize;
+        if total < 12 || total > 4 * 1024 * 1024 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Header blok PCAPNG tidak valid.",
+            ));
+        }
+        let mut body = vec![0u8; total - 8];
+        f.read_exact(&mut body)?;
+        match btype {
+            IDB_TYPE if body.len() >= 12 => {
+                let link_type = ru16(&body[0..2], big_endian);
+                let mut scale_to_us = 1.0f64; // default 10^-6 s = 1 us
+                let mut off = 8usize;
+                let end = body.len().saturating_sub(4);
+                while off + 4 <= end {
+                    let opt_code = ru16(&body[off..off + 2], big_endian);
+                    let opt_len = ru16(&body[off + 2..off + 4], big_endian) as usize;
+                    off += 4;
+                    if opt_code == 0 || off + opt_len > end {
+                        break;
+                    }
+                    if opt_code == 9 && opt_len >= 1 {
+                        let r = body[off];
+                        if r & 0x80 == 0 {
+                            let exp = r as i32;
+                            scale_to_us = 10f64.powi(6 - exp);
+                        } else {
+                            let exp = (r & 0x7F) as i32;
+                            scale_to_us = 1_000_000.0 / 2f64.powi(exp);
+                        }
+                    }
+                    off += opt_len + pad4(opt_len);
+                }
+                ifaces.push((link_type, scale_to_us));
+            }
+            EPB_TYPE if body.len() >= 24 => {
+                let if_id = ru32(&body[0..4], big_endian) as usize;
+                let ts_high = ru32(&body[4..8], big_endian) as u64;
+                let ts_low = ru32(&body[8..12], big_endian) as u64;
+                let cap_len = ru32(&body[12..16], big_endian) as usize;
+                let orig_len = ru32(&body[16..20], big_endian);
+                if cap_len <= 262_144 && 20 + cap_len <= body.len().saturating_sub(4) {
+                    let (lt, scale_to_us) = ifaces.get(if_id).copied().unwrap_or((LINKTYPE_ETHERNET, 1.0));
+                    let raw_ts = ((ts_high << 32) | ts_low) as f64;
+                    let ts_us = (raw_ts * scale_to_us).round() as i64;
+                    on_pkt(ts_us, orig_len, lt, &body[20..20 + cap_len]);
+                    count += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(count)
+}
+
 /// Build a tiny synthetic IPv4/UDP packet for unit tests and UI simulation.
 pub fn build_synthetic_ipv4_udp(
     src: Ipv4Addr,
