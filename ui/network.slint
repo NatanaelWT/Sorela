@@ -278,6 +278,9 @@ export component NetworkPanel inherits VerticalLayout {
     in-out property <int> active-tab: 0; // 0=Ringkasan,1=Koneksi,2=Hotspot,3=Perangkat,4=Aktivitas web,5=Packet Analyzer,6=Riwayat
     in property <bool> service-connected: false;
     in property <string> service-label: "Layanan: belum terpasang";
+    in property <bool> service-needs-update: false;
+    in property <bool> service-updating: false;
+    in property <string> service-action-label: "Perbarui Layanan";
     in property <string> recording-label: "Tidak merekam";
     in property <int> active-session-count: 0;
     in property <string> hotspot-label: "Hotspot: mati";
@@ -349,6 +352,7 @@ export component NetworkPanel inherits VerticalLayout {
     in-out property <string> proto-filter: "";
 
     callback refresh();
+    callback update-service();
     callback tab-changed(int);
     callback toggle-laptop-monitor();
     callback toggle-hotspot();
@@ -397,6 +401,12 @@ export component NetworkPanel inherits VerticalLayout {
                 if !root.narrow : NetBadge { label: root.recording-label; tone: root.active-session-count > 0 ? 1 : 0; live-dot: root.active-session-count > 0; }
                 if !root.narrow : NetBadge { label: root.hotspot-label; tone: root.hotspot-on ? 1 : 0; }
                 Rectangle { horizontal-stretch: 1; }
+                if root.service-needs-update || root.service-updating : Btn {
+                    height: 26px; primary: true;
+                    enabled: !root.service-updating;
+                    label: root.service-updating ? "Memperbarui…" : root.service-action-label;
+                    clicked => { root.update-service(); }
+                }
                 // Framed refresh icon button
                 Rectangle {
                     width: 28px; height: 26px; border-radius: 6px;

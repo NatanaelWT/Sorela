@@ -13,6 +13,10 @@ use std::os::windows::process::CommandExt;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const INSTALLED_SERVICE_EXE: &str =
+    r"C:\Program Files\Sorela\NetworkService\sorela-network-service.exe";
+#[cfg(not(feature = "ui-test"))]
+const NETWORK_SERVICE_SCRIPT: &str = include_str!("../scripts/network-service.ps1");
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpdateInfo {
@@ -20,6 +24,47 @@ pub struct UpdateInfo {
     pub exe_url: String,
     pub sha_url: String,
     pub exe_size: u64,
+    pub service_exe_url: Option<String>,
+    pub service_sha_url: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ServiceStage {
+    exe: PathBuf,
+    sha: PathBuf,
+    script: PathBuf,
+    expected_hash: String,
+    owner_sid: String,
+}
+
+pub fn service_binary_installed() -> bool {
+    Path::new(INSTALLED_SERVICE_EXE).is_file()
+}
+
+pub fn valid_owner_sid(sid: &str) -> bool {
+    let s = sid.trim();
+    if !(s.starts_with("S-1-5-21-") || s.starts_with("S-1-12-1-")) {
+        return false;
+    }
+    let parts: Vec<&str> = s.split('-').collect();
+    parts.len() >= 8
+        && parts
+            .iter()
+            .skip(1)
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+pub fn find_bundled_service() -> Option<(PathBuf, PathBuf)> {
+    let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    let candidates = [exe_dir.join("network-service"), exe_dir];
+    for dir in candidates {
+        let exe = dir.join("sorela-network-service.exe");
+        let sha = dir.join("sorela-network-service.exe.sha256");
+        if exe.is_file() && sha.is_file() {
+            return Some((exe, sha));
+        }
+    }
+    None
 }
 
 #[derive(Clone, Debug)]
@@ -102,6 +147,17 @@ pub fn spawn_check(_repo: String) -> Receiver<UpdateEvent> {
 pub fn spawn_install(_info: UpdateInfo, _data_dir: PathBuf) -> Receiver<UpdateEvent> {
     let (tx, rx) = mpsc::channel();
     let _ = tx.send(UpdateEvent::Error("Mode uji UI.".into()));
+    rx
+}
+
+#[cfg(feature = "ui-test")]
+pub fn spawn_service_update(
+    _data_dir: PathBuf,
+    _owner_sid: String,
+    _install_if_missing: bool,
+) -> Receiver<Result<String, String>> {
+    let (tx, rx) = mpsc::channel();
+    let _ = tx.send(Ok("Simulasi pembaruan layanan selesai.".into()));
     rx
 }
 
@@ -197,25 +253,43 @@ fn check_latest(repo: &str) -> Result<Option<UpdateInfo>, String> {
     let mut exe_url = String::new();
     let mut exe_size = 0u64;
     let mut sha_url = String::new();
+    let mut svc_exe_url = String::new();
+    let mut svc_sha_url = String::new();
     if let Some(assets) = v.get("assets").and_then(|x| x.as_array()) {
         for a in assets {
             let name = a.get("name").and_then(|x| x.as_str()).unwrap_or("");
+            let dl = a
+                .get("browser_download_url")
+                .and_then(|x| x.as_str())
+                .unwrap_or("");
             if name == "Sorela.exe" && exe_url.is_empty() {
-                exe_url = a.get("browser_download_url").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                exe_url = dl.to_string();
                 exe_size = a.get("size").and_then(|x| x.as_u64()).unwrap_or(0);
             } else if name == "Sorela.exe.sha256" && sha_url.is_empty() {
-                sha_url = a.get("browser_download_url").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                sha_url = dl.to_string();
+            } else if name == "sorela-network-service.exe" && svc_exe_url.is_empty() {
+                svc_exe_url = dl.to_string();
+            } else if name == "sorela-network-service.exe.sha256" && svc_sha_url.is_empty() {
+                svc_sha_url = dl.to_string();
             }
         }
     }
     if !valid_github_asset_url(&exe_url) || !valid_github_asset_url(&sha_url) {
         return Err("Aset Sorela.exe atau Sorela.exe.sha256 belum tersedia di rilis terbaru.".into());
     }
+    let (service_exe_url, service_sha_url) =
+        if valid_github_asset_url(&svc_exe_url) && valid_github_asset_url(&svc_sha_url) {
+            (Some(svc_exe_url), Some(svc_sha_url))
+        } else {
+            (None, None)
+        };
     Ok(Some(UpdateInfo {
         version: tag.trim_start_matches(['v', 'V']).to_string(),
         exe_url,
         sha_url,
         exe_size,
+        service_exe_url,
+        service_sha_url,
     }))
 }
 
@@ -359,9 +433,18 @@ fn download_and_launch_swap(
     }
 
     let target_exe = std::env::current_exe().map_err(|_| "Lokasi Sorela.exe tidak terbaca.".to_string())?;
+    let svc_stage = match (&info.service_exe_url, &info.service_sha_url) {
+        (Some(svc_url), Some(svc_sha_url))
+            if valid_github_asset_url(svc_url) && valid_github_asset_url(svc_sha_url) =>
+        {
+            download_and_verify_service(&curl, &stage_dir, svc_url, svc_sha_url).ok()
+        }
+        _ => None,
+    };
+
     let pid = std::process::id();
     let script_path = stage_dir.join("apply-update.ps1");
-    let script = build_swap_script(pid, &new_exe, &sha_file, &target_exe);
+    let script = build_swap_script(pid, &new_exe, &sha_file, &target_exe, svc_stage.as_ref());
     std::fs::write(&script_path, script)
         .map_err(|_| "Gagal membuat skrip pembaruan.".to_string())?;
 
@@ -382,9 +465,240 @@ fn download_and_launch_swap(
     Ok(())
 }
 
-fn build_swap_script(pid: u32, new_exe: &Path, sha_file: &Path, target_exe: &Path) -> String {
+#[cfg(not(feature = "ui-test"))]
+fn verify_sha256(file: &Path, sha_file: &Path) -> Result<String, String> {
+    let sha_raw = std::fs::read_to_string(sha_file)
+        .map_err(|_| "File checksum layanan tidak terbaca.".to_string())?;
+    let expected = parse_sha256_text(&sha_raw)
+        .ok_or_else(|| "Format checksum SHA-256 layanan tidak valid.".to_string())?;
+    let hash_out = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &format!(
+                "(Get-FileHash -Algorithm SHA256 -LiteralPath '{}').Hash",
+                file.to_string_lossy().replace('\'', "''")
+            ),
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|_| "Gagal memverifikasi SHA-256 layanan.".to_string())?;
+    let actual = String::from_utf8_lossy(&hash_out.stdout)
+        .trim()
+        .to_ascii_lowercase();
+    if actual != expected {
+        return Err("Verifikasi SHA-256 layanan gagal.".into());
+    }
+    Ok(expected)
+}
+
+#[cfg(not(feature = "ui-test"))]
+fn download_and_verify_service(
+    curl: &Path,
+    stage_dir: &Path,
+    exe_url: &str,
+    sha_url: &str,
+) -> Result<ServiceStage, String> {
+    let svc_exe = stage_dir.join("sorela-network-service.new.exe");
+    let svc_sha = stage_dir.join("sorela-network-service.exe.sha256");
+    let svc_script = stage_dir.join("network-service.ps1");
+    let _ = std::fs::remove_file(&svc_exe);
+    let dl_sha = Command::new(curl)
+        .args([
+            "-fsSL",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--connect-timeout",
+            "10",
+            "--max-time",
+            "30",
+            "-o",
+        ])
+        .arg(&svc_sha)
+        .arg(sha_url)
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map_err(|_| "Gagal mengunduh checksum layanan.".to_string())?;
+    if !dl_sha.success() {
+        return Err("Gagal mengunduh checksum layanan.".into());
+    }
+    let dl_exe = Command::new(curl)
+        .args([
+            "-fsSL",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--connect-timeout",
+            "10",
+            "--max-time",
+            "180",
+            "-o",
+        ])
+        .arg(&svc_exe)
+        .arg(exe_url)
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map_err(|_| "Gagal mengunduh layanan jaringan.".to_string())?;
+    if !dl_exe.success() {
+        let _ = std::fs::remove_file(&svc_exe);
+        return Err("Gagal mengunduh layanan jaringan.".into());
+    }
+    let expected_hash = match verify_sha256(&svc_exe, &svc_sha) {
+        Ok(h) => h,
+        Err(e) => {
+            let _ = std::fs::remove_file(&svc_exe);
+            return Err(e);
+        }
+    };
+    std::fs::write(&svc_script, NETWORK_SERVICE_SCRIPT)
+        .map_err(|_| "Gagal menyiapkan skrip layanan.".to_string())?;
+    let owner_sid = crate::network::windows_net::current_user_sid_string();
+    Ok(ServiceStage {
+        exe: svc_exe,
+        sha: svc_sha,
+        script: svc_script,
+        expected_hash,
+        owner_sid,
+    })
+}
+
+#[cfg(not(feature = "ui-test"))]
+pub fn spawn_service_update(
+    data_dir: PathBuf,
+    owner_sid: String,
+    install_if_missing: bool,
+) -> Receiver<Result<String, String>> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let res = run_service_elevation(&data_dir, &owner_sid, install_if_missing);
+        let _ = tx.send(res);
+    });
+    rx
+}
+
+#[cfg(not(feature = "ui-test"))]
+fn run_service_elevation(
+    data_dir: &Path,
+    owner_sid: &str,
+    install_if_missing: bool,
+) -> Result<String, String> {
+    if !valid_owner_sid(owner_sid) {
+        return Err("SID pengguna Windows tidak valid.".into());
+    }
+    let (exe_path, sha_path) = find_bundled_service()
+        .ok_or_else(|| "Biner sorela-network-service.exe tidak ditemukan di folder aplikasi.".to_string())?;
+    verify_sha256(&exe_path, &sha_path)?;
+
+    let helper_dir = data_dir.join("service-helper");
+    std::fs::create_dir_all(&helper_dir)
+        .map_err(|_| "Gagal menyiapkan folder bantu layanan.".to_string())?;
+    let script_path = helper_dir.join("network-service.ps1");
+    std::fs::write(&script_path, NETWORK_SERVICE_SCRIPT)
+        .map_err(|_| "Gagal menulis skrip layanan.".to_string())?;
+
+    let action = if service_binary_installed() {
+        "Update"
+    } else if install_if_missing {
+        "Install"
+    } else {
+        return Err("Layanan belum terpasang.".into());
+    };
+    let esc = |p: &Path| p.to_string_lossy().replace('\'', "''");
+    let ps_cmd = format!(
+        "$ErrorActionPreference='Stop'; \
+         $isAdmin=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator); \
+         if ($isAdmin) {{ & '{}' -Action '{}' -SourceExe '{}' -OwnerSid '{}'; exit $LASTEXITCODE }} \
+         $a=@('-NoProfile','-ExecutionPolicy','Bypass','-File','\"{}\"', '-Action','{}','-SourceExe','\"{}\"', '-OwnerSid','{}'); \
+         $p=Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList $a; \
+         exit $p.ExitCode",
+        esc(&script_path),
+        action,
+        esc(&exe_path),
+        owner_sid.trim(),
+        esc(&script_path),
+        action,
+        esc(&exe_path),
+        owner_sid.trim(),
+    );
+    let status = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &ps_cmd])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map_err(|_| "Gagal meminta izin administrator Windows.".to_string())?;
+    if status.success() {
+        Ok(if action == "Install" {
+            "Sorela Network Service berhasil dipasang.".into()
+        } else {
+            "Sorela Network Service berhasil diperbarui.".into()
+        })
+    } else {
+        Err("Izin administrator dibatalkan atau pembaruan layanan gagal.".into())
+    }
+}
+
+fn build_swap_script(
+    pid: u32,
+    new_exe: &Path,
+    sha_file: &Path,
+    target_exe: &Path,
+    svc: Option<&ServiceStage>,
+) -> String {
     let escape_ps = |p: &Path| p.to_string_lossy().replace('\'', "''");
     let target_dir = target_exe.parent().unwrap_or_else(|| Path::new("."));
+    let svc_block = if let Some(s) = svc {
+        let svc_dir = target_dir.join("network-service");
+        let bundled_exe = svc_dir.join("sorela-network-service.exe");
+        let bundled_sha = svc_dir.join("sorela-network-service.exe.sha256");
+        let bundled_script = svc_dir.join("network-service.ps1");
+        let sid_block = if valid_owner_sid(&s.owner_sid) {
+            format!(", '-OwnerSid', '{}'", s.owner_sid.trim())
+        } else {
+            String::new()
+        };
+        let owner_arg_direct = if valid_owner_sid(&s.owner_sid) {
+            format!(" -OwnerSid '{}'", s.owner_sid.trim())
+        } else {
+            String::new()
+        };
+        format!(
+            "           try {{\r\n\
+             New-Item -ItemType Directory -Force -Path '{svc_dir}' | Out-Null\r\n\
+             Copy-Item -LiteralPath '{svc_new}' -Destination '{b_exe}' -Force -ErrorAction Stop\r\n\
+             Copy-Item -LiteralPath '{svc_sha}' -Destination '{b_sha}' -Force -ErrorAction Stop\r\n\
+             Copy-Item -LiteralPath '{svc_scr}' -Destination '{b_scr}' -Force -ErrorAction Stop\r\n\
+             Remove-Item -LiteralPath '{svc_new}' -Force -ErrorAction SilentlyContinue\r\n\
+             $instSvc = Join-Path $env:ProgramFiles 'Sorela\\NetworkService\\sorela-network-service.exe'\r\n\
+             if (Test-Path -LiteralPath $instSvc -PathType Leaf) {{\r\n\
+               $instHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $instSvc).Hash.ToLowerInvariant()\r\n\
+               if ($instHash -ne '{exp_hash}') {{\r\n\
+                 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)\r\n\
+                 if ($isAdmin) {{\r\n\
+                   & '{b_scr}' -Action Update -SourceExe '{b_exe}'{owner_arg_direct}\r\n\
+                 }} else {{\r\n\
+                   $a = @('-NoProfile','-ExecutionPolicy','Bypass','-File','\"{b_scr}\"','-Action','Update','-SourceExe','\"{b_exe}\"'{sid_block})\r\n\
+                   Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList $a | Out-Null\r\n\
+                 }}\r\n\
+               }}\r\n\
+             }}\r\n\
+           }} catch {{ }}\r\n",
+            svc_dir = escape_ps(&svc_dir),
+            svc_new = escape_ps(&s.exe),
+            svc_sha = escape_ps(&s.sha),
+            svc_scr = escape_ps(&s.script),
+            b_exe = escape_ps(&bundled_exe),
+            b_sha = escape_ps(&bundled_sha),
+            b_scr = escape_ps(&bundled_script),
+            exp_hash = s.expected_hash,
+            owner_arg_direct = owner_arg_direct,
+            sid_block = sid_block,
+        )
+    } else {
+        String::new()
+    };
     format!(
         "$ErrorActionPreference='SilentlyContinue'\r\n\
          $copied = $false\r\n\
@@ -406,6 +720,7 @@ fn build_swap_script(pid: u32, new_exe: &Path, sha_file: &Path, target_exe: &Pat
            if ($copied) {{\r\n\
              Remove-Item -LiteralPath '{new}' -Force\r\n\
              Remove-Item -LiteralPath '{sha}' -Force\r\n\
+{svc_block}\
            }}\r\n\
          }} finally {{\r\n\
            Start-Process -FilePath '{dst}' -WorkingDirectory '{dir}'\r\n\
@@ -415,6 +730,7 @@ fn build_swap_script(pid: u32, new_exe: &Path, sha_file: &Path, target_exe: &Pat
         dst = escape_ps(target_exe),
         sha = escape_ps(sha_file),
         dir = escape_ps(target_dir),
+        svc_block = svc_block,
     )
 }
 
@@ -440,6 +756,10 @@ mod tests {
         assert!(!valid_github_asset_url("http://github.com/a/b"));
         assert!(!valid_github_asset_url("https://evil.example/Sorela.exe"));
 
+        assert!(valid_owner_sid("S-1-5-21-123456-789012-345678-1001"));
+        assert!(!valid_owner_sid("S-1-5-21-123; rm -rf /"));
+        assert!(!valid_owner_sid("not-a-sid"));
+
         let h = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         assert_eq!(parse_sha256_text(&format!("{h}  Sorela.exe\n")), Some(h.to_string()));
         assert!(parse_sha256_text("not-a-hash").is_none());
@@ -449,12 +769,33 @@ mod tests {
             Path::new(r"C:\Data\Sorela.new.exe"),
             Path::new(r"C:\Data\Sorela.exe.sha256"),
             Path::new(r"C:\App's\Sorela.exe"),
+            None,
         );
         assert!(s.contains("Get-Process -Id 42"));
         assert!(s.contains("for ($r = 0; $r -lt 15; $r++)"));
         assert!(s.contains("if ($copied)"));
         assert!(s.contains("finally {"));
         assert!(s.contains(r"Start-Process -FilePath 'C:\App''s\Sorela.exe' -WorkingDirectory 'C:\App''s'"));
+        assert!(!s.contains("Verb RunAs"));
+
+        let svc = ServiceStage {
+            exe: PathBuf::from(r"C:\Data\svc.new.exe"),
+            sha: PathBuf::from(r"C:\Data\svc.sha256"),
+            script: PathBuf::from(r"C:\Data\network-service.ps1"),
+            expected_hash: h.to_string(),
+            owner_sid: "S-1-5-21-100-200-300-1001".to_string(),
+        };
+        let s2 = build_swap_script(
+            42,
+            Path::new(r"C:\Data\Sorela.new.exe"),
+            Path::new(r"C:\Data\Sorela.exe.sha256"),
+            Path::new(r"C:\App's\Sorela.exe"),
+            Some(&svc),
+        );
+        assert!(s2.contains("sorela-network-service.exe"));
+        assert!(s2.contains("-Verb RunAs"));
+        assert!(s2.contains(h));
+        assert!(s2.contains("S-1-5-21-100-200-300-1001"));
 
         let (r0, t0) = format_download_progress(0, 0);
         assert_eq!(r0, 0.0);

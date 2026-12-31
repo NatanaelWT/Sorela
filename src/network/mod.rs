@@ -180,7 +180,7 @@ impl NetworkManager {
         }
     }
 
-    fn sync_service(&mut self, reason: &str) {
+    pub fn sync_service(&mut self, reason: &str) {
         if self.simulated {
             return;
         }

@@ -288,7 +288,7 @@ export component MainWindow inherits Window {
     in-out property <int> ambient-volume: 45;
     in-out property <bool> ambient-follow: true;
     in-out property <bool> autostart: false;
-    in-out property <string> app-version: "0.32.0";
+    in-out property <string> app-version: "0.32.1";
     in-out property <bool> auto-check-updates: true;
     in-out property <string> update-repo: "NatanaelWT/Sorela";
     in-out property <string> update-status: "";
@@ -368,6 +368,9 @@ export component MainWindow inherits Window {
     in-out property <int> net-tab: 0;
     in-out property <bool> net-service-connected: false;
     in-out property <string> net-service-label: "Layanan: belum terpasang";
+    in-out property <bool> net-service-needs-update: false;
+    in-out property <bool> net-service-updating: false;
+    in-out property <string> net-service-action-label: "Perbarui Layanan";
     in-out property <string> net-recording-label: "Tidak merekam";
     in-out property <int> net-active-count: 0;
     in-out property <string> net-hotspot-label: "Hotspot: mati";
@@ -838,6 +841,7 @@ export component MainWindow inherits Window {
     callback toggle-draft-vault();
     // Network & Hotspot callbacks
     callback net-refresh();
+    callback net-update-service();
     callback net-tab-changed(int);
     changed net-tab => { if (root.page == 16) { root.net-tab-changed(root.net-tab); } }
     callback net-toggle-laptop();
@@ -1788,6 +1792,9 @@ export component MainWindow inherits Window {
                 active-tab <=> root.net-tab;
                 service-connected: root.net-service-connected;
                 service-label: root.net-service-label;
+                service-needs-update: root.net-service-needs-update;
+                service-updating: root.net-service-updating;
+                service-action-label: root.net-service-action-label;
                 recording-label: root.net-recording-label;
                 active-session-count: root.net-active-count;
                 hotspot-label: root.net-hotspot-label;
@@ -1857,6 +1864,7 @@ export component MainWindow inherits Window {
                 search-query <=> root.net-query;
                 proto-filter <=> root.net-proto;
                 refresh => { root.net-refresh(); }
+                update-service => { root.net-update-service(); }
                 tab-changed(t) => { root.net-tab-changed(t); }
                 toggle-laptop-monitor => { root.net-toggle-laptop(); }
                 toggle-hotspot => { root.net-toggle-hotspot(); }

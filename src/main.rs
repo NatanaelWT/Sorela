@@ -505,6 +505,7 @@ struct App {
     net_history_total: u64,
     net_history_has_more: bool,
     net_req_seq: u64,
+    net_svc_update_rx: Option<std::sync::mpsc::Receiver<std::result::Result<String, String>>>,
 }
 impl App {
     fn info(&mut self, ui: &MainWindow, msg: &str, error: bool) {
@@ -3719,6 +3720,23 @@ impl App {
         let active_cnt = self.net.sessions.active_count() as i32;
         self.native.set_network_indicator(active_cnt.max(0) as u32);
         ui.set_net_service_connected(caps.service_connected);
+        let svc_mismatch = self.net.service_error.to_ascii_lowercase().contains("protokol");
+        let svc_installed = updater::service_binary_installed();
+        let svc_bundled = updater::find_bundled_service().is_some();
+        let needs_svc_btn = !self.net.simulated
+            && self.net.service_checked
+            && !caps.service_connected
+            && svc_bundled
+            && (svc_mismatch || !svc_installed);
+        ui.set_net_service_needs_update(needs_svc_btn);
+        ui.set_net_service_action_label(
+            if svc_installed {
+                "Perbarui Layanan"
+            } else {
+                "Pasang Layanan"
+            }
+            .into(),
+        );
         ui.set_net_service_label(
             if caps.service_connected {
                 if self.net.service_session_active {
@@ -6567,6 +6585,28 @@ impl App {
             self.update_rx = None;
             ui.set_update_busy(false);
         }
+        let mut svc_update_res: Option<std::result::Result<String, String>> = None;
+        if let Some(ref rx) = self.net_svc_update_rx {
+            match rx.try_recv() {
+                Ok(res) => svc_update_res = Some(res),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    svc_update_res = Some(Err("Proses pembaruan layanan terhenti.".into()));
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if let Some(res) = svc_update_res {
+            self.net_svc_update_rx = None;
+            ui.set_net_service_updating(false);
+            match res {
+                Ok(msg) => {
+                    self.net.sync_service("service_updated");
+                    self.sync_network_ui(ui);
+                    self.info(ui, &msg, false);
+                }
+                Err(e) => self.info(ui, &e, true),
+            }
+        }
         if self.last_tick.elapsed() < Duration::from_secs(1) {
             self.sync_island(ui, false);
             return Ok(());
@@ -6832,6 +6872,7 @@ fn start() -> Result<()> {
         net_history_total: 0,
         net_history_has_more: false,
         net_req_seq: 0,
+        net_svc_update_rx: None,
     };
     ui.set_app_version(updater::APP_VERSION.into());
     ui.set_update_status(format!("Versi terpasang: v{}", updater::APP_VERSION).into());
@@ -8318,6 +8359,36 @@ fn start() -> Result<()> {
     bind!(on_net_refresh, || |app, ui| {
         app.request_network_sample();
         app.sync_network_ui(ui);
+        Ok(())
+    });
+    bind!(on_net_update_service, || |app, ui| {
+        if app.net_svc_update_rx.is_some() {
+            return Ok(());
+        }
+        let sid = network::windows_net::current_user_sid_string();
+        if !updater::valid_owner_sid(&sid) {
+            app.info(ui, "SID pengguna Windows tidak valid.", true);
+            return Ok(());
+        }
+        if updater::find_bundled_service().is_none() {
+            app.info(
+                ui,
+                "Biner layanan belum tersedia di folder aplikasi. Perbarui Sorela lewat Pengaturan atau install-shortcut.ps1.",
+                true,
+            );
+            return Ok(());
+        }
+        ui.set_net_service_updating(true);
+        app.info(
+            ui,
+            "Menunggu konfirmasi izin administrator Windows (UAC)…",
+            false,
+        );
+        app.net_svc_update_rx = Some(updater::spawn_service_update(
+            app.dir.clone(),
+            sid,
+            true,
+        ));
         Ok(())
     });
     bind!(on_net_tab_changed, |_tab| |app, ui| {
