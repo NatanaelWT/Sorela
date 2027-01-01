@@ -7,7 +7,6 @@ import { AiPanel, AiChatSession, AiChatMessage, AiSlashCmd } from "ai.slint";
 import { ToolsHubPanel } from "tools_hub.slint";
 import { AboutPanel } from "about.slint";
 import { RichNoteModal, AttachmentPreviewModal, VaultPasswordModal, DocBlockItem } from "note_editor.slint";
-import { NetworkPanel, NetworkConsentModal, NetworkDisclosureModal, NetworkDeleteModal, PacketDetailModal, NetRateBar, NetProtoStat, NetTopDomain, NetProtoChip, NetFlowItem, NetClientItem, NetDomainItem, NetPacketItem, NetDissectRow, NetSessionItem } from "network.slint";
 import { IslandWindow, IslandTask } from "island.slint";
 import { ComboBox, TextEdit, ListView, ScrollView, Palette } from "std-widgets.slint";
 import { C, Item, DayBar, NoteLine, Chip, T, Mono, Panel, Btn, Nav, Field, SwitchRow, Toggle, SegTrack, SegBtn, Stepper, Keycap, WeekChart, Row, Empty } from "parts.slint";
@@ -15,7 +14,7 @@ export struct AppPick { name: string, target: string, icon: image }
 export struct MonitorChoice { index: int, label: string }
 export struct ChromeProfileChoice { dir: string, label: string }
 export struct GroupLaunch { name: string, count: int }
-export { Item, DayBar, NoteLine, AudioOutput, AudioPresetItem, AppSessionItem, PinnedItem, PresetItem, IslandWindow, IslandTask, WsItem, WsMonitorItem, WsZone, RackApp, DiskTreeRow, DiskTmLabel, DiskExtRow, DiskFileRow, KeylogAppRow, KeylogSessionItem, KeylogRawItem, AiChatSession, AiChatMessage, AiSlashCmd, DocBlockItem, NetRateBar, NetFlowItem, NetClientItem, NetDomainItem, NetPacketItem, NetSessionItem }
+export { Item, DayBar, NoteLine, AudioOutput, AudioPresetItem, AppSessionItem, PinnedItem, PresetItem, IslandWindow, IslandTask, WsItem, WsMonitorItem, WsZone, RackApp, DiskTreeRow, DiskTmLabel, DiskExtRow, DiskFileRow, KeylogAppRow, KeylogSessionItem, KeylogRawItem, AiChatSession, AiChatMessage, AiSlashCmd, DocBlockItem }
 
 component MiniPill inherits Rectangle {
     in property <string> label;
@@ -253,7 +252,7 @@ export component MainWindow inherits Window {
     icon: @image-url("brand.svg");
     preferred-width: 1110px; preferred-height: 742px; min-width: 940px; min-height: 644px;
     default-font-family: "Segoe UI Variable Text"; default-font-size: 13px;
-    property <bool> toast-blocked: root.popup != 0 || root.rich-note-open || root.att-preview-open || root.vault-modal-mode != 0 || root.net-consent-open || root.net-disclosure-open || root.net-delete-open || (root.page == 11 && root.disk-modal-mode != 0) || (root.page == 13 && root.ai-inspector-open && root.width < 1280px);
+    property <bool> toast-blocked: root.popup != 0 || root.rich-note-open || root.att-preview-open || root.vault-modal-mode != 0 || (root.page == 11 && root.disk-modal-mode != 0) || (root.page == 13 && root.ai-inspector-open && root.width < 1280px);
     background: C.paper;
     in-out property <bool> sidebar-collapsed: false;
     in-out property <int> pc-cpu: 0;
@@ -363,124 +362,6 @@ export component MainWindow inherits Window {
     in-out property <bool> att-preview-is-image: false;
     in-out property <image> att-preview-image;
     in-out property <string> att-preview-text: "";
-    // Network & Hotspot (Page 16) properties
-    in-out property <bool> ai-allow-network: true;
-    in-out property <int> net-tab: 0;
-    in-out property <int> net-activity-mode: 0;
-    in-out property <int> net-archive-mode: 0;
-    in-out property <int> net-inspector-tab: 0;
-    in-out property <bool> net-home-tech-open: false;
-    in-out property <bool> net-activity-filter-open: false;
-    in-out property <bool> net-history-pick-mode: false;
-    in-out property <string> net-history-menu-sid: "";
-    in-out property <bool> net-service-connected: false;
-    in-out property <string> net-service-label: "Layanan: belum terpasang";
-    in-out property <bool> net-service-needs-update: false;
-    in-out property <bool> net-service-updating: false;
-    in-out property <string> net-service-action-label: "Perbarui Layanan";
-    in-out property <string> net-header-subtitle: "";
-    in-out property <string> net-recording-label: "Tidak merekam";
-    in-out property <int> net-active-count: 0;
-    in-out property <string> net-hotspot-label: "Hotspot: mati";
-    in-out property <bool> net-hotspot-on: false;
-    in-out property <bool> net-hotspot-supported: true;
-    in-out property <string> net-hotspot-reason: "";
-    in-out property <int> net-hotspot-clients: -1;
-    in-out property <int> net-hotspot-max: -1;
-    in-out property <string> net-hotspot-from: "—";
-    in-out property <string> net-hotspot-to: "—";
-    in-out property <string> net-hotspot-since: "";
-    in-out property <bool> net-laptop-monitor: false;
-    in-out property <string> net-rx-label: "0.0 Mbps";
-    in-out property <string> net-tx-label: "0.0 Mbps";
-    in-out property <string> net-chart-max-label: "10 Mbps";
-    in-out property <string> net-chart-mid-label: "5 Mbps";
-    in-out property <string> net-chart-start-label: "";
-    in-out property <string> net-chart-end-label: "Sekarang";
-    in-out property <string> net-measured-label: "—";
-    in-out property <string> net-measured-tx-label: "—";
-    in-out property <string> net-archive-packets-label: "0 paket";
-    in-out property <string> net-archive-meta-label: "0 koneksi · 0 domain";
-    in-out property <string> net-quota-label: "0 B / 10.00 GB";
-    in-out property <string> net-quota-segments-label: "0 segmen · 0 tertimpa";
-    in-out property <float> net-quota-fraction: 0.0;
-    in-out property <string> net-status-note: "";
-    in-out property <string> net-limitations: "";
-    in-out property <[NetRateBar]> net-rate-bars;
-    in-out property <[NetProtoStat]> net-proto-stats;
-    in-out property <[NetTopDomain]> net-top-domains;
-    in-out property <[NetFlowItem]> net-flows;
-    in-out property <int> net-flows-total: 0;
-    in-out property <bool> net-flows-has-more: false;
-    in-out property <string> net-flow-source-filter: "";
-    in-out property <string> net-flow-state-filter: "";
-    in-out property <[NetClientItem]> net-clients;
-    in-out property <string> net-device-filter: "";
-    in-out property <[NetDomainItem]> net-domains;
-    in-out property <int> net-domains-total: 0;
-    in-out property <bool> net-domains-has-more: false;
-    in-out property <string> net-domain-evidence-filter: "";
-    in-out property <string> net-domain-conf-filter: "";
-    in-out property <bool> net-domain-help-open: false;
-    in-out property <bool> net-activity-drawer-open: false;
-    in-out property <int> net-drawer-domain-id: -1;
-    in-out property <string> net-drawer-flow-id: "";
-    in-out property <string> net-drawer-title: "";
-    in-out property <string> net-drawer-badge: "";
-    in-out property <int> net-drawer-badge-tone: 0;
-    in-out property <string> net-drawer-k1: "";
-    in-out property <string> net-drawer-v1: "";
-    in-out property <string> net-drawer-k2: "";
-    in-out property <string> net-drawer-v2: "";
-    in-out property <string> net-drawer-k3: "";
-    in-out property <string> net-drawer-v3: "";
-    in-out property <string> net-drawer-k4: "";
-    in-out property <string> net-drawer-v4: "";
-    in-out property <string> net-drawer-explain: "";
-    in-out property <string> net-drawer-action-label: "Lihat paket mentahnya →";
-    in-out property <[NetPacketItem]> net-packets;
-    in-out property <int> net-packets-total: 0;
-    in-out property <bool> net-packets-has-more: false;
-    in-out property <string> net-active-flow-key: "";
-    in-out property <string> net-active-session-filter: "";
-    in-out property <bool> net-follow-latest: true;
-    in-out property <bool> net-proto-popover-open: false;
-    in-out property <[NetProtoChip]> net-proto-chips-a;
-    in-out property <[NetProtoChip]> net-proto-chips-b;
-    in-out property <string> net-selected-protos-summary: "Semua protokol";
-    in-out property <int> net-selected-pkt-id: -1;
-    in-out property <string> net-selected-pkt-title: "";
-    in-out property <string> net-selected-pkt-plain: "";
-    in-out property <string> net-selected-pkt-src: "";
-    in-out property <string> net-selected-pkt-dst: "";
-    in-out property <string> net-selected-pkt-proto: "";
-    in-out property <string> net-selected-pkt-time: "";
-    in-out property <string> net-selected-pkt-notes: "";
-    in-out property <string> net-selected-pkt-hex: "";
-    in-out property <string> net-selected-pkt-range: "";
-    in-out property <string> net-selected-pkt-len-label: "";
-    in-out property <bool> net-selected-pkt-trunc: false;
-    in-out property <bool> net-selected-pkt-encrypted: false;
-    in-out property <bool> net-selected-pkt-hex-trunc: false;
-    in-out property <[NetDissectRow]> net-dissect-rows;
-    in-out property <bool> net-pkt-modal-open: false;
-    in-out property <[NetSessionItem]> net-history;
-    in-out property <int> net-history-total: 0;
-    in-out property <bool> net-history-has-more: false;
-    in-out property <int> net-history-selected-count: 0;
-    in-out property <string> net-history-source-filter: "";
-    in-out property <string> net-query: "";
-    in-out property <string> net-proto: "";
-    in-out property <bool> net-consent-open: false;
-    in-out property <string> net-consent-name: "";
-    in-out property <string> net-consent-meta: "";
-    in-out property <bool> net-disclosure-open: false;
-    in-out property <string> net-disc-provider: "";
-    in-out property <string> net-disc-purpose: "";
-    in-out property <string> net-disc-summary: "";
-    in-out property <string> net-disc-snippet: "";
-    in-out property <string> net-disc-local: "";
-    in-out property <bool> net-delete-open: false;
     in-out property <string> quick;
     in-out property <string> warning;
     in-out property <bool> pin-on;
@@ -868,64 +749,15 @@ export component MainWindow inherits Window {
     callback cancel-vault-modal();
     callback lock-vault();
     callback toggle-draft-vault();
-    // Network & Hotspot callbacks
-    callback net-refresh();
-    callback net-update-service();
-    callback net-tab-changed(int);
-    changed net-tab => { if (root.page == 16) { root.net-tab-changed(root.net-tab); } }
-    changed net-activity-mode => { if (root.page == 16 && root.net-tab == 2) { root.net-tab-changed(root.net-tab); } }
-    changed net-archive-mode => { if (root.page == 16 && root.net-tab == 3) { root.net-tab-changed(root.net-tab); } }
-    callback net-toggle-laptop();
-    callback net-toggle-hotspot();
-    callback net-open-win-hotspot();
-    callback net-stop-recording();
-    callback net-request-consent(string);
-    callback net-confirm-consent();
-    callback net-cancel-consent();
-    callback net-revoke-client(string);
-    callback net-select-packet(int);
-    callback net-toggle-dissect-layer(string);
-    callback net-select-dissect-row(int, int);
-    callback net-open-packet-modal(int);
-    callback net-close-packet-modal();
-    callback net-load-full-hex();
-    callback net-copy-packet-hex();
-    callback net-copy-packet-summary();
-    callback net-filter-packet-flow(string);
-    callback net-clear-flow-filter();
-    callback net-toggle-proto-filter(string);
-    callback net-reset-filters();
-    callback net-open-domain-detail(int);
-    callback net-open-flow-detail(string);
-    callback net-open-drawer-packets();
-    callback net-open-flow-packets(string, string);
-    callback net-open-domain-packets(string);
-    callback net-open-session-packets(string);
-    callback net-open-device-packets(string);
-    callback net-open-device-activity(string);
-    callback net-toggle-session-select(string);
-    callback net-clear-session-select();
-    callback net-load-more(int);
-    callback net-revoke-read(string);
-    callback net-delete-single-session(string);
-    callback net-export-pcapng();
-    callback net-open-delete();
-    callback net-delete-exec(bool, bool);
-    callback net-delete-cancel();
-    callback net-ask-ai(string);
-    callback net-filter-changed();
-    callback net-disc-summary-only();
-    callback net-disc-send-once();
-    callback net-disc-cancel();
 
-    property <[string]> names: ["Ringkasan", "Tugas", "Fokus", "Catatan", "Pengingat", "Ruang Kerja", "", "", "Pengaturan", "Ruang Kerja", "Audio", "Ruang Disk", "Ketikan", "Asisten AI", "Alat", "Tentang & Donasi", "Jaringan"];
+    property <[string]> names: ["Ringkasan", "Tugas", "Fokus", "Catatan", "Pengingat", "Ruang Kerja", "", "", "Pengaturan", "Ruang Kerja", "Audio", "Ruang Disk", "Ketikan", "Asisten AI", "Alat", "Tentang & Donasi"];
     property <[image]> icons: [
         @image-url("icons/home.svg"), @image-url("icons/tasks.svg"), @image-url("icons/focus.svg"),
         @image-url("icons/note.svg"), @image-url("icons/bell.svg"), @image-url("icons/windows.svg"),
         @image-url("icons/settings.svg"), @image-url("icons/settings.svg"), @image-url("icons/settings.svg"),
         @image-url("icons/windows.svg"), @image-url("icons/audio.svg"), @image-url("icons/disk.svg"),
         @image-url("icons/keyboard.svg"), @image-url("icons/spark.svg"), @image-url("icons/windows.svg"),
-        @image-url("icons/star.svg"), @image-url("icons/network.svg")
+        @image-url("icons/star.svg")
     ];
     property <[string]> singular: ["", "tugas", "", "catatan", "pengingat", "pintasan"];
     property <[string]> hints: [
@@ -943,13 +775,12 @@ export component MainWindow inherits Window {
         "Analisa ruang penyimpanan cepat dengan pohon folder & peta blok (treemap).",
         "Catatan ketikan real-time per aplikasi, kecepatan WPM, dan log tombol di SQLite.",
         "Kelola data, tugas, audio, jendela, dan pengaturan Sorela lewat chat.",
-        "Ruang Kerja, Audio, Ruang Disk, Ketikan, dan Jaringan dalam satu tempat.",
-        "Pembuat aplikasi dan dukungan sukarela via BCA atau QRIS.",
-        "Hotspot, koneksi laptop, izin perangkat, Packet Analyzer, dan ekspor PCAPNG."
+        "Ruang Kerja, Audio, Ruang Disk, dan Ketikan dalam satu tempat.",
+        "Pembuat aplikasi dan dukungan sukarela via BCA atau QRIS."
     ];
     property <bool> list-page: page == 1 || page == 3 || page == 4 || (page == 5 && ws-tab == 1);
     property <bool> agenda-page: page == 1 || page == 3 || page == 4;
-    property <bool> tool-page: page == 5 || page == 10 || page == 11 || page == 12 || page == 14 || page == 16;
+    property <bool> tool-page: page == 5 || page == 10 || page == 11 || page == 12 || page == 14;
     property <bool> agenda-edit: edit-kind == 1 || edit-kind == 3 || edit-kind == 4;
     public function navigate(n: int) {
         let target = n == 2 ? 0 : (n == 3 || n == 4) ? 1 : n == 9 ? 5 : n;
@@ -1782,7 +1613,6 @@ export component MainWindow inherits Window {
                 cfg-max-steps <=> root.ai-cfg-max-steps;
                 cfg-allow-notes <=> root.ai-allow-notes;
                 cfg-allow-keylogs <=> root.ai-allow-keylogs;
-                cfg-allow-network <=> root.ai-allow-network;
                 cfg-confirm-destructive <=> root.ai-confirm-destructive;
                 cfg-busy: root.ai-cfg-busy;
                 cfg-test-status: root.ai-cfg-status;
@@ -1823,152 +1653,6 @@ export component MainWindow inherits Window {
                 app-version: root.app-version;
                 copy-bca => { root.command("copy-bca"); }
                 open-github => { root.command("open-github"); }
-            }
-
-            if root.page == 16 : NetworkPanel {
-                vertical-stretch: 1;
-                narrow: root.width < (root.sidebar-collapsed ? 968px : 1112px);
-                compact: root.width < (root.sidebar-collapsed ? 828px : 972px);
-                active-tab <=> root.net-tab;
-                activity-mode <=> root.net-activity-mode;
-                archive-mode <=> root.net-archive-mode;
-                inspector-tab <=> root.net-inspector-tab;
-                home-tech-open <=> root.net-home-tech-open;
-                activity-filter-open <=> root.net-activity-filter-open;
-                history-pick-mode <=> root.net-history-pick-mode;
-                history-menu-sid <=> root.net-history-menu-sid;
-                service-connected: root.net-service-connected;
-                service-label: root.net-service-label;
-                service-needs-update: root.net-service-needs-update;
-                service-updating: root.net-service-updating;
-                service-action-label: root.net-service-action-label;
-                header-subtitle: root.net-header-subtitle;
-                recording-label: root.net-recording-label;
-                active-session-count: root.net-active-count;
-                hotspot-label: root.net-hotspot-label;
-                hotspot-on: root.net-hotspot-on;
-                hotspot-supported: root.net-hotspot-supported;
-                hotspot-reason: root.net-hotspot-reason;
-                hotspot-clients-count: root.net-hotspot-clients;
-                hotspot-max-clients: root.net-hotspot-max;
-                hotspot-from: root.net-hotspot-from;
-                hotspot-to: root.net-hotspot-to;
-                hotspot-since: root.net-hotspot-since;
-                laptop-monitor-on <=> root.net-laptop-monitor;
-                rx-rate-label: root.net-rx-label;
-                tx-rate-label: root.net-tx-label;
-                chart-max-label: root.net-chart-max-label;
-                chart-mid-label: root.net-chart-mid-label;
-                chart-start-label: root.net-chart-start-label;
-                chart-end-label: root.net-chart-end-label;
-                measured-total-label: root.net-measured-label;
-                measured-tx-label: root.net-measured-tx-label;
-                archive-packets-label: root.net-archive-packets-label;
-                archive-meta-label: root.net-archive-meta-label;
-                quota-label: root.net-quota-label;
-                quota-segments-label: root.net-quota-segments-label;
-                quota-fraction: root.net-quota-fraction;
-                status-note: root.net-status-note;
-                limitations-text: root.net-limitations;
-                rate-bars: root.net-rate-bars;
-                proto-stats: root.net-proto-stats;
-                top-domains: root.net-top-domains;
-                flows: root.net-flows;
-                flows-total: root.net-flows-total;
-                flows-has-more: root.net-flows-has-more;
-                flow-source-filter <=> root.net-flow-source-filter;
-                flow-state-filter <=> root.net-flow-state-filter;
-                clients: root.net-clients;
-                device-filter <=> root.net-device-filter;
-                domains: root.net-domains;
-                domains-total: root.net-domains-total;
-                domains-has-more: root.net-domains-has-more;
-                domain-evidence-filter <=> root.net-domain-evidence-filter;
-                domain-conf-filter <=> root.net-domain-conf-filter;
-                domain-help-open <=> root.net-domain-help-open;
-                activity-drawer-open <=> root.net-activity-drawer-open;
-                drawer-domain-id: root.net-drawer-domain-id;
-                drawer-flow-id: root.net-drawer-flow-id;
-                drawer-title: root.net-drawer-title;
-                drawer-badge: root.net-drawer-badge;
-                drawer-badge-tone: root.net-drawer-badge-tone;
-                drawer-k1: root.net-drawer-k1;
-                drawer-v1: root.net-drawer-v1;
-                drawer-k2: root.net-drawer-k2;
-                drawer-v2: root.net-drawer-v2;
-                drawer-k3: root.net-drawer-k3;
-                drawer-v3: root.net-drawer-v3;
-                drawer-k4: root.net-drawer-k4;
-                drawer-v4: root.net-drawer-v4;
-                drawer-explain: root.net-drawer-explain;
-                drawer-action-label: root.net-drawer-action-label;
-                packets: root.net-packets;
-                packets-total: root.net-packets-total;
-                packets-has-more: root.net-packets-has-more;
-                active-flow-key: root.net-active-flow-key;
-                active-session-filter: root.net-active-session-filter;
-                follow-latest <=> root.net-follow-latest;
-                proto-popover-open <=> root.net-proto-popover-open;
-                proto-chips-a: root.net-proto-chips-a;
-                proto-chips-b: root.net-proto-chips-b;
-                selected-protos-summary: root.net-selected-protos-summary;
-                selected-packet-id: root.net-selected-pkt-id;
-                selected-packet-title: root.net-selected-pkt-title;
-                selected-packet-plain: root.net-selected-pkt-plain;
-                selected-packet-src: root.net-selected-pkt-src;
-                selected-packet-dst: root.net-selected-pkt-dst;
-                selected-packet-proto: root.net-selected-pkt-proto;
-                selected-packet-time: root.net-selected-pkt-time;
-                selected-packet-len-label: root.net-selected-pkt-len-label;
-                selected-packet-notes: root.net-selected-pkt-notes;
-                selected-packet-hex: root.net-selected-pkt-hex;
-                selected-packet-range: root.net-selected-pkt-range;
-                selected-packet-truncated: root.net-selected-pkt-trunc;
-                selected-packet-encrypted: root.net-selected-pkt-encrypted;
-                dissect-rows: root.net-dissect-rows;
-                history: root.net-history;
-                history-total: root.net-history-total;
-                history-has-more: root.net-history-has-more;
-                history-selected-count: root.net-history-selected-count;
-                history-source-filter <=> root.net-history-source-filter;
-                search-query <=> root.net-query;
-                proto-filter <=> root.net-proto;
-                refresh => { root.net-refresh(); }
-                update-service => { root.net-update-service(); }
-                tab-changed(t) => { root.net-tab-changed(t); }
-                toggle-laptop-monitor => { root.net-toggle-laptop(); }
-                toggle-hotspot => { root.net-toggle-hotspot(); }
-                open-windows-hotspot => { root.net-open-win-hotspot(); }
-                stop-recording => { root.net-stop-recording(); }
-                request-client-consent(id) => { root.net-request-consent(id); }
-                revoke-client-consent(id) => { root.net-revoke-client(id); }
-                select-packet(id) => { root.net-select-packet(id); }
-                toggle-dissect-layer(id) => { root.net-toggle-dissect-layer(id); }
-                select-dissect-row(off, len) => { root.net-select-dissect-row(off, len); }
-                open-packet-modal(id) => { root.net-open-packet-modal(id); }
-                copy-packet-hex => { root.net-copy-packet-hex(); }
-                copy-packet-summary => { root.net-copy-packet-summary(); }
-                filter-packet-flow(fk) => { root.net-filter-packet-flow(fk); }
-                clear-flow-filter => { root.net-clear-flow-filter(); }
-                toggle-proto-filter(p) => { root.net-toggle-proto-filter(p); }
-                reset-filters => { root.net-reset-filters(); }
-                open-domain-detail(id) => { root.net-open-domain-detail(id); }
-                open-flow-detail(fid) => { root.net-open-flow-detail(fid); }
-                open-drawer-packets => { root.net-open-drawer-packets(); }
-                open-flow-packets(sid, fk) => { root.net-open-flow-packets(sid, fk); }
-                open-domain-packets(d) => { root.net-open-domain-packets(d); }
-                open-session-packets(sid) => { root.net-open-session-packets(sid); }
-                open-device-packets(dev) => { root.net-open-device-packets(dev); }
-                open-device-activity(src) => { root.net-open-device-activity(src); }
-                toggle-session-select(sid) => { root.net-toggle-session-select(sid); }
-                clear-session-select => { root.net-clear-session-select(); }
-                load-more(t) => { root.net-load-more(t); }
-                revoke-session-read(id) => { root.net-revoke-read(id); }
-                delete-single-session(id) => { root.net-delete-single-session(id); }
-                export-pcapng => { root.net-export-pcapng(); }
-                open-delete-modal => { root.net-open-delete(); }
-                ask-ai(q) => { root.net-ask-ai(q); }
-                filter-changed => { root.net-filter-changed(); }
             }
 
             // PAGE 8: PENGATURAN (Balanced 2-column grid — fits cleanly above the fold with no empty void)
@@ -2673,50 +2357,6 @@ export component MainWindow inherits Window {
         error-text: root.vault-error;
         submit => { root.submit-vault-modal(); }
         cancel => { root.cancel-vault-modal(); }
-    }
-
-    // NETWORK CONSENT, AI DISCLOSURE & DELETE MODALS
-    if root.net-consent-open : NetworkConsentModal {
-        device-name: root.net-consent-name;
-        device-meta: root.net-consent-meta;
-        confirm => { root.net-confirm-consent(); }
-        cancel => { root.net-cancel-consent(); }
-    }
-    if root.net-disclosure-open : NetworkDisclosureModal {
-        provider-label: root.net-disc-provider;
-        purpose: root.net-disc-purpose;
-        summary-line: root.net-disc-summary;
-        snippet: root.net-disc-snippet;
-        stays-local: root.net-disc-local;
-        use-summary-only => { root.net-disc-summary-only(); }
-        send-once => { root.net-disc-send-once(); }
-        cancel => { root.net-disc-cancel(); }
-    }
-    if root.net-delete-open : NetworkDeleteModal {
-        delete-packets-only => { root.net-delete-exec(true, false); }
-        delete-all => { root.net-delete-exec(true, true); }
-        cancel => { root.net-delete-cancel(); }
-    }
-    if root.net-pkt-modal-open : PacketDetailModal {
-        title: root.net-selected-pkt-title;
-        notes: root.net-selected-pkt-notes;
-        hex-dump: root.net-selected-pkt-hex;
-        byte-range: root.net-selected-pkt-range;
-        length-label: root.net-selected-pkt-len-label;
-        truncated: root.net-selected-pkt-trunc;
-        encrypted: root.net-selected-pkt-encrypted;
-        hex-truncated: root.net-selected-pkt-hex-trunc;
-        dissect-rows: root.net-dissect-rows;
-        toggle-layer(id) => { root.net-toggle-dissect-layer(id); }
-        select-row(off, len) => { root.net-select-dissect-row(off, len); }
-        load-full-hex => { root.net-load-full-hex(); }
-        copy-hex => { root.net-copy-packet-hex(); }
-        copy-summary => { root.net-copy-packet-summary(); }
-        ask-ai => {
-            root.net-pkt-modal-open = false;
-            root.net-ask-ai("Jelaskan paket #" + root.net-selected-pkt-id + " yang sedang saya pilih dalam bahasa sederhana.");
-        }
-        close => { root.net-close-packet-modal(); }
     }
 
 }

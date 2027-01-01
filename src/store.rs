@@ -29,8 +29,6 @@ pub struct Settings {
     pub island_top_offset: i32,
     pub keylogger_enabled: bool,
     pub sidebar_collapsed: bool,
-    /// K02: Defaults to `false`. When user turns ON, auto-starts laptop monitoring on launch.
-    pub network_monitor_enabled: bool,
     pub ai: crate::ai::AiOptions,
     pub windows: crate::layout::Options,
     pub layout_presets: Vec<crate::layout::LayoutPreset>,
@@ -61,7 +59,6 @@ impl Default for Settings {
             island_top_offset: 0,
             keylogger_enabled: true,
             sidebar_collapsed: false,
-            network_monitor_enabled: false,
             ai: Default::default(),
             windows: Default::default(),
             layout_presets: Vec::new(),

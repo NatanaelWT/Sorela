@@ -105,20 +105,6 @@ export component ToolsHubPanel inherits VerticalLayout {
         }
     }
 
-    HorizontalLayout {
-        spacing: 12px;
-        HubCard {
-            horizontal-stretch: 1;
-            title: "Jaringan";
-            badge: "HOTSPOT & PACKET ANALYZER";
-            desc: "Kelola Mobile Hotspot, pantau laptop & perangkat berizin, periksa paket HEX, dan ekspor PCAPNG untuk Wireshark.";
-            glyph: @image-url("icons/network.svg");
-            accent: C.teal;
-            clicked => { root.open-tool(16); }
-        }
-        Rectangle { horizontal-stretch: 1; }
-    }
-
     Rectangle {
         min-height: 40px;
         border-radius: 8px; background: C.subtle; border-width: 1px; border-color: C.line;
@@ -127,7 +113,7 @@ export component ToolsHubPanel inherits VerticalLayout {
             spacing: 10px; cross-axis-alignment: center;
             Image { width: 14px; height: 14px; source: @image-url("icons/spark.svg"); colorize: C.teal; }
             T {
-                text: "Tips: Tanya AI untuk menjelaskan data jaringan (mode baca saja; perubahan izin & hotspot tetap lewat kontrol Anda). Tekan Alt+Q untuk chat cepat.";
+                text: "Tips: Semua alat juga bisa dikontrol lewat Asisten AI — tekan Alt + Q dari aplikasi mana saja untuk chat cepat di Sorela Island.";
                 font-size: 11.5px; color: C.muted; horizontal-stretch: 1; wrap: word-wrap;
             }
         }

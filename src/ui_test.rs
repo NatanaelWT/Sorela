@@ -743,300 +743,41 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
             73 => {
                 snapshot(&ui, "v29-rich-note-light");
                 ui.invoke_command("discard-note".into());
-                // v0.30.0 Jaringan: Light 1280x720 + Tools Hub card
+                // v0.34.0 Alat Desktop, AI privacy, Keylog, Disk, About & Home check (without Jaringan)
                 ui.invoke_navigate(14);
             }
             74 => {
-                snapshot(&ui, "v30-tools-hub-light");
-                let mut samples=Vec::new();
-                for _ in 0..8 {
-                    let start=Instant::now();
-                    ui.invoke_navigate(16);
-                    ui.invoke_net_refresh();
-                    assert_eq!(ui.get_net_hotspot_clients(), 2);
-                    assert!(ui.get_net_hotspot_on());
-                    samples.push(start.elapsed().as_micros());
-                    ui.invoke_navigate(14);
-                }
-                let started=Instant::now();
-                ui.invoke_navigate(16);
-                let _=ui.window().take_snapshot().unwrap();
-                let elapsed=started.elapsed();
-                let out=std::path::PathBuf::from(std::env::var_os("RK_SHOTS").unwrap()).join("network-perf.txt");
-                std::fs::write(out, format!("nav_and_refresh_us={samples:?} rendered={elapsed:?}")).unwrap();
-                assert!(samples.iter().all(|v|*v<500_000));
-                ui.set_net_tab(0);
-            }
-            75 => {
-                snapshot(&ui, "v30-net-summary-light");
-                ui.set_net_activity_mode(1);
-                ui.set_net_tab(2);
-            }
-            76 => {
-                snapshot(&ui, "v30-net-flows-light");
-                ui.set_net_tab(1);
-            }
-            77 => {
-                snapshot(&ui, "v30-net-devices-light");
-                ui.invoke_net_request_consent("conn-hpb-sim".into());
-            }
-            78 => {
-                snapshot(&ui, "v30-net-consent-modal");
-                ui.invoke_net_cancel_consent();
-                assert!(!ui.get_net_consent_open());
-                let before=ui.get_net_active_count();
-                ui.invoke_net_request_consent("conn-hpb-sim".into());
-                assert!(ui.get_net_consent_open());
-                ui.invoke_net_confirm_consent();
-                assert!(!ui.get_net_consent_open());
-                assert_eq!(ui.get_net_active_count(),before+1);
-                let granted=ui.get_net_clients().row_data(1).unwrap();
-                assert!(granted.authorized && granted.recording);
-                assert!(state.borrow().net.list_history().iter().any(|s|s.connection_id=="conn-hpb-sim" && s.ended_at.is_none()));
-                snapshot(&ui, "v311-net-consent-granted");
-                ui.invoke_net_revoke_client("conn-hpb-sim".into());
-                assert_eq!(ui.get_net_active_count(),before);
-                assert!(!ui.get_net_clients().row_data(1).unwrap().authorized);
-                assert!(state.borrow().net.list_history().iter().any(|s|s.connection_id=="conn-hpb-sim" && s.ended_at.is_some()));
-                ui.set_net_inspector_tab(2);
-                ui.set_net_archive_mode(1);
-                ui.set_net_tab(3);
-                let pkts = ui.get_net_packets();
-                assert!(pkts.row_count() >= 1);
-                let first_id = pkts.row_data(0).unwrap().id;
-                ui.invoke_net_select_packet(first_id);
-            }
-            79 => {
-                snapshot(&ui, "v30-net-packets-hex-light");
-                ui.set_net_archive_mode(0);
-                ui.set_net_tab(3);
-            }
-            80 => {
-                snapshot(&ui, "v30-net-history-light");
-                ui.window().set_size(slint::LogicalSize::new(940., 644.));
-                ui.invoke_set_theme_mode(1);
-                ui.set_net_tab(0);
-            }
-            81 => {
-                snapshot(&ui, "v30-net-summary-dark-940");
-                ui.set_net_tab(1);
-            }
-            82 => {
-                assert_eq!(ui.get_net_hotspot_from().as_str(), "36.0 MB");
-                assert_eq!(ui.get_net_hotspot_to().as_str(), "480.0 MB");
-                assert!(ui.get_net_hotspot_since().starts_with("Sejak "));
-                snapshot(&ui, "v30-net-hotspot-dark-940");
-                ui.set_net_activity_mode(0);
-                ui.set_net_tab(2);
-            }
-            83 => {
-                snapshot(&ui, "v30-net-domains-dark-940");
-                ui.set_net_disc_provider("OpenAI · gpt-4o-mini · https://api.openai.com/v1".into());
-                ui.set_net_disc_purpose("Menjelaskan nama tujuan pada koneksi HP A".into());
-                ui.set_net_disc_summary("HP A · UDP · Port 443".into());
-                ui.set_net_disc_snippet("media.example (sni)".into());
-                ui.set_net_disc_local("Nama asli HP, IP, MAC, isi HEX, dan arsip lainnya.".into());
-                ui.set_net_disclosure_open(true);
-            }
-            84 => {
-                snapshot(&ui, "v30-net-ai-disclosure-modal");
-                ui.set_net_disclosure_open(false);
-                // Test stop recording keeps hotspot ON!
-                ui.invoke_net_stop_recording();
-                assert_eq!(ui.get_net_active_count(), 0);
-                assert!(ui.get_net_hotspot_on());
+                snapshot(&ui, "v34-tools-hub-light");
                 ui.invoke_navigate(13);
             }
-            85 => {
-                snapshot(&ui, "v30-ai-privacy-dark-940");
-                ui.invoke_navigate(16);
-                ui.set_net_archive_mode(0);
-                ui.set_net_tab(3);
-            }
-            86 => {
-                snapshot(&ui, "v311-net-history-dark-940");
+            75 => {
+                snapshot(&ui, "v34-ai-privacy-dark-940");
+                ui.window().set_size(slint::LogicalSize::new(940., 644.));
+                ui.invoke_set_theme_mode(1);
                 ui.invoke_navigate(12);
                 ui.set_keylog_tab(1);
             }
-            87 => {
-                snapshot(&ui, "v311-keylog-raw-dark-940");
+            76 => {
+                snapshot(&ui, "v34-keylog-raw-dark-940");
                 ui.invoke_navigate(11);
                 ui.set_disk_tab(1);
                 ui.set_disk_selected_path("C:\\Users\\kuron\\Documents\\Proyek_Film_Dokumenter_Final_Cut_4K\\video_master.mkv".into());
                 ui.set_disk_selected_size("14.2 GB".into());
                 ui.set_disk_selected_alloc("14.2 GB".into());
             }
-            88 => {
-                snapshot(&ui, "v311-disk-files-dock-940");
+            77 => {
+                snapshot(&ui, "v34-disk-files-dock-940");
                 ui.invoke_set_theme_mode(0);
                 ui.invoke_navigate(15);
             }
-            89 => {
-                snapshot(&ui, "v311-about-light-940");
+            78 => {
+                snapshot(&ui, "v34-about-light-940");
                 ui.invoke_set_theme_mode(1);
                 ui.window().set_size(slint::LogicalSize::new(1600., 900.));
                 ui.invoke_navigate(0);
             }
-            90 => {
-                snapshot(&ui, "v311-home-dark-1600");
-                // v0.33.0 Jaringan 4-tab redesign QA (multi-size dark & light + drawers + 3-tab inspector + protocol filters)
-                ui.invoke_navigate(16);
-                ui.set_net_home_tech_open(false);
-                ui.set_net_tab(0);
-                ui.window().set_size(slint::LogicalSize::new(1600., 900.));
-                ui.invoke_set_theme_mode(0);
-            }
-            91 => {
-                snapshot(&ui, "v33-net-home-1600-light");
-                ui.invoke_set_theme_mode(1);
-                ui.window().set_size(slint::LogicalSize::new(1280., 720.));
-                ui.set_net_home_tech_open(true);
-                ui.set_net_tab(0);
-            }
-            92 => {
-                snapshot(&ui, "v33-net-home-tech-1280-dark");
-                ui.window().set_size(slint::LogicalSize::new(940., 644.));
-                ui.set_net_home_tech_open(false);
-                ui.set_net_tab(0);
-            }
-            93 => {
-                snapshot(&ui, "v33-net-home-940-dark");
-                ui.window().set_size(slint::LogicalSize::new(1280., 720.));
-                ui.invoke_set_theme_mode(0);
-                ui.set_net_tab(1);
-            }
-            94 => {
-                snapshot(&ui, "v33-net-devices-1280-light");
-                ui.invoke_set_theme_mode(1);
-                ui.window().set_size(slint::LogicalSize::new(940., 644.));
-                ui.set_net_tab(1);
-            }
-            95 => {
-                snapshot(&ui, "v33-net-devices-940-dark");
-                ui.window().set_size(slint::LogicalSize::new(1280., 720.));
-                ui.set_net_activity_filter_open(false);
-                ui.set_net_activity_drawer_open(false);
-                ui.set_net_activity_mode(0);
-                ui.set_net_tab(2);
-            }
-            96 => {
-                snapshot(&ui, "v33-net-activity-domains-1280-dark");
-                let d_id = ui.get_net_domains().row_data(0).unwrap().id;
-                ui.invoke_net_open_domain_detail(d_id);
-                assert!(ui.get_net_activity_drawer_open());
-            }
-            97 => {
-                snapshot(&ui, "v33-net-activity-drawer-1280-dark");
-                ui.set_net_activity_drawer_open(false);
-                ui.set_net_activity_mode(1);
-                ui.set_net_activity_filter_open(true);
-            }
-            98 => {
-                snapshot(&ui, "v33-net-activity-flows-1280-dark");
-                ui.set_net_activity_filter_open(false);
-                ui.set_net_history_pick_mode(false);
-                ui.set_net_history_menu_sid("".into());
-                ui.set_net_archive_mode(0);
-                ui.set_net_tab(3);
-            }
-            99 => {
-                snapshot(&ui, "v33-net-archive-sessions-1280-dark");
-                ui.set_net_history_pick_mode(true);
-                let first_sid = ui.get_net_history().row_data(0).unwrap().session_id;
-                ui.invoke_net_toggle_session_select(first_sid.clone());
-                ui.set_net_history_menu_sid(first_sid);
-            }
-            100 => {
-                snapshot(&ui, "v33-net-archive-pick-menu-1280-dark");
-                ui.set_net_history_menu_sid("".into());
-                ui.set_net_history_pick_mode(false);
-                ui.invoke_net_clear_session_select();
-                ui.set_net_inspector_tab(0);
-                ui.set_net_archive_mode(1);
-                ui.invoke_net_tab_changed(3);
-                // Verify initial lazy page cap + total >= 140 + cursor load_more works!
-                assert!(ui.get_net_packets_total() >= 140, "expected >=140 seeded packets, got {}", ui.get_net_packets_total());
-                assert!(ui.get_net_packets().row_count() <= 50, "expected lazy initial page <=50");
-                assert!(ui.get_net_packets_has_more());
-                let before = ui.get_net_packets().row_count();
-                ui.invoke_net_load_more(5);
-                assert!(ui.get_net_packets().row_count() > before, "load_more must append packets");
-                // Verify protocol filtering (HTTPS, HTTPS+HTTP multi-select, ARP)
-                ui.invoke_net_toggle_proto_filter("HTTPS".into());
-                assert!(ui.get_net_packets().row_count() >= 1);
-                for i in 0..ui.get_net_packets().row_count() {
-                    assert_eq!(ui.get_net_packets().row_data(i).unwrap().app_proto.as_str(), "HTTPS");
-                }
-                ui.invoke_net_toggle_proto_filter("HTTP".into());
-                let mut saw_http = false;
-                let mut saw_https = false;
-                for i in 0..ui.get_net_packets().row_count() {
-                    match ui.get_net_packets().row_data(i).unwrap().app_proto.as_str() {
-                        "HTTP" => saw_http = true,
-                        "HTTPS" => saw_https = true,
-                        _ => {}
-                    }
-                }
-                assert!(saw_http && saw_https, "multi-select HTTP+HTTPS must include both");
-                // Select an HTTP packet to verify Cookie/Authorization masking in dissector tree AND plain summary!
-                let http_id = (0..ui.get_net_packets().row_count())
-                    .filter_map(|i| ui.get_net_packets().row_data(i))
-                    .find(|p| p.app_proto.as_str() == "HTTP")
-                    .unwrap()
-                    .id;
-                ui.invoke_net_select_packet(http_id);
-                let plain = ui.get_net_selected_pkt_plain();
-                assert!(!plain.is_empty(), "plain summary must be populated");
-                assert!(!plain.contains("rahasia123"), "Cookie secret leaked into plain summary!");
-                assert!(!plain.contains("secret999"), "Authorization secret leaked into plain summary!");
-                let mut saw_masked = false;
-                for i in 0..ui.get_net_dissect_rows().row_count() {
-                    let row = ui.get_net_dissect_rows().row_data(i).unwrap();
-                    assert!(!row.value.contains("rahasia123"), "Cookie secret leaked into UI tree!");
-                    assert!(!row.value.contains("secret999"), "Authorization secret leaked into UI tree!");
-                    if row.value.contains("disembunyikan") || row.value.contains("***") || row.value.contains("tersamarkan") {
-                        saw_masked = true;
-                    }
-                }
-                assert!(saw_masked, "expected masked HTTP sensitive header in dissector tree");
-            }
-            101 => {
-                snapshot(&ui, "v33-net-packets-summary-1280-dark");
-                ui.set_net_inspector_tab(1);
-            }
-            102 => {
-                snapshot(&ui, "v33-net-packets-layers-1280-dark");
-                ui.set_net_inspector_tab(2);
-                ui.set_net_proto_popover_open(true);
-            }
-            103 => {
-                snapshot(&ui, "v33-net-packets-hex-popover-1280-dark");
-                ui.set_net_proto_popover_open(false);
-                ui.invoke_net_reset_filters();
-                ui.invoke_net_toggle_proto_filter("ARP".into());
-                assert!(ui.get_net_packets().row_count() >= 1);
-                assert!(!ui.get_net_packets().row_data(0).unwrap().src_mac.is_empty());
-                ui.invoke_net_reset_filters();
-                let pid = ui.get_net_selected_pkt_id();
-                ui.invoke_set_theme_mode(0);
-                ui.invoke_net_open_packet_modal(pid);
-            }
-            104 => {
-                snapshot(&ui, "v33-net-packets-modal-1280-light");
-                ui.invoke_net_close_packet_modal();
-                ui.invoke_set_theme_mode(1);
-                ui.invoke_net_open_delete();
-            }
-            105 => {
-                snapshot(&ui, "v33-net-delete-modal-dark");
-                ui.invoke_net_delete_cancel();
-                ui.window().set_size(slint::LogicalSize::new(940., 644.));
-                ui.set_net_inspector_tab(0);
-                ui.set_net_archive_mode(1);
-                ui.invoke_net_tab_changed(3);
-            }
-            106 => {
-                snapshot(&ui, "v33-net-packets-940-dark");
+            79 => {
+                snapshot(&ui, "v34-home-dark-1600");
                 let a = state.borrow();
                 let saved = Settings::read(&a.dir).unwrap();
                 assert_eq!(saved.windows, a.prefs.windows);

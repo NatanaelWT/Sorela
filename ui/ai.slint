@@ -179,7 +179,6 @@ export component AiPanel inherits Rectangle {
     in-out property <string> cfg-max-steps: "10";
     in-out property <bool> cfg-allow-notes: true;
     in-out property <bool> cfg-allow-keylogs: false;
-    in-out property <bool> cfg-allow-network: true;
     in-out property <bool> cfg-confirm-destructive: true;
     in-out property <bool> cfg-busy: false;
     in-out property <string> cfg-test-status: "";
@@ -1005,15 +1004,6 @@ export component AiPanel inherits Rectangle {
                                 clicked => { root.toggle-privacy("keylogs"); }
                             }
                         }
-                        HorizontalLayout {
-                            height: 24px; cross-axis-alignment: center;
-                            T { text: "Akses Jaringan (baca)"; font-size: 11px; color: C.ink; horizontal-stretch: 1; }
-                            Btn {
-                                height: 22px; active: root.cfg-allow-network; quiet: false;
-                                label: root.cfg-allow-network ? "Izinkan" : "Tutup";
-                                clicked => { root.toggle-privacy("network"); }
-                            }
-                        }
                     }
 
                     Rectangle { height: 1px; background: C.line; opacity: 0.7; }
@@ -1031,7 +1021,7 @@ export component AiPanel inherits Rectangle {
                                 colorize: C.muted;
                             }
                             T { text: "Rincian teknis"; font-size: 11px; font-weight: 600; color: C.muted; horizontal-stretch: 1; }
-                            Mono { text: root.active-tool-count + "/19 tool"; font-size: 9.5px; color: C.teal; }
+                            Mono { text: root.active-tool-count + "/14 tool"; font-size: 9.5px; color: C.teal; }
                         }
                         td-t := TouchArea {
                             mouse-cursor: pointer;
@@ -1061,10 +1051,6 @@ export component AiPanel inherits Rectangle {
                             spacing: 5px;
                             CapPill { horizontal-stretch: 1; label: "Disk/RAM"; writable: root.agent-mode == 0; }
                             CapPill { horizontal-stretch: 1; label: "Ketikan"; writable: root.agent-mode == 0; allowed: root.cfg-allow-keylogs; }
-                        }
-                        HorizontalLayout {
-                            spacing: 5px;
-                            CapPill { horizontal-stretch: 1; label: "Jaringan (baca)"; writable: false; allowed: root.cfg-allow-network; }
                         }
                     }
                 }
@@ -1228,12 +1214,6 @@ export component AiPanel inherits Rectangle {
                                 detail: "Matikan jika tidak ingin riwayat tombol dikirim ke API luar.";
                                 on: root.cfg-allow-keylogs;
                                 clicked => { root.cfg-allow-keylogs = !root.cfg-allow-keylogs; }
-                            }
-                            SwitchRow {
-                                title: "Izinkan AI membaca data Jaringan (tersamarkan)";
-                                detail: "Hanya mode baca. Ringkasan tersamarkan dikirim saat ditanya; detail sensitif wajib pratinjau satu kali.";
-                                on: root.cfg-allow-network;
-                                clicked => { root.cfg-allow-network = !root.cfg-allow-network; }
                             }
                         }
                     }
