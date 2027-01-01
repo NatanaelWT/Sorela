@@ -15,7 +15,7 @@ pub mod sessions;
 pub mod store;
 pub mod windows_net;
 pub mod worker;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use self::core::{
     Capabilities, DeleteReport, DomainView, ExportReport, FlowView, HotspotClientInfo,
@@ -175,7 +175,12 @@ impl NetworkManager {
         }
         self.submit_probe();
         let active = self.sessions.active_count() > 0;
-        if active || self.last_check.is_none_or(|t| t.elapsed().as_secs() >= 12) {
+        let check_interval = Duration::from_secs(if self.caps.service_connected { 12 } else { 2 });
+        if active
+            || self
+                .last_check
+                .is_none_or(|t| t.elapsed() >= check_interval)
+        {
             self.sync_service("refresh");
         }
     }
@@ -264,6 +269,7 @@ impl NetworkManager {
             self.service_checked = true;
             match result {
                 Ok(snap) => {
+                    let was_connected = self.caps.service_connected;
                     self.caps = snap.caps;
                     self.caps.service_connected = true;
                     self.caps.service_version = snap.version;
@@ -317,6 +323,8 @@ impl NetworkManager {
                             "active" if self.recording_count()>0 => format!("Perekaman paket aktif untuk {} sumber berizin.",self.recording_count()),
                             _ => "Izin tercatat. Menunggu konfirmasi perekaman dari layanan.".into()
                         };
+                    } else if !was_connected {
+                        self.last_status_msg = "Layanan terhubung. Belum ada sesi perekaman.".into();
                     }
                 }
                 Err(e) => {

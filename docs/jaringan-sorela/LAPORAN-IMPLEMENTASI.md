@@ -1,3 +1,16 @@
+# Pembaruan Jaringan Sorela 0.33.0
+
+1 Januari 2027 · Windows 11 · Penyederhanaan antarmuka 7 tab menjadi 4 tab tenang tanpa mengurangi detail teknis
+
+## Ringkasan Perubahan 0.33.0
+
+- **4 tab utama yang mudah dipahami:** **`Beranda`** (kecepatan & grafik, kartu Hotspot Windows ringkas, perangkat aktif, situs teratas, dan bilah **`Lihat rincian teknis`** berisi distribusi protokol klik-untuk-filter + kuota arsip `10 GB`), **`Perangkat`** (gabungan kendali Hotspot, kartu `Laptop`, dan daftar klien dengan ikon seragam & label bahasa awam), **`Aktivitas`** (gabungan `Situs & Domain` & `Koneksi Langsung` dengan filter lanjutan, highlight baris aktif, dan panel detail samping kanan), serta **`Arsip & Paket`** (gabungan `Sesi Rekaman` dengan mode `Pilih` + tombol **`⋯`** vektor untuk `Kunci akses file` / `Hapus sesi`, dan `Inspektor Paket (Lanjutan)` 3-tab).
+- **Inspektor Paket 3-tab & privasi lokal:** Memilih paket kini membuka tab **`Ringkasan`** berbahasa Indonesia sederhana (tanpa langsung membuka raw `Cookie`/`Authorization` maupun dump HEX). Tab **`Lapisan L2–L7`** dan **`HEX (Mentah)`** tetap 1 klik di sebelahnya, serta popover **`Filter Multi-Protokol`** melayang di atas tabel sehingga tidak mendorong atau memotong panel `HEX` maupun footer aplikasi. `PacketDetailModal` menyertakan strip peringatan lokal kuning pada panel HEX.
+- **Konfirmasi AI & bahasa awam:** Menambahkan tombol **`Batal`** + `×` pada `NetworkDisclosureModal`, mengganti istilah teknis (`FIFO`, `MITM`, `Dasar`, `Tidak ditebak`, `Cabut baca`) menjadi bahasa Indonesia sehari-hari, serta tetap mempertahankan skema SQLite v2 dan protokol IPC v4 (`PROTO=4`) tanpa perubahan.
+- **Verifikasi visual:** Audit QA 3 putaran di `940×644`, `1280×720`, dan `1600×900` (mode gelap & terang) menghasilkan **18/18 PASS (0 cacat)** dan seluruh unit test (`89/89` aplikasi + `21/21` layanan) lulus.
+
+---
+
 # Pembaruan Jaringan Sorela 0.32.0
 
 31 Desember 2026 · Windows 11 · Rombak penuh antarmuka, arsip FIFO 10 GB tanpa kedaluwarsa waktu, protokol IPC v4, dan dissector pasif L2–L7

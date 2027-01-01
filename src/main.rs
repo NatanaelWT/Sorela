@@ -505,6 +505,9 @@ struct App {
     net_history_total: u64,
     net_history_has_more: bool,
     net_req_seq: u64,
+    net_drawer_kind: i32,
+    net_drawer_sid: String,
+    net_drawer_target: String,
     net_svc_update_rx: Option<std::sync::mpsc::Receiver<std::result::Result<String, String>>>,
 }
 impl App {
@@ -3567,7 +3570,16 @@ impl App {
         ui.set_net_disc_snippet("".into());
         ui.set_net_selected_pkt_id(-1);
         ui.set_net_selected_pkt_title("".into());
+        ui.set_net_selected_pkt_plain("".into());
+        ui.set_net_selected_pkt_src("".into());
+        ui.set_net_selected_pkt_dst("".into());
+        ui.set_net_selected_pkt_proto("".into());
+        ui.set_net_selected_pkt_time("".into());
         ui.set_net_selected_pkt_hex("".into());
+        ui.set_net_activity_drawer_open(false);
+        ui.set_net_drawer_domain_id(-1);
+        ui.set_net_drawer_flow_id("".into());
+        ui.set_net_history_menu_sid("".into());
         ui.set_net_selected_pkt_notes("".into());
         ui.set_net_selected_pkt_range("".into());
         ui.set_net_selected_pkt_len_label("".into());
@@ -3631,9 +3643,82 @@ impl App {
         );
     }
 
+    fn effective_backend_tab(&self, ui: &MainWindow) -> i32 {
+        match ui.get_net_tab() {
+            0 => 0,
+            1 => 2,
+            2 => if ui.get_net_activity_mode() == 1 { 1 } else { 4 },
+            3 => if ui.get_net_archive_mode() == 1 { 5 } else { 6 },
+            _ => 0,
+        }
+    }
+
+    fn packet_plain_summary(d: &network::core::PacketDetail) -> String {
+        let s = &d.summary;
+        let proto = if s.app_proto.is_empty() {
+            s.proto.as_str()
+        } else {
+            s.app_proto.as_str()
+        };
+        let dst = if !s.host_hint.is_empty() {
+            s.host_hint.clone()
+        } else if s.dst_port > 0 {
+            format!("{}:{}", s.dst_ip, s.dst_port)
+        } else if !s.dst_ip.is_empty() {
+            s.dst_ip.clone()
+        } else {
+            s.dst_mac.clone()
+        };
+        let scrub = |txt: &str| {
+            let low = txt.to_ascii_lowercase();
+            if low.contains("cookie") || low.contains("authorization") || low.contains("bearer ") {
+                "header sensitif disembunyikan".to_string()
+            } else {
+                txt.to_string()
+            }
+        };
+        let body = match proto.to_ascii_uppercase().as_str() {
+            "HTTPS" | "TLS" => format!(
+                "{} membuka atau melanjutkan koneksi terenkripsi {proto} ke {dst}. Isi halaman/pesan tetap terenkripsi dan tidak pernah dibuka.",
+                s.source_label
+            ),
+            "QUIC" => format!(
+                "{} berkomunikasi lewat koneksi terenkripsi cepat (QUIC/UDP) ke {dst}. Isi muatan tetap terenkripsi.",
+                s.source_label
+            ),
+            "HTTP" => {
+                let info = if s.info.is_empty() { String::new() } else { format!(" ({})", scrub(&s.info)) };
+                format!(
+                    "{} mengirim lalu lintas HTTP tidak terenkripsi ke {dst}{info}. Header sensitif seperti Cookie dan Authorization tetap disembunyikan.",
+                    s.source_label
+                )
+            }
+            "DNS" | "MDNS" => format!(
+                "{} meminta atau menerima jawaban nama domain ({proto}): {}.",
+                s.source_label,
+                if s.info.is_empty() { dst } else { scrub(&s.info) }
+            ),
+            "ARP" => format!(
+                "Pertukaran alamat fisik jaringan lokal (ARP) antara {} dan {}.",
+                s.src_mac, s.dst_mac
+            ),
+            "DHCP" => format!("{} meminta atau memperbarui alamat IP otomatis di jaringan lokal (DHCP).", s.source_label),
+            "ICMP" | "ICMPV6" => format!("Pesan diagnostik/kendali jaringan ({proto}) dari {} ke {}.", s.src_ip, s.dst_ip),
+            _ => {
+                let info = if s.info.is_empty() { String::new() } else { format!(" · {}", scrub(&s.info)) };
+                format!("{} mengirim paket {proto} ke {dst}{info}.", s.source_label)
+            }
+        };
+        if s.truncated {
+            format!("{body} (Paket terpotong saat direkam: {} dari {} byte.)", s.cap_len, s.orig_len)
+        } else {
+            body
+        }
+    }
+
     fn network_selection_with(&mut self, ui: &MainWindow, append: bool, tab_override: Option<i32>) -> network::worker::Selection {
         self.net_req_seq = self.net_req_seq.wrapping_add(1);
-        let tab = tab_override.unwrap_or_else(|| ui.get_net_tab());
+        let tab = tab_override.unwrap_or_else(|| self.effective_backend_tab(ui));
         let (cursor_ts, cursor_id, cursor_num, offset) = if append {
             match tab {
                 1 => (
@@ -3726,12 +3811,15 @@ impl App {
         let needs_svc_btn = !self.net.simulated
             && self.net.service_checked
             && !caps.service_connected
-            && svc_bundled
-            && (svc_mismatch || !svc_installed);
+            && ((svc_installed && !svc_mismatch) || svc_bundled);
         ui.set_net_service_needs_update(needs_svc_btn);
         ui.set_net_service_action_label(
             if svc_installed {
-                "Perbarui Layanan"
+                if svc_mismatch {
+                    "Perbarui Layanan"
+                } else {
+                    "Aktifkan Layanan"
+                }
             } else {
                 "Pasang Layanan"
             }
@@ -3774,6 +3862,22 @@ impl App {
             .unwrap_or("Belum terverifikasi");
         ui.set_net_hotspot_on(hs_on);
         ui.set_net_hotspot_label(format!("Hotspot: {hs_lbl}").into());
+        let hs_sub = if hs_on {
+            match self.net.hotspot.client_count {
+                Some(n) => format!("Hotspot nyala · {n} perangkat terhubung"),
+                None => "Hotspot nyala".into(),
+            }
+        } else {
+            "Hotspot mati".into()
+        };
+        let svc_sub = if caps.service_connected {
+            format!("Layanan v{}", caps.service_version)
+        } else if !self.net.service_checked {
+            "Menghubungkan ke layanan…".into()
+        } else {
+            "Layanan perekam belum terhubung (tabel lokal tetap aktif)".into()
+        };
+        ui.set_net_header_subtitle(format!("{hs_sub} · {svc_sub}").into());
         ui.set_net_hotspot_supported(self.net.hotspot.control_supported && !self.net.toggling);
         ui.set_net_hotspot_reason(self.net.hotspot.reason.as_str().into());
         ui.set_net_hotspot_clients(self.net.hotspot.client_count.map_or(-1, |n| n as i32));
@@ -3850,14 +3954,17 @@ impl App {
             .iter()
             .map(|c| {
                 let dur = network::core::format_duration_id((now - c.connected_since).max(0));
-                let vol = match (c.rx_bytes, c.tx_bytes) {
-                    (Some(rx), Some(tx)) => format!(
-                        "Unduh {} · Unggah {}",
-                        network::core::format_bytes_dec(rx),
-                        network::core::format_bytes_dec(tx)
-                    ),
-                    _ if c.authorized => "Menunggu paket…".into(),
-                    _ => "Volume belum terukur (Dasar)".into(),
+                let vol = if !c.authorized {
+                    "Belum direkam (butuh izin untuk ukur per perangkat)".into()
+                } else {
+                    match (c.rx_bytes, c.tx_bytes) {
+                        (Some(rx), Some(tx)) => format!(
+                            "Unduh {} · Unggah {}",
+                            network::core::format_bytes_dec(rx),
+                            network::core::format_bytes_dec(tx)
+                        ),
+                        _ => "Menunggu paket…".into(),
+                    }
                 };
                 NetClientItem {
                     connection_id: c.connection_id.as_str().into(),
@@ -3951,6 +4058,44 @@ impl App {
                 d.summary.app_proto.as_str()
             };
             ui.set_net_selected_pkt_id(pkt_id);
+            ui.set_net_selected_pkt_plain(Self::packet_plain_summary(&d).into());
+            ui.set_net_selected_pkt_src(
+                if d.summary.src_port > 0 {
+                    format!("{}:{}", d.summary.src_ip, d.summary.src_port)
+                } else if !d.summary.src_ip.is_empty() {
+                    d.summary.src_ip.clone()
+                } else {
+                    d.summary.src_mac.clone()
+                }
+                .into(),
+            );
+            ui.set_net_selected_pkt_dst(
+                if !d.summary.host_hint.is_empty() {
+                    d.summary.host_hint.clone()
+                } else if d.summary.dst_port > 0 {
+                    format!("{}:{}", d.summary.dst_ip, d.summary.dst_port)
+                } else if !d.summary.dst_ip.is_empty() {
+                    d.summary.dst_ip.clone()
+                } else {
+                    d.summary.dst_mac.clone()
+                }
+                .into(),
+            );
+            ui.set_net_selected_pkt_proto(
+                if !d.summary.app_proto.is_empty() && d.summary.app_proto != d.summary.proto {
+                    format!("{} ({})", d.summary.app_proto, d.summary.proto)
+                } else {
+                    ap.to_string()
+                }
+                .into(),
+            );
+            let ptime = chrono::DateTime::from_timestamp(
+                d.summary.ts_us.div_euclid(1_000_000),
+                d.summary.ts_us.rem_euclid(1_000_000) as u32 * 1_000,
+            )
+            .map(|dt| dt.with_timezone(&chrono::Local).format("%H:%M:%S%.3f").to_string())
+            .unwrap_or_default();
+            ui.set_net_selected_pkt_time(ptime.into());
             ui.set_net_selected_pkt_title(
                 format!(
                     "#{} · {} · {}:{} → {}:{}",
@@ -3981,6 +4126,11 @@ impl App {
         } else {
             self.net_active_detail = None;
             ui.set_net_selected_pkt_id(-1);
+            ui.set_net_selected_pkt_plain("".into());
+            ui.set_net_selected_pkt_src("".into());
+            ui.set_net_selected_pkt_dst("".into());
+            ui.set_net_selected_pkt_proto("".into());
+            ui.set_net_selected_pkt_time("".into());
             ui.set_net_selected_pkt_title("Paket sudah tertimpa kuota 10 GB, dihapus, atau hak baca dicabut.".into());
             ui.set_net_selected_pkt_notes("".into());
             ui.set_net_selected_pkt_hex("".into());
@@ -4032,7 +4182,7 @@ impl App {
                         .clone()
                         .unwrap_or_else(|| {
                             if f.source_kind == "hotspot_client" {
-                                "Tidak ditebak".into()
+                                "Aplikasi tidak diketahui".into()
                             } else {
                                 "Tidak dikenali".into()
                             }
@@ -4045,7 +4195,7 @@ impl App {
                     rx_label: rx_l.clone().into(),
                     tx_label: tx_l.clone().into(),
                     volume_label: format!("{rx_l} / {tx_l}").into(),
-                    time_label: store::local_time(f.ended_at, "%H:%M:%S").into(),
+                    time_label: store::local_time(f.ended_at, "%d/%m %H:%M").into(),
                     flow_key: fk.into(),
                     quality: f.quality.as_str().into(),
                     active: f.quality == "live_table"
@@ -4169,7 +4319,11 @@ impl App {
                     source_kind: s.source_kind.as_str().into(),
                     time_label: format!("{t0}–{t1}").into(),
                     state_label: s.state.label_id().into(),
-                    packet_status: s.packet_status.as_str().into(),
+                    packet_status: if s.pkts_captured > 0 && s.packet_status != "tersedia" {
+                        "hanya ringkasan".into()
+                    } else {
+                        s.packet_status.as_str().into()
+                    },
                     packet_count_label: format!("{} paket", s.pkts_captured).into(),
                     volume_label: vol.into(),
                     read_revoked: s.read_revoked,
@@ -4232,7 +4386,7 @@ impl App {
                 .take(7)
                 .map(|(dom, cnt)| NetTopDomain {
                     domain: dom.into(),
-                    count_label: format!("{cnt}×").into(),
+                    count_label: format!("{cnt} akses").into(),
                 })
                 .collect();
             ui.set_net_top_domains(model(tdoms));
@@ -6420,7 +6574,7 @@ impl App {
         let network_active=self.net.sessions.active_count()>0;
         if self.net.drain_live() {
             if network_visible {
-                if ui.get_net_tab() != 5 || ui.get_net_follow_latest() {
+                if self.effective_backend_tab(ui) != 5 || ui.get_net_follow_latest() {
                     self.sync_network_ui(ui);
                 } else {
                     self.sync_network_header(ui);
@@ -6433,14 +6587,14 @@ impl App {
         if let Some(panel) = self.net.take_panel()
             && network_visible
             && panel.selection.access == self.net.access_gen
-            && panel.selection.tab == ui.get_net_tab()
+            && panel.selection.tab == self.effective_backend_tab(ui)
             && (panel.selection.request_seq == self.net_req_seq || panel.selection.append)
         {
             self.render_network_panel(ui, panel);
         }
         // Never await an OS probe, service response or history query in this tick.
         if (network_visible || network_active)
-            && self.last_net_poll.elapsed()>=Duration::from_secs(if network_visible && matches!(ui.get_net_tab(),2|3){1}else{2}) {
+            && self.last_net_poll.elapsed()>=Duration::from_secs(if network_visible && matches!(ui.get_net_tab(),0|1){1}else{2}) {
             self.request_network_sample();
         }
         if ui.get_page() == 11 {
@@ -6872,6 +7026,9 @@ fn start() -> Result<()> {
         net_history_total: 0,
         net_history_has_more: false,
         net_req_seq: 0,
+        net_drawer_kind: 0,
+        net_drawer_sid: String::new(),
+        net_drawer_target: String::new(),
         net_svc_update_rx: None,
     };
     ui.set_app_version(updater::APP_VERSION.into());
@@ -8357,6 +8514,9 @@ fn start() -> Result<()> {
     });
     // Network & Hotspot callbacks (Page 16)
     bind!(on_net_refresh, || |app, ui| {
+        if app.net.sessions.active_count() == 0 {
+            app.net.sync_service("manual_refresh");
+        }
         app.request_network_sample();
         app.sync_network_ui(ui);
         Ok(())
@@ -8370,7 +8530,10 @@ fn start() -> Result<()> {
             app.info(ui, "SID pengguna Windows tidak valid.", true);
             return Ok(());
         }
-        if updater::find_bundled_service().is_none() {
+        let update_required = app.net.service_error.to_ascii_lowercase().contains("protokol");
+        if (update_required || !updater::service_binary_installed())
+            && updater::find_bundled_service().is_none()
+        {
             app.info(
                 ui,
                 "Biner layanan belum tersedia di folder aplikasi. Perbarui Sorela lewat Pengaturan atau install-shortcut.ps1.",
@@ -8381,18 +8544,22 @@ fn start() -> Result<()> {
         ui.set_net_service_updating(true);
         app.info(
             ui,
-            "Menunggu konfirmasi izin administrator Windows (UAC)…",
+            "Memeriksa layanan jaringan Windows…",
             false,
         );
         app.net_svc_update_rx = Some(updater::spawn_service_update(
             app.dir.clone(),
             sid,
-            true,
+            update_required,
         ));
         Ok(())
     });
     bind!(on_net_tab_changed, |_tab| |app, ui| {
         ui.set_net_proto_popover_open(false);
+        ui.set_net_activity_drawer_open(false);
+        ui.set_net_drawer_domain_id(-1);
+        ui.set_net_drawer_flow_id("".into());
+        ui.set_net_history_menu_sid("".into());
         app.sync_network_ui(ui);
         Ok(())
     });
@@ -8404,7 +8571,6 @@ fn start() -> Result<()> {
         app.net.set_laptop_monitor(app.prefs.network_monitor_enabled);
         app.request_network_sample();
         app.sync_network_ui(ui);
-        app.info(ui, &app.net.last_status_msg.clone(), false);
         Ok(())
     });
     bind!(on_net_toggle_hotspot, || |app, ui| {
@@ -8412,7 +8578,6 @@ fn start() -> Result<()> {
         match app.net.toggle_hotspot(target) {
             Ok(()) => {
                 app.sync_network_ui(ui);
-                app.info(ui, &app.net.last_status_msg.clone(), false);
             }
             Err(e) => {
                 app.sync_network_ui(ui);
@@ -8428,7 +8593,6 @@ fn start() -> Result<()> {
     bind!(on_net_stop_recording, || |app, ui| {
         app.net.stop_all_recording("user_stop");
         app.sync_network_ui(ui);
-        app.info(ui, "Perekaman dihentikan. Internet dan hotspot tetap aktif.", false);
         Ok(())
     });
     bind!(on_net_request_consent, |cid| |app, ui| {
@@ -8574,12 +8738,130 @@ fn start() -> Result<()> {
         app.sync_network_ui(ui);
         Ok(())
     });
+    bind!(on_net_open_domain_detail, |dom_id| |app, ui| {
+        if let Some(d) = app.net_domains_cache.iter().find(|x| x.id == dom_id as i64).cloned() {
+            let ev = network::core::EvidenceKind::from_raw(&d.evidence_kind);
+            let tone = match ev.as_str() {
+                "sni" => 1,
+                "http_host" => 2,
+                "dns" => 4,
+                _ => 0,
+            };
+            let explain = match ev.as_str() {
+                "sni" => "Nama server TLS (SNI) terlihat langsung saat perangkat memulai koneksi terenkripsi. Isi halaman dan pesan HTTPS tetap terenkripsi penuh.",
+                "http_host" => "Header HTTP Host terlihat langsung karena HTTP tidak terenkripsi. Cookie dan Authorization otomatis disamarkan di tampilan terstruktur.",
+                "dns" => "Pertanyaan DNS adalah perkiraan situs yang diminta sebelum koneksi dibuat. Satu alamat IP bisa dipakai oleh banyak layanan sekaligus.",
+                _ => "Tidak ada nama domain yang terlihat (mis. akses langsung ke IP atau DNS terenkripsi).",
+            };
+            app.net_drawer_kind = 0;
+            app.net_drawer_sid.clear();
+            app.net_drawer_target = d.domain.clone();
+            let conf_label = match d.confidence.to_ascii_lowercase().as_str() {
+                "terlihat" => "Terlihat pasti",
+                "perkiraan" => "Perkiraan dari DNS",
+                "tidak terlihat" => "Domain tidak terlihat",
+                _ => d.confidence.as_str(),
+            };
+            ui.set_net_drawer_domain_id(d.id as i32);
+            ui.set_net_drawer_flow_id("".into());
+            ui.set_net_drawer_title(d.domain.as_str().into());
+            ui.set_net_drawer_badge(ev.label_id().into());
+            ui.set_net_drawer_badge_tone(tone);
+            ui.set_net_drawer_k1("PERANGKAT".into());
+            ui.set_net_drawer_v1(d.source_label.as_str().into());
+            ui.set_net_drawer_k2("WAKTU TERAMATI".into());
+            ui.set_net_drawer_v2(store::local_time(d.observed_at, "%d/%m/%Y %H:%M:%S").into());
+            ui.set_net_drawer_k3("TINGKAT KEPASTIAN".into());
+            ui.set_net_drawer_v3(conf_label.into());
+            ui.set_net_drawer_k4("SUMBER BUKTI".into());
+            ui.set_net_drawer_v4(ev.label_id().into());
+            ui.set_net_drawer_explain(explain.into());
+            ui.set_net_drawer_action_label("Lihat paket terkait →".into());
+            ui.set_net_activity_drawer_open(true);
+        }
+        Ok(())
+    });
+    bind!(on_net_open_flow_detail, |fid| |app, ui| {
+        if let Some(f) = app.net_flows_cache.iter().find(|x| x.flow_id == fid.as_str()).cloned() {
+            let ap = if f.app_proto.is_empty() {
+                network::dissect::infer_app_proto_from_ports(&f.proto, f.local_port, f.remote_port).to_string()
+            } else {
+                f.app_proto.clone()
+            };
+            let remote = if f.remote_ip.contains(':') {
+                format!("[{}]:{}", f.remote_ip, f.remote_port)
+            } else if f.remote_port == 0 && f.remote_ip == "*" {
+                "Tujuan UDP belum diketahui".to_owned()
+            } else {
+                format!("{}:{}", f.remote_ip, f.remote_port)
+            };
+            let fk = if f.remote_ip == "*" {
+                String::new()
+            } else {
+                format!("{}:{}|{}:{}", f.local_ip, f.local_port, f.remote_ip, f.remote_port)
+            };
+            let rx_l = f.rx_bytes.map(network::core::format_bytes_dec).unwrap_or_else(|| "—".into());
+            let tx_l = f.tx_bytes.map(network::core::format_bytes_dec).unwrap_or_else(|| "—".into());
+            let active = f.quality == "live_table" || app.net.sessions.active_sessions.contains_key(&f.session_id);
+            app.net_drawer_kind = 1;
+            app.net_drawer_sid = f.session_id.clone();
+            app.net_drawer_target = fk;
+            ui.set_net_drawer_domain_id(-1);
+            ui.set_net_drawer_flow_id(f.flow_id.as_str().into());
+            ui.set_net_drawer_title(
+                if !f.domain_hint.is_empty() { f.domain_hint.as_str() } else { remote.as_str() }.into(),
+            );
+            ui.set_net_drawer_badge(if active { "Aktif" } else { "Selesai" }.into());
+            ui.set_net_drawer_badge_tone(if active { 1 } else { 0 });
+            ui.set_net_drawer_k1("PERANGKAT & APLIKASI".into());
+            ui.set_net_drawer_v1(
+                format!(
+                    "{} · {}",
+                    f.source_label,
+                    f.app_name.as_deref().unwrap_or(if f.source_kind == "hotspot_client" { "Aplikasi tidak diketahui" } else { "Tidak dikenali" })
+                )
+                .into(),
+            );
+            ui.set_net_drawer_k2("ALAMAT TUJUAN".into());
+            ui.set_net_drawer_v2(remote.into());
+            ui.set_net_drawer_k3("PROTOKOL".into());
+            ui.set_net_drawer_v3(if ap != f.proto { format!("{ap} (via {})", f.proto) } else { f.proto.clone() }.into());
+            ui.set_net_drawer_k4("DATA & WAKTU".into());
+            ui.set_net_drawer_v4(format!("↓ {rx_l} · ↑ {tx_l} · {}", store::local_time(f.ended_at, "%d/%m %H:%M:%S")).into());
+            ui.set_net_drawer_explain(
+                "Menampilkan metadata koneksi langsung dari adaptor lokal atau sesi yang diizinkan. Konten terenkripsi tidak pernah dibuka.".into(),
+            );
+            ui.set_net_drawer_action_label("Lihat paket aliran ini →".into());
+            ui.set_net_activity_drawer_open(true);
+        }
+        Ok(())
+    });
+    bind!(on_net_open_drawer_packets, || |app, ui| {
+        ui.set_net_activity_drawer_open(false);
+        app.net_selected_protos.clear();
+        if app.net_drawer_kind == 1 && !app.net_drawer_target.is_empty() {
+            app.net_session_filter = app.net_drawer_sid.clone();
+            app.net_flow_key = app.net_drawer_target.clone();
+            ui.set_net_query("".into());
+        } else {
+            app.net_session_filter.clear();
+            app.net_flow_key.clear();
+            ui.set_net_query(app.net_drawer_target.clone().into());
+        }
+        ui.set_net_inspector_tab(0);
+        ui.set_net_archive_mode(1);
+        ui.set_net_tab(3);
+        app.sync_network_ui(ui);
+        Ok(())
+    });
     bind!(on_net_open_flow_packets, |sid, fk| |app, ui| {
         app.net_session_filter = sid.to_string();
         app.net_flow_key = fk.to_string();
         app.net_selected_protos.clear();
         ui.set_net_query("".into());
-        ui.set_net_tab(5);
+        ui.set_net_inspector_tab(0);
+        ui.set_net_archive_mode(1);
+        ui.set_net_tab(3);
         app.sync_network_ui(ui);
         Ok(())
     });
@@ -8598,7 +8880,9 @@ fn start() -> Result<()> {
             app.net_selected_protos.clear();
             ui.set_net_query(s.into());
         }
-        ui.set_net_tab(5);
+        ui.set_net_inspector_tab(0);
+        ui.set_net_archive_mode(1);
+        ui.set_net_tab(3);
         app.sync_network_ui(ui);
         Ok(())
     });
@@ -8607,7 +8891,9 @@ fn start() -> Result<()> {
         app.net_selected_protos.clear();
         app.net_session_filter = sid.to_string();
         ui.set_net_query("".into());
-        ui.set_net_tab(5);
+        ui.set_net_inspector_tab(0);
+        ui.set_net_archive_mode(1);
+        ui.set_net_tab(3);
         app.sync_network_ui(ui);
         Ok(())
     });
@@ -8616,7 +8902,18 @@ fn start() -> Result<()> {
         app.net_session_filter.clear();
         app.net_selected_protos.clear();
         ui.set_net_query(dev);
-        ui.set_net_tab(5);
+        ui.set_net_inspector_tab(0);
+        ui.set_net_archive_mode(1);
+        ui.set_net_tab(3);
+        app.sync_network_ui(ui);
+        Ok(())
+    });
+    bind!(on_net_open_device_activity, |src| |app, ui| {
+        ui.set_net_flow_source_filter(src);
+        ui.set_net_query("".into());
+        ui.set_net_activity_drawer_open(false);
+        ui.set_net_activity_mode(1);
+        ui.set_net_tab(2);
         app.sync_network_ui(ui);
         Ok(())
     });
@@ -8628,6 +8925,11 @@ fn start() -> Result<()> {
         app.render_net_history_ui(ui);
         Ok(())
     });
+    bind!(on_net_clear_session_select, || |app, ui| {
+        app.net_selected_sessions.clear();
+        app.render_net_history_ui(ui);
+        Ok(())
+    });
     bind!(on_net_load_more, |tab| |app, ui| {
         app.sync_network_ui_load_more(ui, tab);
         Ok(())
@@ -8636,7 +8938,18 @@ fn start() -> Result<()> {
         app.net.revoke_session_read_access(sid.as_str());
         app.clear_network_evidence(ui);
         app.sync_network_ui(ui);
-        app.info(ui, "Hak baca sesi dicabut.", false);
+        app.info(ui, "Akses file sesi dikunci.", false);
+        Ok(())
+    });
+    bind!(on_net_delete_single_session, |sid| |app, ui| {
+        match app.net.delete_data(Some(sid.as_str()), true, true) {
+            Ok(_) => {
+                app.clear_network_evidence(ui);
+                app.sync_network_ui(ui);
+                app.info(ui, "Sesi dihapus dari penyimpanan lokal.", false);
+            }
+            Err(e) => app.info(ui, &e, true),
+        }
         Ok(())
     });
     bind!(on_net_export_pcapng, || |app, ui| {
@@ -8676,7 +8989,7 @@ fn start() -> Result<()> {
     });
     bind!(on_net_filter_changed, || |app, ui| {
         app.net.last_search_query = ui.get_net_query().to_string();
-        if ui.get_net_tab() == 1 {
+        if app.effective_backend_tab(ui) == 1 {
             let single = ui.get_net_proto().to_string();
             app.net_selected_protos = if single.trim().is_empty() {
                 Vec::new()
@@ -8700,6 +9013,13 @@ fn start() -> Result<()> {
             ui.invoke_navigate(13);
             let _ = app.start_ai_turn(ui, &p, false);
         }
+        Ok(())
+    });
+    bind!(on_net_disc_cancel, || |app, ui| {
+        app.net.pending_disclosure = None;
+        app.net_pending_ai_prompt.clear();
+        ui.set_net_disclosure_open(false);
+        ui.set_net_disc_snippet("".into());
         Ok(())
     });
     bind!(on_net_disc_send_once, || |app, ui| {

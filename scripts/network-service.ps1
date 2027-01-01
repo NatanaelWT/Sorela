@@ -1,7 +1,7 @@
-# Manajemen siklus hidup Sorela Network Service (memerlukan Administrator saat Install/Update/Rollback/Uninstall).
+# Manajemen siklus hidup Sorela Network Service (Administrator untuk perubahan layanan).
 # Aplikasi harian Sorela.exe tetap berjalan sebagai pengguna biasa; skrip ini TIDAK mengubah preferensi Mulai bersama Windows.
 param(
-    [ValidateSet('Status','Verify','Install','Update','Rollback','Uninstall')]
+    [ValidateSet('Status','Verify','Install','Update','Repair','Rollback','Uninstall')]
     [string]$Action = 'Status',
     [string]$SourceExe = (Join-Path $PSScriptRoot '..\sorela-network-service.exe'),
     [ValidatePattern('^S-1-5-21-\d+-\d+-\d+-\d+$|^S-1-12-1-\d+-\d+-\d+-\d+$')]
@@ -72,6 +72,21 @@ function Stop-InstalledService {
     return $true
 }
 
+function Enable-InstalledService {
+    $service = Get-Service -Name $ServiceName -ErrorAction Stop
+    if ($service.StartType -ne 'Automatic') {
+        Set-Service -Name $ServiceName -StartupType Automatic
+    }
+    if ($service.Status -ne 'Running') {
+        Start-Service -Name $ServiceName -ErrorAction Stop
+    }
+    $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(15))
+}
+
+function Get-ServiceCommand([string]$Sid) {
+    return ('"{0}" --service --owner-sid {1}' -f $TargetExe, $Sid)
+}
+
 function Copy-ServiceBinary([string]$Source, [string]$Checksum) {
     Copy-Item -LiteralPath $Source -Destination $TargetExe -Force
     if ((Get-FileHash -LiteralPath $TargetExe -Algorithm SHA256).Hash -ne $Checksum) {
@@ -105,17 +120,38 @@ switch ($Action) {
         New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
         Ensure-AdminAcl $InstallDir
         Copy-ServiceBinary $SourceExe $hash
-        $binCmd = '"{0}" --service --owner-sid {1}' -f $TargetExe, $OwnerSid
-        New-Service -Name $ServiceName -BinaryPathName $binCmd -StartupType Manual -DisplayName 'Sorela Network Service' | Out-Null
-        Start-Service -Name $ServiceName -ErrorAction Stop
+        $binCmd = Get-ServiceCommand $OwnerSid
+        New-Service -Name $ServiceName -BinaryPathName $binCmd -StartupType Automatic -DisplayName 'Sorela Network Service' | Out-Null
+        Enable-InstalledService
         Write-Output 'Layanan terpasang dan siap. Pemantauan mengikuti izin di Sorela.'
+    }
+    'Repair' {
+        Assert-Admin
+        $service = Get-CimInstance -ClassName Win32_Service -Filter "Name='$ServiceName'"
+        if (-not $service -or $service.PathName -ne (Get-ServiceCommand $OwnerSid)) {
+            throw 'Layanan belum terpasang untuk pengguna ini. Jalankan pemasang Sorela.'
+        }
+        $null = Test-ServiceBinary $TargetExe
+        Enable-InstalledService
+        Write-Output 'Layanan aktif dan akan dimulai otomatis oleh Windows.'
     }
     'Update' {
         Assert-Admin
-        if (-not (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) -or -not (Test-Path -LiteralPath $TargetExe -PathType Leaf)) {
+        $installed = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+        if (-not $installed -or -not (Test-Path -LiteralPath $TargetExe -PathType Leaf)) {
             throw 'Layanan belum terpasang.'
         }
         $hash = Test-ServiceBinary $SourceExe
+        $service = Get-CimInstance -ClassName Win32_Service -Filter "Name='$ServiceName'"
+        $setOwner = $PSBoundParameters.ContainsKey('OwnerSid') -and $service.PathName -ne (Get-ServiceCommand $OwnerSid)
+        if ((Get-FileHash -LiteralPath $TargetExe).Hash -eq $hash -and -not $setOwner) {
+            Enable-InstalledService
+            Write-Output 'Biner layanan sudah sesuai dan layanan aktif.'
+            break
+        }
+        $oldStartType = $installed.StartType
+        $serviceKey = "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName"
+        $wasDelayed = (Get-ItemProperty -LiteralPath $serviceKey -Name DelayedAutostart -ErrorAction SilentlyContinue).DelayedAutostart -eq 1
         $previous = Join-Path $BackupDir 'sorela-network-service.exe'
         New-Item -ItemType Directory -Force -Path $BackupDir | Out-Null
         Ensure-AdminAcl $BackupDir
@@ -131,13 +167,12 @@ switch ($Action) {
             Copy-ServiceBinary $SourceExe $hash
             # Preserve the configured desktop owner, including when an administrator
             # performs the update on behalf of a standard user.
-            if ($PSBoundParameters.ContainsKey('OwnerSid')) {
-                $binCmd = '"{0}" --service --owner-sid {1}' -f $TargetExe, $OwnerSid
-                $service = Get-CimInstance -ClassName Win32_Service -Filter "Name='$ServiceName'"
+            if ($setOwner) {
+                $binCmd = Get-ServiceCommand $OwnerSid
                 $change = Invoke-CimMethod -InputObject $service -MethodName Change -Arguments @{PathName=$binCmd}
                 if ($change.ReturnValue -ne 0) { throw 'Perubahan pemilik layanan gagal.' }
             }
-            if ($wasRunning) { Start-Service -Name $ServiceName -ErrorAction Stop }
+            Enable-InstalledService
         } catch {
             $failure = $_
             $null = Stop-InstalledService
@@ -146,10 +181,16 @@ switch ($Action) {
                 $revert = Invoke-CimMethod -InputObject $service -MethodName Change -Arguments @{PathName=$service.PathName}
                 if ($revert.ReturnValue -ne 0) { throw 'Pemulihan pemilik layanan gagal.' }
             }
+            if ($wasDelayed -and $oldStartType -eq 'Automatic') {
+                sc.exe config $ServiceName start= delayed-auto | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw 'Pengaturan mulai layanan sebelumnya tidak dapat dipulihkan.' }
+            } else {
+                Set-Service -Name $ServiceName -StartupType $oldStartType
+            }
             if ($wasRunning) { Start-Service -Name $ServiceName -ErrorAction Stop }
             throw $failure
         }
-        Write-Output 'Layanan diperbarui dan status berjalan dipertahankan.'
+        Write-Output 'Layanan diperbarui dan siap dimulai otomatis.'
     }
     'Rollback' {
         Assert-Admin

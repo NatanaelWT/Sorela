@@ -288,7 +288,7 @@ export component MainWindow inherits Window {
     in-out property <int> ambient-volume: 45;
     in-out property <bool> ambient-follow: true;
     in-out property <bool> autostart: false;
-    in-out property <string> app-version: "0.32.1";
+    in-out property <string> app-version: "0.33.0";
     in-out property <bool> auto-check-updates: true;
     in-out property <string> update-repo: "NatanaelWT/Sorela";
     in-out property <string> update-status: "";
@@ -366,11 +366,19 @@ export component MainWindow inherits Window {
     // Network & Hotspot (Page 16) properties
     in-out property <bool> ai-allow-network: true;
     in-out property <int> net-tab: 0;
+    in-out property <int> net-activity-mode: 0;
+    in-out property <int> net-archive-mode: 0;
+    in-out property <int> net-inspector-tab: 0;
+    in-out property <bool> net-home-tech-open: false;
+    in-out property <bool> net-activity-filter-open: false;
+    in-out property <bool> net-history-pick-mode: false;
+    in-out property <string> net-history-menu-sid: "";
     in-out property <bool> net-service-connected: false;
     in-out property <string> net-service-label: "Layanan: belum terpasang";
     in-out property <bool> net-service-needs-update: false;
     in-out property <bool> net-service-updating: false;
     in-out property <string> net-service-action-label: "Perbarui Layanan";
+    in-out property <string> net-header-subtitle: "";
     in-out property <string> net-recording-label: "Tidak merekam";
     in-out property <int> net-active-count: 0;
     in-out property <string> net-hotspot-label: "Hotspot: mati";
@@ -414,6 +422,22 @@ export component MainWindow inherits Window {
     in-out property <string> net-domain-evidence-filter: "";
     in-out property <string> net-domain-conf-filter: "";
     in-out property <bool> net-domain-help-open: false;
+    in-out property <bool> net-activity-drawer-open: false;
+    in-out property <int> net-drawer-domain-id: -1;
+    in-out property <string> net-drawer-flow-id: "";
+    in-out property <string> net-drawer-title: "";
+    in-out property <string> net-drawer-badge: "";
+    in-out property <int> net-drawer-badge-tone: 0;
+    in-out property <string> net-drawer-k1: "";
+    in-out property <string> net-drawer-v1: "";
+    in-out property <string> net-drawer-k2: "";
+    in-out property <string> net-drawer-v2: "";
+    in-out property <string> net-drawer-k3: "";
+    in-out property <string> net-drawer-v3: "";
+    in-out property <string> net-drawer-k4: "";
+    in-out property <string> net-drawer-v4: "";
+    in-out property <string> net-drawer-explain: "";
+    in-out property <string> net-drawer-action-label: "Lihat paket mentahnya →";
     in-out property <[NetPacketItem]> net-packets;
     in-out property <int> net-packets-total: 0;
     in-out property <bool> net-packets-has-more: false;
@@ -426,6 +450,11 @@ export component MainWindow inherits Window {
     in-out property <string> net-selected-protos-summary: "Semua protokol";
     in-out property <int> net-selected-pkt-id: -1;
     in-out property <string> net-selected-pkt-title: "";
+    in-out property <string> net-selected-pkt-plain: "";
+    in-out property <string> net-selected-pkt-src: "";
+    in-out property <string> net-selected-pkt-dst: "";
+    in-out property <string> net-selected-pkt-proto: "";
+    in-out property <string> net-selected-pkt-time: "";
     in-out property <string> net-selected-pkt-notes: "";
     in-out property <string> net-selected-pkt-hex: "";
     in-out property <string> net-selected-pkt-range: "";
@@ -844,6 +873,8 @@ export component MainWindow inherits Window {
     callback net-update-service();
     callback net-tab-changed(int);
     changed net-tab => { if (root.page == 16) { root.net-tab-changed(root.net-tab); } }
+    changed net-activity-mode => { if (root.page == 16 && root.net-tab == 2) { root.net-tab-changed(root.net-tab); } }
+    changed net-archive-mode => { if (root.page == 16 && root.net-tab == 3) { root.net-tab-changed(root.net-tab); } }
     callback net-toggle-laptop();
     callback net-toggle-hotspot();
     callback net-open-win-hotspot();
@@ -864,13 +895,19 @@ export component MainWindow inherits Window {
     callback net-clear-flow-filter();
     callback net-toggle-proto-filter(string);
     callback net-reset-filters();
+    callback net-open-domain-detail(int);
+    callback net-open-flow-detail(string);
+    callback net-open-drawer-packets();
     callback net-open-flow-packets(string, string);
     callback net-open-domain-packets(string);
     callback net-open-session-packets(string);
     callback net-open-device-packets(string);
+    callback net-open-device-activity(string);
     callback net-toggle-session-select(string);
+    callback net-clear-session-select();
     callback net-load-more(int);
     callback net-revoke-read(string);
+    callback net-delete-single-session(string);
     callback net-export-pcapng();
     callback net-open-delete();
     callback net-delete-exec(bool, bool);
@@ -879,6 +916,7 @@ export component MainWindow inherits Window {
     callback net-filter-changed();
     callback net-disc-summary-only();
     callback net-disc-send-once();
+    callback net-disc-cancel();
 
     property <[string]> names: ["Ringkasan", "Tugas", "Fokus", "Catatan", "Pengingat", "Ruang Kerja", "", "", "Pengaturan", "Ruang Kerja", "Audio", "Ruang Disk", "Ketikan", "Asisten AI", "Alat", "Tentang & Donasi", "Jaringan"];
     property <[image]> icons: [
@@ -1789,12 +1827,22 @@ export component MainWindow inherits Window {
 
             if root.page == 16 : NetworkPanel {
                 vertical-stretch: 1;
+                narrow: root.width < (root.sidebar-collapsed ? 968px : 1112px);
+                compact: root.width < (root.sidebar-collapsed ? 828px : 972px);
                 active-tab <=> root.net-tab;
+                activity-mode <=> root.net-activity-mode;
+                archive-mode <=> root.net-archive-mode;
+                inspector-tab <=> root.net-inspector-tab;
+                home-tech-open <=> root.net-home-tech-open;
+                activity-filter-open <=> root.net-activity-filter-open;
+                history-pick-mode <=> root.net-history-pick-mode;
+                history-menu-sid <=> root.net-history-menu-sid;
                 service-connected: root.net-service-connected;
                 service-label: root.net-service-label;
                 service-needs-update: root.net-service-needs-update;
                 service-updating: root.net-service-updating;
                 service-action-label: root.net-service-action-label;
+                header-subtitle: root.net-header-subtitle;
                 recording-label: root.net-recording-label;
                 active-session-count: root.net-active-count;
                 hotspot-label: root.net-hotspot-label;
@@ -1838,6 +1886,22 @@ export component MainWindow inherits Window {
                 domain-evidence-filter <=> root.net-domain-evidence-filter;
                 domain-conf-filter <=> root.net-domain-conf-filter;
                 domain-help-open <=> root.net-domain-help-open;
+                activity-drawer-open <=> root.net-activity-drawer-open;
+                drawer-domain-id: root.net-drawer-domain-id;
+                drawer-flow-id: root.net-drawer-flow-id;
+                drawer-title: root.net-drawer-title;
+                drawer-badge: root.net-drawer-badge;
+                drawer-badge-tone: root.net-drawer-badge-tone;
+                drawer-k1: root.net-drawer-k1;
+                drawer-v1: root.net-drawer-v1;
+                drawer-k2: root.net-drawer-k2;
+                drawer-v2: root.net-drawer-v2;
+                drawer-k3: root.net-drawer-k3;
+                drawer-v3: root.net-drawer-v3;
+                drawer-k4: root.net-drawer-k4;
+                drawer-v4: root.net-drawer-v4;
+                drawer-explain: root.net-drawer-explain;
+                drawer-action-label: root.net-drawer-action-label;
                 packets: root.net-packets;
                 packets-total: root.net-packets-total;
                 packets-has-more: root.net-packets-has-more;
@@ -1850,6 +1914,12 @@ export component MainWindow inherits Window {
                 selected-protos-summary: root.net-selected-protos-summary;
                 selected-packet-id: root.net-selected-pkt-id;
                 selected-packet-title: root.net-selected-pkt-title;
+                selected-packet-plain: root.net-selected-pkt-plain;
+                selected-packet-src: root.net-selected-pkt-src;
+                selected-packet-dst: root.net-selected-pkt-dst;
+                selected-packet-proto: root.net-selected-pkt-proto;
+                selected-packet-time: root.net-selected-pkt-time;
+                selected-packet-len-label: root.net-selected-pkt-len-label;
                 selected-packet-notes: root.net-selected-pkt-notes;
                 selected-packet-hex: root.net-selected-pkt-hex;
                 selected-packet-range: root.net-selected-pkt-range;
@@ -1882,13 +1952,19 @@ export component MainWindow inherits Window {
                 clear-flow-filter => { root.net-clear-flow-filter(); }
                 toggle-proto-filter(p) => { root.net-toggle-proto-filter(p); }
                 reset-filters => { root.net-reset-filters(); }
+                open-domain-detail(id) => { root.net-open-domain-detail(id); }
+                open-flow-detail(fid) => { root.net-open-flow-detail(fid); }
+                open-drawer-packets => { root.net-open-drawer-packets(); }
                 open-flow-packets(sid, fk) => { root.net-open-flow-packets(sid, fk); }
                 open-domain-packets(d) => { root.net-open-domain-packets(d); }
                 open-session-packets(sid) => { root.net-open-session-packets(sid); }
                 open-device-packets(dev) => { root.net-open-device-packets(dev); }
+                open-device-activity(src) => { root.net-open-device-activity(src); }
                 toggle-session-select(sid) => { root.net-toggle-session-select(sid); }
+                clear-session-select => { root.net-clear-session-select(); }
                 load-more(t) => { root.net-load-more(t); }
                 revoke-session-read(id) => { root.net-revoke-read(id); }
+                delete-single-session(id) => { root.net-delete-single-session(id); }
                 export-pcapng => { root.net-export-pcapng(); }
                 open-delete-modal => { root.net-open-delete(); }
                 ask-ai(q) => { root.net-ask-ai(q); }
@@ -2614,6 +2690,7 @@ export component MainWindow inherits Window {
         stays-local: root.net-disc-local;
         use-summary-only => { root.net-disc-summary-only(); }
         send-once => { root.net-disc-send-once(); }
+        cancel => { root.net-disc-cancel(); }
     }
     if root.net-delete-open : NetworkDeleteModal {
         delete-packets-only => { root.net-delete-exec(true, false); }

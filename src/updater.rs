@@ -13,8 +13,6 @@ use std::os::windows::process::CommandExt;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const INSTALLED_SERVICE_EXE: &str =
-    r"C:\Program Files\Sorela\NetworkService\sorela-network-service.exe";
 #[cfg(not(feature = "ui-test"))]
 const NETWORK_SERVICE_SCRIPT: &str = include_str!("../scripts/network-service.ps1");
 
@@ -38,7 +36,14 @@ struct ServiceStage {
 }
 
 pub fn service_binary_installed() -> bool {
-    Path::new(INSTALLED_SERVICE_EXE).is_file()
+    installed_service_exe().is_file()
+}
+
+fn installed_service_exe() -> PathBuf {
+    std::env::var_os("ProgramFiles")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"))
+        .join(r"Sorela\NetworkService\sorela-network-service.exe")
 }
 
 pub fn valid_owner_sid(sid: &str) -> bool {
@@ -154,7 +159,7 @@ pub fn spawn_install(_info: UpdateInfo, _data_dir: PathBuf) -> Receiver<UpdateEv
 pub fn spawn_service_update(
     _data_dir: PathBuf,
     _owner_sid: String,
-    _install_if_missing: bool,
+    _update_required: bool,
 ) -> Receiver<Result<String, String>> {
     let (tx, rx) = mpsc::channel();
     let _ = tx.send(Ok("Simulasi pembaruan layanan selesai.".into()));
@@ -570,11 +575,11 @@ fn download_and_verify_service(
 pub fn spawn_service_update(
     data_dir: PathBuf,
     owner_sid: String,
-    install_if_missing: bool,
+    update_required: bool,
 ) -> Receiver<Result<String, String>> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        let res = run_service_elevation(&data_dir, &owner_sid, install_if_missing);
+        let res = run_service_elevation(&data_dir, &owner_sid, update_required);
         let _ = tx.send(res);
     });
     rx
@@ -584,14 +589,22 @@ pub fn spawn_service_update(
 fn run_service_elevation(
     data_dir: &Path,
     owner_sid: &str,
-    install_if_missing: bool,
+    update_required: bool,
 ) -> Result<String, String> {
     if !valid_owner_sid(owner_sid) {
         return Err("SID pengguna Windows tidak valid.".into());
     }
-    let (exe_path, sha_path) = find_bundled_service()
-        .ok_or_else(|| "Biner sorela-network-service.exe tidak ditemukan di folder aplikasi.".to_string())?;
-    verify_sha256(&exe_path, &sha_path)?;
+    let installed_exe = installed_service_exe();
+    let installed = installed_exe.is_file();
+    let (action, exe_path) = if installed && !update_required {
+        ("Repair", installed_exe.clone())
+    } else {
+        let (exe_path, sha_path) = find_bundled_service().ok_or_else(|| {
+            "Biner sorela-network-service.exe tidak ditemukan di folder aplikasi.".to_string()
+        })?;
+        verify_sha256(&exe_path, &sha_path)?;
+        (if installed { "Update" } else { "Install" }, exe_path)
+    };
 
     let helper_dir = data_dir.join("service-helper");
     std::fs::create_dir_all(&helper_dir)
@@ -600,18 +613,23 @@ fn run_service_elevation(
     std::fs::write(&script_path, NETWORK_SERVICE_SCRIPT)
         .map_err(|_| "Gagal menulis skrip layanan.".to_string())?;
 
-    let action = if service_binary_installed() {
-        "Update"
-    } else if install_if_missing {
-        "Install"
-    } else {
-        return Err("Layanan belum terpasang.".into());
-    };
     let esc = |p: &Path| p.to_string_lossy().replace('\'', "''");
+    let preflight = if action == "Repair" {
+        format!(
+            r#"$svc = Get-CimInstance Win32_Service -Filter "Name='SorelaNetworkService'";
+               $command = '"{exe}" --service --owner-sid {owner}';
+               if ($null -eq $svc -or $svc.PathName -ne $command) {{ exit 11 }}
+               if ($svc.StartMode -eq 'Auto' -and $svc.State -in @('Running','Start Pending')) {{ exit 10 }} "#,
+            exe = esc(&installed_exe),
+            owner = owner_sid.trim(),
+        )
+    } else {
+        String::new()
+    };
     let ps_cmd = format!(
-        "$ErrorActionPreference='Stop'; \
+        "$ErrorActionPreference='Stop'; {preflight} \
          $isAdmin=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator); \
-         if ($isAdmin) {{ & '{}' -Action '{}' -SourceExe '{}' -OwnerSid '{}'; exit $LASTEXITCODE }} \
+         if ($isAdmin) {{ & '{}' -Action '{}' -SourceExe '{}' -OwnerSid '{}'; exit 0 }} \
          $a=@('-NoProfile','-ExecutionPolicy','Bypass','-File','\"{}\"', '-Action','{}','-SourceExe','\"{}\"', '-OwnerSid','{}'); \
          $p=Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList $a; \
          exit $p.ExitCode",
@@ -629,14 +647,11 @@ fn run_service_elevation(
         .creation_flags(CREATE_NO_WINDOW)
         .status()
         .map_err(|_| "Gagal meminta izin administrator Windows.".to_string())?;
-    if status.success() {
-        Ok(if action == "Install" {
-            "Sorela Network Service berhasil dipasang.".into()
-        } else {
-            "Sorela Network Service berhasil diperbarui.".into()
-        })
-    } else {
-        Err("Izin administrator dibatalkan atau pembaruan layanan gagal.".into())
+    match status.code() {
+        Some(0) => Ok("Layanan aktif dan akan dimulai otomatis oleh Windows.".into()),
+        Some(10) => Ok("Windows sudah menjalankan layanan secara otomatis.".into()),
+        Some(11) => Err("Layanan belum terpasang untuk pengguna ini. Jalankan pemasang Sorela.".into()),
+        _ => Err("Perubahan layanan gagal atau izin administrator dibatalkan.".into()),
     }
 }
 
@@ -672,9 +687,10 @@ fn build_swap_script(
              Copy-Item -LiteralPath '{svc_scr}' -Destination '{b_scr}' -Force -ErrorAction Stop\r\n\
              Remove-Item -LiteralPath '{svc_new}' -Force -ErrorAction SilentlyContinue\r\n\
              $instSvc = Join-Path $env:ProgramFiles 'Sorela\\NetworkService\\sorela-network-service.exe'\r\n\
-             if (Test-Path -LiteralPath $instSvc -PathType Leaf) {{\r\n\
+             $service = Get-Service -Name 'SorelaNetworkService' -ErrorAction SilentlyContinue\r\n\
+             if ($service -and (Test-Path -LiteralPath $instSvc -PathType Leaf)) {{\r\n\
                $instHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $instSvc).Hash.ToLowerInvariant()\r\n\
-               if ($instHash -ne '{exp_hash}') {{\r\n\
+               if ($instHash -ne '{exp_hash}' -or $service.StartType -ne 'Automatic') {{\r\n\
                  $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)\r\n\
                  if ($isAdmin) {{\r\n\
                    & '{b_scr}' -Action Update -SourceExe '{b_exe}'{owner_arg_direct}\r\n\
@@ -794,6 +810,7 @@ mod tests {
         );
         assert!(s2.contains("sorela-network-service.exe"));
         assert!(s2.contains("-Verb RunAs"));
+        assert!(s2.contains(&format!("if ($instHash -ne '{h}' -or $service.StartType -ne 'Automatic')")));
         assert!(s2.contains(h));
         assert!(s2.contains("S-1-5-21-100-200-300-1001"));
 

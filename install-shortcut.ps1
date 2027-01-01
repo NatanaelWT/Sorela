@@ -1,5 +1,5 @@
 # Memasang Sorela ke %LOCALAPPDATA%\Programs\Sorela, membuat shortcut Start Menu,
-# dan (bila biner layanan berubah/belum terpasang) meminta 1x UAC Administrator untuk menyinkronkan Sorela Network Service.
+# dan menyinkronkan Sorela Network Service bila pemasangan atau perbaikan diperlukan.
 param(
     [switch]$Launch,
     [switch]$SkipService
@@ -57,7 +57,7 @@ if ($existing) {
 Write-Output "Terpasang di $dst"
 Write-Output "Shortcut Start Menu dibuat di $lnkPath"
 
-# Sinkronkan Sorela Network Service hanya bila belum terpasang atau checksum berbeda.
+# Minta izin administrator hanya bila layanan perlu dipasang, diperbarui, atau diaktifkan.
 if (-not $SkipService -and $hasBundledSvc) {
     $bundledExe = Join-Path $svcStageDir 'sorela-network-service.exe'
     $bundledShaFile = Join-Path $svcStageDir 'sorela-network-service.exe.sha256'
@@ -69,12 +69,17 @@ if (-not $SkipService -and $hasBundledSvc) {
     } else {
         $installedSvc = Join-Path $env:ProgramFiles 'Sorela\NetworkService\sorela-network-service.exe'
         $action = $null
-        if (-not (Test-Path -LiteralPath $installedSvc -PathType Leaf)) {
+        $service = Get-Service -Name 'SorelaNetworkService' -ErrorAction SilentlyContinue
+        if (-not $service) {
             $action = 'Install'
+        } elseif (-not (Test-Path -LiteralPath $installedSvc -PathType Leaf)) {
+            Write-Warning 'Biner layanan yang terdaftar di Windows hilang.'
         } else {
             $installedHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $installedSvc).Hash.ToUpperInvariant()
             if ($installedHash -ne $expectedHash) {
                 $action = 'Update'
+            } elseif ($service.StartType -ne 'Automatic' -or $service.Status -eq 'Stopped') {
+                $action = 'Repair'
             }
         }
         if ($action) {
@@ -93,17 +98,17 @@ if (-not $SkipService -and $hasBundledSvc) {
                         '-SourceExe', "`"$bundledExe`"",
                         '-OwnerSid', $ownerSid
                     )
-                    $proc = Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -PassThru -ArgumentList $argList
+                    $proc = Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList $argList
                     if ($proc.ExitCode -ne 0) {
-                        Write-Warning "Pembaruan layanan belum berhasil (kode $($proc.ExitCode)). Anda bisa menekan 'Perbarui Layanan' di halaman Jaringan."
+                        Write-Warning "Sinkronisasi layanan belum berhasil (kode $($proc.ExitCode)). Coba lagi dari halaman Jaringan."
                     } else {
                         Write-Output "Sorela Network Service berhasil disinkronkan ($action)."
                     }
                 }
             } catch {
-                Write-Warning "Izin administrator dibatalkan. Sorela tetap terpasang; tekan 'Perbarui Layanan' di halaman Jaringan kapan saja."
+                Write-Warning "Sinkronisasi layanan belum berhasil. Sorela tetap terpasang. Coba lagi dari halaman Jaringan."
             }
-        } else {
+        } elseif (Test-Path -LiteralPath $installedSvc -PathType Leaf) {
             Write-Output "Sorela Network Service sudah sesuai versi terbaru."
         }
     }
