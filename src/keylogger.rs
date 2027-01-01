@@ -11,7 +11,7 @@ use std::{
 
 const MAX_RAM_ENTRIES: usize = 120;
 const MAX_PENDING_DB: usize = 2000;
-const TYPING_ACTIVE_MS: i64 = 2_500;
+const TYPING_ACTIVE_MS: i64 = 5_000;
 const WPM_WINDOW_MS: i64 = 12_000;
 const REPEAT_DEBOUNCE_MS: i64 = 65;
 
@@ -589,8 +589,13 @@ mod tests {
         assert!(snap.recent_text.contains("·"));
         assert_eq!(snap.last_time, "10:15:00");
 
+        let still_active = compute_typing_metrics(&entries, true, now + 4_500);
+        assert!(still_active.typing_active);
+        assert!(!still_active.wpm_short.is_empty());
+
         let idle = compute_typing_metrics(&entries, true, now + 5_000);
         assert!(!idle.typing_active);
+        assert!(idle.wpm_short.is_empty());
         assert_eq!(idle.status_text, "Siap");
         assert!(!idle.recent_text.is_empty());
 

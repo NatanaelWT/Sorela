@@ -747,7 +747,7 @@ impl App {
         let edge_w = island::monitor_logical_width(island_mon);
         isl.set_edge_w(edge_w);
         let kl_gen = self.keylogger.generation();
-        if force_geom || kl_gen != self.last_keylog_gen {
+        if force_geom || kl_gen != self.last_keylog_gen || isl.get_keylogger_actively_typing() {
             self.last_keylog_gen = kl_gen;
             self.poll_keylogger(&isl);
         }
