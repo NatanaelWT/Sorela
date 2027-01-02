@@ -397,15 +397,33 @@ mod proc_mem {
     }
 }
 
-/// Build lean Chromium flags for WebView2. GPU disabled by default in low-RAM modes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProcessFailureAction {
+    Ignore,
+    Busy,
+    ReloadPage,
+    RestartHost,
+}
+
+fn classify_process_failure(kind: COREWEBVIEW2_PROCESS_FAILED_KIND) -> ProcessFailureAction {
+    match kind {
+        COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => {
+            ProcessFailureAction::RestartHost
+        }
+        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => ProcessFailureAction::ReloadPage,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE => ProcessFailureAction::Busy,
+        // GPU, utility, audio/network, sandbox helper, plugin, and subframe crashes auto-recover inside Chromium.
+        _ => ProcessFailureAction::Ignore,
+    }
+}
+
+/// Build lean Chromium flags for WebView2 without crashing WhatsApp Web's V8 heap.
 pub fn build_browser_args(gpu_enabled: bool) -> String {
     let mut args = vec![
-        "--renderer-process-limit=1",
         "--process-per-site",
         "--disable-features=SpareRendererForSitePerProcess,BackForwardCache,Translate,msWebOOUI,msPdfOOUI,msSmartScreenProtection,MediaRouter,OptimizationHints",
-        "--js-flags=--max-old-space-size=192",
-        "--disk-cache-size=33554432",
-        "--media-cache-size=16777216",
+        "--disk-cache-size=67108864",
+        "--media-cache-size=33554432",
     ];
     if !gpu_enabled {
         args.push("--disable-gpu");
@@ -494,7 +512,7 @@ pub enum Event {
     Environment(windows::core::Result<ICoreWebView2Environment>),
     Controller(windows::core::Result<ICoreWebView2Controller>),
     Navigation(bool),
-    Failed,
+    ProcessFailed(COREWEBVIEW2_PROCESS_FAILED_KIND),
     Notification {
         id: u64,
         title: String,
@@ -811,11 +829,29 @@ impl Host {
                         self.status_level = 3;
                     }
                 }
-                Event::Failed => {
-                    self.failed = true;
-                    self.status = "Memulihkan sesi WhatsApp…".into();
-                    self.status_level = 2;
-                }
+                Event::ProcessFailed(kind) => match classify_process_failure(kind) {
+                    ProcessFailureAction::RestartHost => {
+                        self.failed = true;
+                        self.status = "Memulihkan sesi WhatsApp…".into();
+                        self.status_level = 2;
+                    }
+                    ProcessFailureAction::ReloadPage => {
+                        if self.web.is_some() {
+                            self.reload();
+                            self.status = "Memuat ulang halaman…".into();
+                            self.status_level = 2;
+                        } else {
+                            self.failed = true;
+                            self.status = "Memulihkan sesi WhatsApp…".into();
+                            self.status_level = 2;
+                        }
+                    }
+                    ProcessFailureAction::Busy => {
+                        self.status = "WhatsApp sedang sibuk…".into();
+                        self.status_level = 2;
+                    }
+                    ProcessFailureAction::Ignore => {}
+                },
                 Event::DocumentChanged => {
                     let ids: Vec<_> = self.notices.keys().copied().collect();
                     for id in ids {
@@ -1029,8 +1065,12 @@ impl Host {
             )?;
             let events = self.events.clone();
             web.add_ProcessFailed(
-                &ProcessFailedEventHandler::create(Box::new(move |_, _| {
-                    events.borrow_mut().push_back(Event::Failed);
+                &ProcessFailedEventHandler::create(Box::new(move |_, args| {
+                    let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND_UNKNOWN_PROCESS_EXITED;
+                    if let Some(args) = args {
+                        let _ = args.ProcessFailedKind(&mut kind);
+                    }
+                    events.borrow_mut().push_back(Event::ProcessFailed(kind));
                     Ok(())
                 })),
                 &mut token,
@@ -1446,15 +1486,44 @@ mod tests {
     }
 
     #[test]
-    fn browser_args_toggle_gpu_and_cap_memory() {
+    fn browser_args_avoid_oom_crash_cap_and_toggle_gpu() {
         let low = build_browser_args(false);
-        assert!(low.contains("--renderer-process-limit=1"));
-        assert!(low.contains("--max-old-space-size=192"));
+        assert!(low.contains("--process-per-site"));
+        assert!(!low.contains("--max-old-space-size=192"));
+        assert!(!low.contains("--renderer-process-limit=1"));
         assert!(low.contains("--disable-gpu"));
         assert!(low.contains("--disable-gpu-compositing"));
         let full = build_browser_args(true);
-        assert!(full.contains("--renderer-process-limit=1"));
+        assert!(full.contains("--process-per-site"));
         assert!(!full.contains("--disable-gpu"));
+    }
+
+    #[test]
+    fn classifies_webview_process_failures_safely() {
+        assert_eq!(
+            classify_process_failure(COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED),
+            ProcessFailureAction::RestartHost
+        );
+        assert_eq!(
+            classify_process_failure(COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED),
+            ProcessFailureAction::ReloadPage
+        );
+        assert_eq!(
+            classify_process_failure(COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE),
+            ProcessFailureAction::Busy
+        );
+        assert_eq!(
+            classify_process_failure(COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED),
+            ProcessFailureAction::Ignore
+        );
+        assert_eq!(
+            classify_process_failure(COREWEBVIEW2_PROCESS_FAILED_KIND_UTILITY_PROCESS_EXITED),
+            ProcessFailureAction::Ignore
+        );
+        assert_eq!(
+            classify_process_failure(COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED),
+            ProcessFailureAction::Ignore
+        );
     }
 
     #[test]
