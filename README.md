@@ -1,4 +1,4 @@
-# Sorela 0.37.2
+# Sorela 0.37.3
 
 *Sela tenang untuk fokus, jendela, dan suara.*
 
@@ -15,7 +15,6 @@ Pasang ke `%LOCALAPPDATA%\Programs\Sorela\Sorela.exe` dan buat shortcut Start Me
 
 - Di **Ruang Disk** (gaya WizTree, tanpa UAC/Admin), pindai drive (`C:\`, `D:\`, dll.) atau folder pilihan secara paralel memakai Win32 `FindFirstFileExW`. Tersedia tab **Pohon & Peta** (tabel folder + *squarified treemap* berwarna per kategori file dengan hover tooltip & klik ganda untuk *zoom*), **File Terbesar** (500 file terbesar dengan filter ekstensi), **Tipe File** (ringkasan per ekstensi — klik untuk memfilter), **Ekspor CSV**, buka di Explorer, salin path, dan hapus aman ke **Recycle Bin** dengan konfirmasi.
 - Di **WhatsApp**, ruang percakapan `web.whatsapp.com` menyatu penuh (*edge-to-edge*) dengan tema Sorela tanpa bilah navigasi browser, dilengkapi mode memori **Siaga Hemat** (GPU mati, *EcoQoS* & *working-set trim*), **Tidur Otomatis** (`0 MB` saat idle 15 mnt), **Performa**, badge belum dibaca di Sidebar & Sorela Island, jembatan **`+ Tugas` / `+ Catatan` / `+ Pengingat`** (`Ctrl+Shift+T`) dari teks terpilih, serta **Redam saat Fokus**. WebView2 Runtime diperlukan. Lihat [panduan integrasi WhatsApp](docs/whatsapp-integration.md).
-- Di **YouTube Music**, buka situs resmi dalam halaman Sorela dengan profil WebView2 terpisah, tema terang/gelap, tombol navigasi, bisukan, indikator audio, dan kontrol media Island bila Windows melaporkan sesi Sorela. Halaman baru dimulai saat dibuka, lalu memakai target memori rendah setelah tersembunyi dan jeda lima menit. Sesi login browser tidak dibagikan dengan Sorela karena kebijakan Google OAuth. Lihat [panduan YouTube Music](docs/youtube-music.md).
 - Pada bilah atas **Sorela Island**, kecepatan jaringan (`WiFi` / `LAN` dalam **Mbps**) ditampilkan bersama indikator sumber daya PC lainnya (`CPU`, `RAM`, `DSK`, `GPU`).
 
 ## Jendela
@@ -93,14 +92,11 @@ cargo run --release --locked --features ui-test
 | `src/layout.rs` | Perhitungan area enam tata letak dan validasi pengaturan |
 | `src/windows.rs` | Sematan, pemulihan posisi, penanganan seret, dan pratinjau zona Win32 |
 | `src/audio.rs` | Router audio WASAPI loopback (1 sumber playback ke banyak output) & mixer per aplikasi |
-| `src/youtube_music.rs` | Host WebView2 YouTube Music, navigasi resmi, pemisahan profil, status audio, dan batas login |
-| `src/youtube_music_ui.rs` | Siklus hidup halaman musik, geometri WebView2, target memori rendah, dan pembersihan profil |
 | `src/updater.rs` | Pemeriksa & pemasang pembaruan GitHub Releases dengan verifikasi SHA-256 |
 | `src/ui_test.rs` | Skenario uji antarmuka dengan data sementara |
 | `ui/app.slint` | Tata letak layar, masthead, dan dialog |
 | `ui/zones.slint` | Pilihan tata letak dan pintasan |
 | `ui/audio.slint` | Halaman pengaturan Audio, sumber aktif, dan volume per aplikasi |
-| `ui/youtube_music.slint` | Halaman YouTube Music yang menyatu dengan UI Sorela |
 | `ui/parts.slint` | Tombol, input, baris, dan komponen yang dipakai ulang |
 | `ui/icons/` | Ikon antarmuka SVG |
 

@@ -22,8 +22,6 @@ mod whatsapp;
 mod whatsapp_queue;
 mod whatsapp_ui;
 mod windows;
-mod youtube_music;
-mod youtube_music_ui;
 
 use chrono::{Datelike, Local, Timelike};
 use focus::Focus;
@@ -404,34 +402,6 @@ impl Default for IslandAlertSlot {
     }
 }
 
-fn island_media_display(
-    media: &media::MediaState,
-    youtube_music_audio: bool,
-    hide_title: bool,
-) -> (String, String, String) {
-    let sorela_session = media.has_session && media.source.eq_ignore_ascii_case("Sorela");
-    let ytm_session = youtube_music_audio && sorela_session;
-    let redact = hide_title && (sorela_session || youtube_music_audio);
-    let title = if redact {
-        if ytm_session {
-            "YouTube Music"
-        } else if sorela_session {
-            "Media Sorela"
-        } else {
-            "Audio aktif"
-        }
-    } else {
-        media.title.as_str()
-    };
-    let artist = if redact { "" } else { media.artist.as_str() };
-    let source = if ytm_session {
-        "YouTube Music"
-    } else {
-        media.source.as_str()
-    };
-    (title.into(), artist.into(), source.into())
-}
-
 struct App {
     db: Store,
     dir: PathBuf,
@@ -469,9 +439,6 @@ struct App {
     island_eq_step: u32,
     keylogger: keylogger::Keylogger,
     whatsapp: whatsapp_ui::WhatsAppUi,
-    youtube_music: youtube_music_ui::YouTubeMusicUi,
-    last_ytm_island_audio: bool,
-    last_ytm_island_privacy: bool,
     island_pulse_step: u32,
     island_topmost_step: u32,
     island_open_fg: usize,
@@ -1019,9 +986,6 @@ impl App {
         }
         Ok(())
     }
-    fn sync_youtube_music(&mut self, ui: &MainWindow) -> Result<()> {
-        self.youtube_music.sync(ui, &mut self.prefs, &self.dir)
-    }
     fn sync_island(&mut self, ui: &MainWindow, force_geom: bool) {
         let island_on = self.prefs.island_enabled;
         self.media
@@ -1062,24 +1026,14 @@ impl App {
         let focus_running = self.focus.running();
 
         let media_gen = self.media.generation();
-        let media_snap = self.media.snapshot();
-        let ytm_page_audio = self.youtube_music.is_audio_playing();
-        let ytm_hide_title = self.prefs.youtube_music.hide_title_in_island;
-        if force_geom
-            || media_gen != self.last_media_gen
-            || ytm_page_audio != self.last_ytm_island_audio
-            || ytm_hide_title != self.last_ytm_island_privacy
-        {
+        if force_geom || media_gen != self.last_media_gen {
             self.last_media_gen = media_gen;
-            self.last_ytm_island_audio = ytm_page_audio;
-            self.last_ytm_island_privacy = ytm_hide_title;
-            let (media_title, media_artist, media_source) =
-                island_media_display(&media_snap, ytm_page_audio, ytm_hide_title);
+            let media_snap = self.media.snapshot();
             isl.set_media_has_session(media_snap.has_session);
             isl.set_media_playing(media_snap.playing);
-            isl.set_media_title(media_title.into());
-            isl.set_media_artist(media_artist.into());
-            isl.set_media_source(media_source.into());
+            isl.set_media_title(media_snap.title.as_str().into());
+            isl.set_media_artist(media_snap.artist.as_str().into());
+            isl.set_media_source(media_snap.source.as_str().into());
             isl.set_media_has_timeline(media_snap.has_timeline);
             isl.set_media_progress(media_snap.progress);
             isl.set_media_elapsed(media_snap.elapsed.as_str().into());
@@ -1188,7 +1142,7 @@ impl App {
             }
             island::format_id_short_date(lt.weekday().num_days_from_monday(), lt.day(), lt.month())
         };
-        let mut slot = island::resolve_right_slot(
+        let slot = island::resolve_right_slot(
             self.island_next_reminder.as_deref(),
             self.prefs.audio.enabled,
             active_outputs,
@@ -1198,10 +1152,6 @@ impl App {
             self.island_pinned_count,
             &date_label,
         );
-        if slot.kind == 0 && self.youtube_music.is_audio_playing() && !media_snap.has_session {
-            slot.kind = 5;
-            slot.text = "YouTube Music".into();
-        }
         isl.set_right_slot_kind(slot.kind);
         isl.set_right_slot_text(slot.text.into());
         let island_mon = 0; // Locked to Monitor 1 (primary) Full-Width Edge Bar.
@@ -3325,19 +3275,6 @@ impl App {
             "wa-forget" => {
                 self.whatsapp.forget(&mut self.prefs, &self.dir)?;
                 self.clear_wa_alert_slots();
-            }
-            "ytm-toggle-title" => {
-                let mut prefs = self.prefs.clone();
-                prefs.youtube_music.hide_title_in_island =
-                    !prefs.youtube_music.hide_title_in_island;
-                prefs.write(&self.dir)?;
-                self.prefs = prefs;
-                ui.set_ytm_hide_title(self.prefs.youtube_music.hide_title_in_island);
-            }
-            "ytm-back" | "ytm-forward" | "ytm-reload" | "ytm-mute" | "ytm-browser" | "ytm-open"
-            | "ytm-retry" | "ytm-close" | "ytm-forget" => {
-                let action = cmd.strip_prefix("ytm-").unwrap_or_default();
-                self.youtube_music.command(action, &self.dir)?;
             }
             "quick" => {
                 self.db
@@ -5899,7 +5836,6 @@ impl App {
     }
     fn tick(&mut self, ui: &MainWindow) -> Result<()> {
         self.sync_whatsapp(ui)?;
-        self.sync_youtube_music(ui)?;
         if let Some(text) = windows::take_notice() {
             if !ui.window().is_visible() {
                 self.native.notify("Sorela", &text);
@@ -6298,9 +6234,6 @@ fn start() -> Result<()> {
         disk_drives: Vec::new(),
         keylogger: keylogger::Keylogger::new(),
         whatsapp: whatsapp_ui::WhatsAppUi::new(),
-        youtube_music: youtube_music_ui::YouTubeMusicUi::new(),
-        last_ytm_island_audio: false,
-        last_ytm_island_privacy: false,
         disk_custom_root: None,
         disk_models: disk_models_rc,
         disk_tree_model,
@@ -6433,23 +6366,6 @@ fn start() -> Result<()> {
         ui.on_whatsapp_hide(move || {
             if let Ok(mut h) = host.try_borrow_mut() {
                 h.hide();
-            }
-        });
-    }
-    {
-        let state = state.clone();
-        ui.on_youtube_music_page_active(move |active| {
-            keylogger::set_youtube_music_visible(active);
-            if !active && let Ok(mut app) = state.try_borrow_mut() {
-                app.youtube_music.hide();
-            }
-        });
-    }
-    {
-        let state = state.clone();
-        ui.on_youtube_music_hide(move || {
-            if let Ok(mut app) = state.try_borrow_mut() {
-                app.youtube_music.hide();
             }
         });
     }
@@ -8915,26 +8831,12 @@ fn start() -> Result<()> {
     }
     {
         let state = state.clone();
-        let weak = ui.as_weak();
         island_ui.on_media_cmd(move |cmd| {
             if let Ok(app) = state.try_borrow() {
-                let ytm_session =
-                    app.youtube_music.is_audio_playing() && app.media.snapshot().source == "Sorela";
                 match cmd.as_str() {
-                    "toggle" if ytm_session => app.media.send(media::MediaCmd::ToggleSorela),
-                    "next" if ytm_session => app.media.send(media::MediaCmd::NextSorela),
-                    "prev" if ytm_session => app.media.send(media::MediaCmd::PrevSorela),
                     "toggle" => app.media.send(media::MediaCmd::Toggle),
                     "next" => app.media.send(media::MediaCmd::Next),
                     "prev" => app.media.send(media::MediaCmd::Prev),
-                    "open-youtube-music" => {
-                        if let Some(ui) = weak.upgrade() {
-                            ui.invoke_navigate(youtube_music_ui::PAGE);
-                            let _ = ui.show();
-                            ui.window().set_minimized(false);
-                            native::front();
-                        }
-                    }
                     _ => {}
                 }
             }
@@ -9107,13 +9009,6 @@ fn start() -> Result<()> {
                     }
                     4 => {
                         ui.invoke_navigate(9);
-                        let _ = ui.show();
-                        ui.window().set_minimized(false);
-                        native::front();
-                        isl.set_mode(0);
-                    }
-                    5 => {
-                        ui.invoke_navigate(youtube_music_ui::PAGE);
                         let _ = ui.show();
                         ui.window().set_minimized(false);
                         native::front();
@@ -9359,35 +9254,6 @@ mod ui_test;
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn island_hides_sorela_media_metadata_even_when_paused() {
-        let media = media::MediaState {
-            has_session: true,
-            playing: false,
-            title: "Nama lagu rahasia".into(),
-            artist: "Nama artis rahasia".into(),
-            source: "Sorela".into(),
-            ..Default::default()
-        };
-
-        assert_eq!(
-            island_media_display(&media, false, true),
-            ("Media Sorela".into(), "".into(), "Sorela".into())
-        );
-        assert_eq!(
-            island_media_display(&media, true, true),
-            ("YouTube Music".into(), "".into(), "YouTube Music".into())
-        );
-        assert_eq!(
-            island_media_display(&media, false, false),
-            (
-                "Nama lagu rahasia".into(),
-                "Nama artis rahasia".into(),
-                "Sorela".into()
-            )
-        );
-    }
 
     #[test]
     fn note_snippet_and_checklist_counts() {

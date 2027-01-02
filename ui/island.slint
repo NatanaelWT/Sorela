@@ -691,14 +691,13 @@ export component IslandWindow inherits Window {
                     TouchArea {
                         horizontal-stretch: 1;
                         min-width: 0px;
-                        height: 20px; mouse-cursor: root.media-source == "YouTube Music" ? pointer : default;
+                        height: 20px;
                         Text {
                             x: 0px; y: 0px; width: parent.width; height: parent.height;
                             text: root.media-title;
                             font-size: 10px; font-weight: 550; color: #dce2e0;
                             vertical-alignment: center; overflow: elide;
                         }
-                        clicked => { if root.media-source == "YouTube Music" { root.media-cmd("open-youtube-music"); } }
                     }
                     GhostIcon { width: 19px; height: 19px; icon-size: 9px; horizontal-stretch: 0; glyph: @image-url("icons/prev.svg"); clicked => { root.media-cmd("prev"); } }
                     GhostIcon {
@@ -1178,13 +1177,11 @@ export component IslandWindow inherits Window {
                         x: 58px; y: 0px; width: 378px; height: 46px; alignment: center; spacing: 2px;
                         TouchArea {
                             width: 378px; height: 23px;
-                            mouse-cursor: root.media-source == "YouTube Music" ? pointer : default;
                             Text {
                                 x: 0px; y: 0px; width: parent.width; height: parent.height;
                                 text: root.media-title; font-size: 12.5px; font-weight: 650;
                                 color: #ffffff; overflow: elide;
                             }
-                            clicked => { if root.media-source == "YouTube Music" { root.media-cmd("open-youtube-music"); } }
                         }
                         Text {
                             text: root.media-artist == "" ? root.media-source : (root.media-artist + " · " + root.media-source);

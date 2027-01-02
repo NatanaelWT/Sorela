@@ -938,17 +938,6 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                     slint::quit_event_loop().unwrap();
                     return;
                 }
-                ui.invoke_navigate(youtube_music_ui::PAGE);
-                state.borrow_mut().sync_youtube_music(&ui).unwrap();
-                assert!((ui.get_ytm_top() - 78.0).abs() < 1.0);
-                assert!(ui.get_ytm_width() > 900.0 && ui.get_ytm_height() > 500.0);
-                assert!(ui.get_ytm_hide_title());
-                snapshot(&ui, "youtube-music-page-dark");
-                ui.set_ytm_menu_open(true);
-                assert!((ui.get_ytm_top() - 114.0).abs() < 1.0);
-                snapshot(&ui, "youtube-music-menu-dark");
-                ui.set_ytm_menu_open(false);
-                ui.invoke_navigate(0);
                 let a = state.borrow();
                 let saved = Settings::read(&a.dir).unwrap();
                 assert_eq!(saved.windows, a.prefs.windows);
