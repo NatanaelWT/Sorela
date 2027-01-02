@@ -163,7 +163,7 @@ unsafe fn run(dir: &PathBuf, smoke: bool) -> bool {
             instance,
             null(),
         );
-        let mut host = whatsapp::Host::new();
+        let mut host = whatsapp::Host::new(false, true);
         let check = CreateWindowExW(
             0,
             wide("BUTTON").as_ptr(),

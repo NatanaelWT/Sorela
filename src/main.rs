@@ -601,8 +601,46 @@ impl App {
             }
         }
     }
+    fn open_wa_capture(&mut self, ui: &MainWindow, kind: whatsapp::CaptureKind, text: &str) {
+        let entry_kind = match kind {
+            whatsapp::CaptureKind::Task => TASK,
+            whatsapp::CaptureKind::Note => NOTE,
+            whatsapp::CaptureKind::Reminder => ALARM,
+        };
+        self.create(ui, entry_kind);
+        let cleaned = text.trim();
+        if cleaned.is_empty() {
+            self.info(
+                ui,
+                "Blok teks pesan terlebih dahulu agar otomatis terisi di draf.",
+                false,
+            );
+            return;
+        }
+        let first_line = cleaned.lines().find(|l| !l.trim().is_empty()).unwrap_or(cleaned).trim();
+        let title: String = first_line.chars().take(64).collect();
+        ui.set_draft_title(title.into());
+        let blocks: Vec<doc::DocBlock> = cleaned
+            .lines()
+            .map(doc::DocBlock::paragraph)
+            .collect();
+        self.note_doc = doc::NoteDoc { blocks };
+        self.note_doc.ensure_non_empty();
+        self.note_active_block = 0;
+        self.sync_doc_ui(ui);
+        ui.set_draft_dirty(true);
+    }
     fn sync_whatsapp(&mut self, ui: &MainWindow) -> Result<()> {
         self.whatsapp.sync(ui, &mut self.prefs, &self.dir)?;
+        for (kind, text) in self.whatsapp.take_captures() {
+            self.open_wa_capture(ui, kind, &text);
+        }
+        let unread = self.whatsapp.unread();
+        if let Some(isl) = self.island_ui.upgrade()
+            && isl.get_wa_unread() != unread
+        {
+            isl.set_wa_unread(unread);
+        }
         if self.whatsapp.queue.is_empty() && self.island_alert_kind != 4 { return Ok(()); }
         let quiet_or_locked = self.is_quiet_now() || !whatsapp_ui::interactive_desktop();
         if !self.prefs.island_enabled || quiet_or_locked {
@@ -613,10 +651,11 @@ impl App {
         let fullscreen = self.prefs.island_hide_fullscreen
             && island::is_monitor_fullscreen(self.prefs.island_monitor);
         let island_busy = self.island_ui.upgrade().is_none_or(|i| i.get_mode() == 2);
+        let focus_muted = self.prefs.whatsapp.mute_during_focus && self.focus.running();
         if self.island_alert_kind == 4 && self.whatsapp.queue.active.is_none() {
             self.clear_island_alert();
         }
-        if fullscreen || island_busy {
+        if fullscreen || island_busy || focus_muted {
             if self.island_alert_kind == 4 {
                 self.whatsapp.queue.pause();
                 self.clear_island_alert();
@@ -2768,15 +2807,38 @@ impl App {
     }
     fn command(&mut self, ui: &MainWindow, cmd: &str) -> Result<()> {
         match cmd {
-            "wa-back" => self.whatsapp.host.borrow().go_history(false),
-            "wa-forward" => self.whatsapp.host.borrow().go_history(true),
+            "wa-capture-task" => self.whatsapp.request_capture(whatsapp::CaptureKind::Task),
+            "wa-capture-note" => self.whatsapp.request_capture(whatsapp::CaptureKind::Note),
+            "wa-capture-reminder" => self.whatsapp.request_capture(whatsapp::CaptureKind::Reminder),
             "wa-settings" => ui.invoke_navigate(8),
-            "wa-memory-adaptive" | "wa-memory-normal" => {
+            "wa-toggle-focus-mute" => {
                 let mut prefs = self.prefs.clone();
-                prefs.whatsapp.memory_mode = if cmd == "wa-memory-adaptive" { "adaptive" } else { "normal" }.into();
+                prefs.whatsapp.mute_during_focus = !prefs.whatsapp.mute_during_focus;
                 prefs.write(&self.dir)?;
                 self.prefs = prefs;
-                ui.set_wa_memory(if cmd == "wa-memory-adaptive" { 0 } else { 1 });
+                ui.set_wa_focus_mute(self.prefs.whatsapp.mute_during_focus);
+                if self.prefs.whatsapp.mute_during_focus
+                    && self.focus.running()
+                    && self.island_alert_kind == 4
+                {
+                    self.whatsapp.queue.pause();
+                    self.clear_island_alert();
+                }
+            }
+            "wa-memory-hemat" | "wa-memory-sleep" | "wa-memory-full" => {
+                let mut prefs = self.prefs.clone();
+                prefs.whatsapp.memory_mode = match cmd {
+                    "wa-memory-sleep" => "sleep",
+                    "wa-memory-full" => "full",
+                    _ => "hemat",
+                }.into();
+                prefs.write(&self.dir)?;
+                self.prefs = prefs;
+                ui.set_wa_memory(match cmd {
+                    "wa-memory-sleep" => 1,
+                    "wa-memory-full" => 2,
+                    _ => 0,
+                });
             }
             "wa-preview-full" | "wa-preview-sender" | "wa-preview-private" => {
                 let mut prefs = self.prefs.clone();
@@ -2796,7 +2858,7 @@ impl App {
                 }
             }
             "wa-retry" => {
-                self.whatsapp.retry();
+                self.whatsapp.retry(&self.prefs);
                 if self.island_alert_kind == 4 { self.clear_island_alert(); }
             }
             "wa-runtime-help" => {
@@ -2804,7 +2866,7 @@ impl App {
             }
             "wa-allow" | "wa-deny" => self.whatsapp.answer_permission(cmd == "wa-allow"),
             "wa-site-allow" | "wa-site-deny" => {
-                self.whatsapp.set_permission(cmd == "wa-site-allow");
+                self.whatsapp.set_permission(cmd == "wa-site-allow", &mut self.prefs, &self.dir)?;
                 if self.island_alert_kind == 4 && cmd == "wa-site-deny" { self.clear_island_alert(); }
             }
             "wa-forget" => {

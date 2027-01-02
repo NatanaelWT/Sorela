@@ -41,9 +41,19 @@ pub struct WhatsAppOptions {
     pub preview: String,
     pub resume_requested: bool,
     pub memory_mode: String,
+    pub mute_during_focus: bool,
+    pub notifications_allowed: bool,
 }
 impl Default for WhatsAppOptions {
-    fn default() -> Self { Self { preview: "full".into(), resume_requested: false, memory_mode: "adaptive".into() } }
+    fn default() -> Self {
+        Self {
+            preview: "full".into(),
+            resume_requested: false,
+            memory_mode: "hemat".into(),
+            mute_during_focus: true,
+            notifications_allowed: true,
+        }
+    }
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -98,9 +108,13 @@ impl Settings {
         if !matches!(s.whatsapp.preview.as_str(), "full" | "sender" | "private") {
             s.whatsapp.preview = "private".into();
         }
-        if !matches!(s.whatsapp.memory_mode.as_str(), "adaptive" | "normal") {
-            s.whatsapp.memory_mode = "normal".into();
+        s.whatsapp.memory_mode = match s.whatsapp.memory_mode.as_str() {
+            "hemat" | "adaptive" => "hemat",
+            "sleep" => "sleep",
+            "full" | "normal" => "full",
+            _ => "hemat",
         }
+        .into();
         if !crate::updater::valid_repo(&s.update_repo) {
             s.update_repo = "NatanaelWT/Sorela".into();
         }
@@ -2053,9 +2067,18 @@ mod tests {
         fs::write(dir.join("pengaturan.toml"), "tray = true\n")?;
         let old = Settings::read(&dir)?;
         assert_eq!(old.whatsapp.preview, "full");
+        assert_eq!(old.whatsapp.memory_mode, "hemat");
+        assert!(old.whatsapp.mute_during_focus);
+        assert!(old.whatsapp.notifications_allowed);
         assert!(!old.whatsapp.resume_requested);
-        fs::write(dir.join("pengaturan.toml"), "[whatsapp]\npreview = \"invalid\"\n")?;
-        assert_eq!(Settings::read(&dir)?.whatsapp.preview, "private");
+        fs::write(dir.join("pengaturan.toml"), "[whatsapp]\npreview = \"invalid\"\nmemory_mode = \"adaptive\"\n")?;
+        let migrated = Settings::read(&dir)?;
+        assert_eq!(migrated.whatsapp.preview, "private");
+        assert_eq!(migrated.whatsapp.memory_mode, "hemat");
+        fs::write(dir.join("pengaturan.toml"), "[whatsapp]\nmemory_mode = \"normal\"\n")?;
+        assert_eq!(Settings::read(&dir)?.whatsapp.memory_mode, "full");
+        fs::write(dir.join("pengaturan.toml"), "[whatsapp]\nmemory_mode = \"sleep\"\n")?;
+        assert_eq!(Settings::read(&dir)?.whatsapp.memory_mode, "sleep");
         let root = std::env::temp_dir().canonicalize()?;
         let actual = dir.canonicalize()?;
         assert_eq!(actual.parent(), Some(root.as_path()));

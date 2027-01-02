@@ -298,6 +298,7 @@ export component IslandWindow inherits Window {
     in-out property <[IslandWorkspace]> workspaces;
     in-out property <int> right-slot-kind;      // 0=date, 1=reminder, 2=audio, 3=ambient, 4=pinned
     in-out property <string> right-slot-text;
+    in-out property <int> wa-unread: 0;
     in-out property <bool> keylogger-enabled: true;
     in-out property <bool> keylogger-actively-typing;
     in-out property <string> keylogger-wpm-short;
@@ -443,6 +444,30 @@ export component IslandWindow inherits Window {
         HorizontalLayout {
             x: parent.width - self.width - 10px; y: 0px; height: 28px;
             spacing: 7px; cross-axis-alignment: center; alignment: end;
+            if root.wa-unread > 0 : Rectangle {
+                height: 20px; width: wa-cnt-row.preferred-width + 11px;
+                border-radius: 5px;
+                background: wa-cnt-t.has-hover ? #19302b : #11221e;
+                border-width: 1px; border-color: #254740;
+                animate background { duration: 140ms; easing: ease-out; }
+                wa-cnt-row := HorizontalLayout {
+                    x: 5px; y: 0px; width: parent.width - 10px; height: parent.height;
+                    spacing: 4px; cross-axis-alignment: center;
+                    Image {
+                        width: 10px; height: 10px;
+                        source: @image-url("icons/whatsapp.svg"); colorize: #43ddbb;
+                    }
+                    Text {
+                        text: root.wa-unread > 99 ? "99+" : root.wa-unread;
+                        font-family: "Cascadia Mono"; font-size: 9.5px; font-weight: 650;
+                        color: #cdeee6; vertical-alignment: center;
+                    }
+                }
+                wa-cnt-t := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open-main(16); }
+                }
+            }
             if root.keylogger-enabled && root.keylogger-actively-typing && root.keylogger-wpm-short != "" : Rectangle {
                 height: 20px; width: wpm-row.preferred-width + 12px;
                 border-radius: 5px;
@@ -535,7 +560,7 @@ export component IslandWindow inherits Window {
                 width: 6px; height: 6px; border-radius: 3px;
                 background: root.audio-all-muted ? #ee886f : #61c9b2;
             }
-            if (root.show-media && root.media-has-session) || root.audio-on || root.right-slot-text != "" : Rectangle {
+            if root.wa-unread > 0 || (root.show-media && root.media-has-session) || root.audio-on || root.right-slot-text != "" : Rectangle {
                 width: 1px; height: 12px; background: #262e30;
             }
             Text {
@@ -660,9 +685,13 @@ export component IslandWindow inherits Window {
                 }
             }
             Rectangle {
-                x: -12px; y: parent.height + 6px; height: 2px;
-                width: (parent.width + 24px) * max(0.0, min(1.0, root.alert-progress));
-                background: #2dd4b4; opacity: 0.8;
+                x: 0px; y: parent.height - 2px; width: parent.width; height: 2px;
+                border-radius: 1px; background: #2dd4b422; clip: true;
+                Rectangle {
+                    x: 0px; y: 0px; height: 2px; border-radius: 1px;
+                    width: parent.width * max(0.0, min(1.0, root.alert-progress));
+                    background: #2dd4b4; opacity: 0.9;
+                }
             }
         }
         if root.mode == 1 && root.alert-active && root.alert-kind != 4 : hud-box := Rectangle {

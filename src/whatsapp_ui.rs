@@ -1,8 +1,8 @@
-//! Coordinates the native host with the Slint UI. All methods run on the UI thread.
+//! Coordinates the chromeless low-RAM WebView2 host with the Slint UI. All methods run on the UI thread.
 use crate::{
     MainWindow, keylogger, native,
     store::{Result, Settings},
-    whatsapp::Host,
+    whatsapp::{CaptureKind, Host},
     whatsapp_queue::{Card, Queue},
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -16,6 +16,12 @@ use std::{
 use windows::Win32::Foundation::{HWND, RECT};
 
 pub const PAGE: i32 = 16;
+
+const LAZY_START_DELAY: Duration = Duration::from_secs(6);
+const TRIM_AFTER_HIDDEN: Duration = Duration::from_secs(15);
+const RETRIM_INTERVAL: Duration = Duration::from_secs(120);
+const SLEEP_AFTER_HIDDEN: Duration = Duration::from_secs(900);
+const RAM_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 struct StaGuard(bool);
 impl StaGuard {
@@ -81,12 +87,58 @@ fn remove_managed_profile(dir: &Path, path: &Path) -> std::io::Result<()> {
     std::fs::remove_dir_all(actual)
 }
 
+fn memory_mode_index(mode: &str) -> i32 {
+    match mode {
+        "sleep" => 1,
+        "full" => 2,
+        _ => 0,
+    }
+}
+
+fn memory_mode_gpu(mode: &str) -> bool {
+    mode == "full"
+}
+
+fn format_ram_label(mode: &str, ready: bool, sleeping: bool, trimmed: bool, mb: Option<u32>) -> String {
+    if sleeping {
+        return "0 MB · Tidur".into();
+    }
+    if !ready {
+        return match mode {
+            "sleep" => "Tidur Otomatis".into(),
+            "full" => "Performa".into(),
+            _ => "Siaga Hemat".into(),
+        };
+    }
+    let tag = if trimmed {
+        "Siaga"
+    } else {
+        match mode {
+            "sleep" => "Tidur",
+            "full" => "Penuh",
+            _ => "Hemat",
+        }
+    };
+    match mb {
+        Some(v) => format!("{v} MB · {tag}"),
+        None => tag.into(),
+    }
+}
+
 pub struct WhatsAppUi {
     pub host: Rc<RefCell<Host>>,
     pub queue: Queue,
     attempted: bool,
     suppress: bool,
     was_selected: bool,
+    sleeping: bool,
+    startup_at: Instant,
+    hidden_since: Option<Instant>,
+    trimmed_at: Option<Instant>,
+    ram_checked_at: Instant,
+    last_ram_mb: Option<u32>,
+    unread: i32,
+    pending_captures: Vec<(CaptureKind, String)>,
     last_layout: Option<(i32, i32, i32, i32, bool, bool, bool)>,
     pub pending_click: Option<u64>,
     retry_at: Option<Instant>,
@@ -98,12 +150,21 @@ pub struct WhatsAppUi {
 
 impl WhatsAppUi {
     pub fn new() -> Self {
+        let now = Instant::now();
         Self {
-            host: Rc::new(RefCell::new(Host::new())),
+            host: Rc::new(RefCell::new(Host::new(false, true))),
             queue: Queue::default(),
             attempted: false,
             suppress: false,
             was_selected: false,
+            sleeping: false,
+            startup_at: now,
+            hidden_since: None,
+            trimmed_at: None,
+            ram_checked_at: now - RAM_POLL_INTERVAL,
+            last_ram_mb: None,
+            unread: 0,
+            pending_captures: Vec::new(),
             last_layout: None,
             pending_click: None,
             retry_at: None,
@@ -113,6 +174,28 @@ impl WhatsAppUi {
             sta: StaGuard::new(),
         }
     }
+
+    pub fn unread(&self) -> i32 {
+        self.unread
+    }
+
+    #[cfg(feature = "ui-test")]
+    pub fn set_simulated_unread(&mut self, n: i32) {
+        self.unread = n;
+    }
+
+    pub fn take_captures(&mut self) -> Vec<(CaptureKind, String)> {
+        std::mem::take(&mut self.pending_captures)
+    }
+
+    pub fn request_capture(&mut self, kind: CaptureKind) {
+        if cfg!(feature = "ui-test") {
+            self.pending_captures.push((kind, String::new()));
+            return;
+        }
+        self.host.borrow().request_selection(kind);
+    }
+
     pub fn clear_cards(&mut self) {
         let mut host = self.host.borrow_mut();
         for id in self.queue.clear() {
@@ -122,6 +205,7 @@ impl WhatsAppUi {
             host.remove(id, false, true);
         }
     }
+
     pub fn finish(&mut self, id: u64, click: bool) -> bool {
         if self.queue.finish(id).is_none() {
             return false;
@@ -133,7 +217,21 @@ impl WhatsAppUi {
         }
         true
     }
-    pub fn retry(&mut self) {
+
+    fn reset_host(&mut self, prefs: &Settings) {
+        self.clear_cards();
+        *self.host.borrow_mut() = Host::new(
+            memory_mode_gpu(&prefs.whatsapp.memory_mode),
+            prefs.whatsapp.notifications_allowed,
+        );
+        self.attempted = false;
+        self.sleeping = false;
+        self.trimmed_at = None;
+        self.last_ram_mb = None;
+        self.last_layout = None;
+    }
+
+    pub fn retry(&mut self, prefs: &Settings) {
         if self.cleanup.is_some() {
             return;
         }
@@ -141,20 +239,28 @@ impl WhatsAppUi {
         self.message = None;
         self.retries = 0;
         self.retry_at = None;
-        if self.host.borrow().ready() && !self.host.borrow().failed {
+        self.sleeping = false;
+        let ready = self.host.borrow().ready() && !self.host.borrow().failed;
+        if ready && self.host.borrow().gpu_enabled == memory_mode_gpu(&prefs.whatsapp.memory_mode) {
             self.clear_cards();
             self.host.borrow().reload();
         } else {
-            self.clear_cards();
-            *self.host.borrow_mut() = Host::new();
-            self.attempted = false;
+            self.reset_host(prefs);
         }
     }
+
     pub fn forget(&mut self, prefs: &mut Settings, dir: &Path) -> Result<()> {
         self.clear_cards();
-        *self.host.borrow_mut() = Host::new();
+        *self.host.borrow_mut() = Host::new(
+            memory_mode_gpu(&prefs.whatsapp.memory_mode),
+            prefs.whatsapp.notifications_allowed,
+        );
         self.attempted = false;
+        self.sleeping = false;
         self.suppress = true;
+        self.unread = 0;
+        self.trimmed_at = None;
+        self.last_ram_mb = None;
         self.retry_at = None;
         self.last_layout = None;
         prefs.whatsapp.resume_requested = false;
@@ -163,83 +269,154 @@ impl WhatsAppUi {
         self.message = Some("Menghapus profil lokal…".into());
         Ok(())
     }
+
     pub fn answer_permission(&mut self, allow: bool) {
         self.host.borrow_mut().answer_permission(allow);
     }
-    pub fn set_permission(&mut self, allow: bool) {
+
+    pub fn set_permission(&mut self, allow: bool, prefs: &mut Settings, dir: &Path) -> Result<()> {
+        prefs.whatsapp.notifications_allowed = allow;
+        prefs.write(dir)?;
         if !allow {
             self.clear_cards();
         }
-        self.host.borrow_mut().set_notification_permission(allow);
+        let mut host = self.host.borrow_mut();
+        host.set_auto_allow_notifications(allow);
+        if host.ready() {
+            host.set_notification_permission(allow);
+        }
+        Ok(())
     }
+
     pub fn sync(&mut self, ui: &MainWindow, prefs: &mut Settings, dir: &Path) -> Result<()> {
         let selected = ui.get_page() == PAGE;
         keylogger::set_whatsapp_visible(selected);
+
+        let mode_idx = memory_mode_index(&prefs.whatsapp.memory_mode);
+        if ui.get_wa_memory() != mode_idx {
+            ui.set_wa_memory(mode_idx);
+        }
+        let preview_idx = match prefs.whatsapp.preview.as_str() {
+            "full" => 0,
+            "sender" => 1,
+            _ => 2,
+        };
+        if ui.get_wa_preview() != preview_idx {
+            ui.set_wa_preview(preview_idx);
+        }
+        if ui.get_wa_focus_mute() != prefs.whatsapp.mute_during_focus {
+            ui.set_wa_focus_mute(prefs.whatsapp.mute_during_focus);
+        }
+
         if cfg!(feature = "ui-test") {
+            let simulated_ram = match prefs.whatsapp.memory_mode.as_str() {
+                "sleep" => "0 MB · Tidur",
+                "full" => "284 MB · Penuh",
+                _ => "128 MB · Hemat",
+            };
+            if ui.get_wa_ram_label().as_str() != simulated_ram {
+                ui.set_wa_ram_label(simulated_ram.into());
+            }
+            if ui.get_wa_unread() != self.unread {
+                ui.set_wa_unread(self.unread);
+            }
             if selected {
-                ui.set_wa_status("WhatsApp simulasi".into());
+                if ui.get_wa_status().as_str() != "WhatsApp terhubung (simulasi)" {
+                    ui.set_wa_status("WhatsApp terhubung (simulasi)".into());
+                }
+                if ui.get_wa_status_level() != 1 {
+                    ui.set_wa_status_level(1);
+                }
             }
             return Ok(());
         }
+
         if !self.sta.0 {
             if selected {
                 ui.set_wa_status("Thread UI tidak mendukung WebView2.".into());
+                ui.set_wa_status_level(3);
             }
             return Ok(());
         }
+
+        let want_gpu = memory_mode_gpu(&prefs.whatsapp.memory_mode);
+        if self.host.borrow().is_started() && self.host.borrow().gpu_enabled != want_gpu {
+            self.reset_host(prefs);
+        }
+
         self.host.borrow_mut().set_theme(ui.get_dark_theme());
+        self.host
+            .borrow()
+            .set_auto_allow_notifications(prefs.whatsapp.notifications_allowed);
+
         if selected && !self.was_selected && self.cleanup.is_none() {
             self.suppress = false;
+            self.sleeping = false;
         }
         self.was_selected = selected;
+
         if selected && !self.suppress && !prefs.whatsapp.resume_requested {
             prefs.whatsapp.resume_requested = true;
             prefs.write(dir)?;
         }
+
         let now = Instant::now();
         if self.cleanup.as_ref().is_some_and(|(_, at, _)| now >= *at) {
             let (path, _, tries) = self.cleanup.take().unwrap();
             match remove_managed_profile(dir, &path) {
-                Ok(()) => self.message = Some("Profil lokal dihapus. Pilih Coba lagi untuk menautkan ulang.".into()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound =>
-                    self.message = Some("Profil lokal sudah bersih.".into()),
+                Ok(()) => {
+                    self.message =
+                        Some("Profil lokal dihapus. Buka WhatsApp untuk menautkan ulang.".into())
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    self.message = Some("Profil lokal sudah bersih.".into())
+                }
                 Err(_) if tries < 30 => {
                     self.cleanup = Some((path, now + Duration::from_secs(1), tries + 1));
                 }
-                Err(_) => self.message = Some("Profil belum dapat dihapus. Tutup Sorela lalu hapus folder WhatsApp di data lokal Sorela.".into()),
+                Err(_) => {
+                    self.message = Some(
+                        "Profil belum dapat dihapus. Tutup Sorela lalu hapus folder WhatsApp di data lokal Sorela.".into(),
+                    )
+                }
             }
         }
+
         let Some(hwnd) = main_hwnd(ui) else {
             return Ok(());
         };
+
         if self.host.borrow().failed && self.retry_at.is_none() && self.retries < 3 {
             let delay = [2, 5, 15][self.retries as usize];
             self.retry_at = Some(now + Duration::from_secs(delay));
             self.retries += 1;
         }
         if self.retry_at.is_some_and(|t| now >= t) {
-            self.clear_cards();
-            *self.host.borrow_mut() = Host::new();
-            self.attempted = false;
+            self.reset_host(prefs);
             self.retry_at = None;
-            self.last_layout = None;
         }
+
+        // Lazy startup: start immediately when user opens WhatsApp, or after 6s idle if previously linked.
+        let lazy_ready = selected || now.duration_since(self.startup_at) >= LAZY_START_DELAY;
         if prefs.whatsapp.resume_requested
             && !self.suppress
+            && !self.sleeping
             && !self.attempted
             && self.cleanup.is_none()
+            && lazy_ready
         {
             self.attempted = true;
+            *self.host.borrow_mut() = Host::new(want_gpu, prefs.whatsapp.notifications_allowed);
+            self.host.borrow_mut().set_theme(ui.get_dark_theme());
             self.host
                 .borrow_mut()
                 .start(&dir.join("WhatsApp").join("WebView2"));
         }
+
         let delivered = self.host.borrow_mut().drain(hwnd);
         let permission_result = self.host.borrow_mut().permission_result.take();
         if let Some(ok) = permission_result {
             if ok {
-                self.clear_cards();
-                self.host.borrow().reload();
                 self.message = None;
             } else {
                 self.message = Some("Izin notifikasi gagal diubah. Coba lagi.".into());
@@ -256,49 +433,61 @@ impl WhatsAppUi {
                 self.host.borrow_mut().remove(id, false, false);
             }
         }
+
+        let captures = std::mem::take(&mut self.host.borrow_mut().captures);
+        self.pending_captures.extend(captures);
+
         let host = self.host.borrow();
         let removed = self.queue.prune(now, |id| host.contains(id));
         let pending = host.permission_pending();
         let ready = host.ready();
-        if ui.get_wa_can_back() != host.can_back {
-            ui.set_wa_can_back(host.can_back);
-        }
-        if ui.get_wa_can_forward() != host.can_forward {
-            ui.set_wa_can_forward(host.can_forward);
-        }
-        let site_permission = match host.diagnostic.as_str() {
-            s if s.starts_with("permission_granted_") => "Diizinkan",
-            s if s.starts_with("permission_denied_") => "Ditolak",
-            s if s.starts_with("permission_default_") => "Belum dipilih",
-            _ => "Belum diketahui",
+        let unread = if self.sleeping { 0 } else { host.unread };
+        let site_permission = if !prefs.whatsapp.notifications_allowed {
+            "Ditolak"
+        } else {
+            match host.diagnostic.as_str() {
+                s if s.starts_with("permission_granted_") => "Diizinkan",
+                s if s.starts_with("permission_denied_") => "Ditolak",
+                s if s.starts_with("permission_default_") => "Belum dipilih",
+                _ => "Diizinkan otomatis",
+            }
+        };
+        let status_level = if self.message.is_some() {
+            if self.cleanup.is_some() { 2 } else { 0 }
+        } else if pending {
+            2
+        } else {
+            host.status_level
         };
         let mut status = self.message.clone().unwrap_or_else(|| {
-            if pending {
-                "Izin notifikasi menunggu konfirmasi.".into()
-            } else if ready && (site_permission == "Ditolak" || site_permission == "Belum dipilih")
-            {
-                "Notifikasi Island belum aktif. Buka Izin notifikasi untuk mengaturnya.".into()
+            if self.sleeping {
+                "Mode Tidur aktif (0 MB RAM). Buka menu ini untuk menyalakan ulang.".into()
+            } else if pending {
+                "Izin situs menunggu konfirmasi.".into()
             } else {
                 host.status.clone()
             }
         });
         let dropped = host.dropped().saturating_add(self.queue.dropped);
-        if dropped > 0 {
+        if dropped > 0 && status_level != 1 {
             status.push_str(&format!(" · {dropped} notifikasi dilewati"));
         }
-        if self.queue.expired > 0 || self.queue.cancelled > 0 {
-            status.push_str(&format!(
-                " · {} kedaluwarsa · {} ditutup situs",
-                self.queue.expired, self.queue.cancelled
-            ));
-        }
+        let runtime_help = host.status.contains("WebView2");
         drop(host);
+
         for id in removed {
             self.host.borrow_mut().remove(id, false, false);
         }
         let external = std::mem::take(&mut self.host.borrow_mut().external);
         for link in external {
             let _ = native::open(&link);
+        }
+
+        if self.unread != unread {
+            self.unread = unread;
+        }
+        if ui.get_wa_unread() != unread {
+            ui.set_wa_unread(unread);
         }
         if ui.get_wa_permission_pending() != pending {
             ui.set_wa_permission_pending(pending);
@@ -309,22 +498,11 @@ impl WhatsAppUi {
         if ui.get_wa_status().as_str() != status {
             ui.set_wa_status(status.into());
         }
-        ui.set_wa_runtime_help(self.host.borrow().status.contains("WebView2"));
-        let mode = match prefs.whatsapp.preview.as_str() {
-            "full" => 0,
-            "sender" => 1,
-            _ => 2,
-        };
-        if ui.get_wa_preview() != mode {
-            ui.set_wa_preview(mode);
+        if ui.get_wa_status_level() != status_level {
+            ui.set_wa_status_level(status_level);
         }
-        let memory = if prefs.whatsapp.memory_mode == "normal" {
-            1
-        } else {
-            0
-        };
-        if ui.get_wa_memory() != memory {
-            ui.set_wa_memory(memory);
+        if ui.get_wa_runtime_help() != runtime_help {
+            ui.set_wa_runtime_help(runtime_help);
         }
 
         let scale = ui.window().scale_factor();
@@ -347,9 +525,9 @@ impl WhatsAppUi {
             && r > l
             && b > t
             && ready;
-        let low = !visible && prefs.whatsapp.memory_mode == "adaptive";
+        let is_full = prefs.whatsapp.memory_mode == "full";
+        let low = !visible && !is_full;
         let layout = (l, t, r, b, visible, low, ready);
-        // A modal can hide the native child and close again between two ticks.
         if self.last_layout != Some(layout) || self.host.borrow().is_visible() != visible {
             self.host.borrow_mut().layout(
                 RECT {
@@ -363,6 +541,61 @@ impl WhatsAppUi {
             );
             self.last_layout = Some(layout);
         }
+
+        // Hidden-state EcoQoS + working-set trim & optional auto-unload sleep mode.
+        if visible {
+            self.hidden_since = None;
+            if self.trimmed_at.take().is_some() {
+                self.host.borrow().restore_perf_mode();
+            }
+        } else if ready && !is_full {
+            let hidden_at = *self.hidden_since.get_or_insert(now);
+            let hidden_for = now.saturating_duration_since(hidden_at);
+            if prefs.whatsapp.memory_mode == "sleep" && hidden_for >= SLEEP_AFTER_HIDDEN {
+                self.reset_host(prefs);
+                self.sleeping = true;
+                self.hidden_since = None;
+                self.unread = 0;
+                ui.set_wa_unread(0);
+            } else if hidden_for >= TRIM_AFTER_HIDDEN {
+                let need_trim = match self.trimmed_at {
+                    None => true,
+                    Some(prev) => {
+                        now.saturating_duration_since(prev) >= RETRIM_INTERVAL
+                            && self.last_ram_mb.unwrap_or(0) > 140
+                    }
+                };
+                if need_trim {
+                    self.host.borrow().trim_working_set();
+                    self.trimmed_at = Some(now);
+                    self.ram_checked_at = now - RAM_POLL_INTERVAL;
+                }
+            }
+        } else {
+            self.hidden_since = None;
+            self.trimmed_at = None;
+        }
+
+        // Poll combined WebView2 working set MB every 5s.
+        if now.saturating_duration_since(self.ram_checked_at) >= RAM_POLL_INTERVAL {
+            self.ram_checked_at = now;
+            self.last_ram_mb = if ready {
+                self.host.borrow().memory_mb()
+            } else {
+                None
+            };
+        }
+        let ram_label = format_ram_label(
+            &prefs.whatsapp.memory_mode,
+            ready,
+            self.sleeping,
+            self.trimmed_at.is_some(),
+            self.last_ram_mb,
+        );
+        if ui.get_wa_ram_label().as_str() != ram_label {
+            ui.set_wa_ram_label(ram_label.into());
+        }
+
         if let Some(id) = self.pending_click {
             if visible {
                 self.pending_click = None;
@@ -375,8 +608,9 @@ impl WhatsAppUi {
         }
         Ok(())
     }
+
     pub fn shutdown(&mut self) {
         self.clear_cards();
-        *self.host.borrow_mut() = Host::new();
+        *self.host.borrow_mut() = Host::new(false, true);
     }
 }

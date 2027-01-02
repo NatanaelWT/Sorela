@@ -263,6 +263,11 @@ export component MainWindow inherits Window {
     callback toggle-sidebar();
     in-out property <int> page: 0;
     in-out property <string> wa-status: "Belum terhubung";
+    in-out property <int> wa-status-level: 0;
+    in-out property <int> wa-unread: 0;
+    in-out property <string> wa-ram-label: "—";
+    in-out property <bool> wa-focus-mute: true;
+    in-out property <bool> wa-menu-open: false;
     in-out property <int> wa-preview: 0;
     in-out property <int> wa-memory: 0;
     in-out property <bool> wa-permission-pending: false;
@@ -270,12 +275,10 @@ export component MainWindow inherits Window {
     in-out property <bool> wa-permission-edit: false;
     in-out property <string> wa-site-permission: "Belum diketahui";
     in-out property <bool> wa-runtime-help: false;
-    in-out property <bool> wa-can-back: false;
-    in-out property <bool> wa-can-forward: false;
-    out property <float> wa-left: (side-rail.width + 12px) / 1px;
-    out property <float> wa-top: 152;
-    out property <float> wa-width: max(0px, root.width - side-rail.width - 24px) / 1px;
-    out property <float> wa-height: max(0px, root.height - 188px - (root.toast != "" && !root.toast-blocked ? 36px : 0px)) / 1px;
+    out property <float> wa-left: side-rail.width / 1px;
+    out property <float> wa-top: 40 + 34 + (root.wa-menu-open ? 34 : 0);
+    out property <float> wa-width: max(0px, root.width - side-rail.width) / 1px;
+    out property <float> wa-height: max(0px, root.height - (40px + 34px + (root.wa-menu-open ? 34px : 0px) + 24px + (root.toast != "" && !root.toast-blocked ? 36px : 0px))) / 1px;
     out property <bool> wa-blocked: root.popup != 0 || root.rich-note-open || root.att-preview-open
         || root.vault-modal-mode != 0 || root.wa-forget-confirm || root.wa-permission-pending || root.wa-permission-edit;
     callback whatsapp-page-active(bool);
@@ -307,7 +310,7 @@ export component MainWindow inherits Window {
     in-out property <int> ambient-volume: 45;
     in-out property <bool> ambient-follow: true;
     in-out property <bool> autostart: false;
-    in-out property <string> app-version: "0.35.0";
+    in-out property <string> app-version: "0.36.0";
     in-out property <bool> auto-check-updates: true;
     in-out property <string> update-repo: "NatanaelWT/Sorela";
     in-out property <string> update-status: "";
@@ -806,13 +809,13 @@ export component MainWindow inherits Window {
     public function navigate(n: int) {
         let target = n == 2 ? 0 : (n == 3 || n == 4) ? 1 : n == 9 ? 5 : n;
         root.whatsapp-page-active(target == 16);
-        if (target != 16) { root.wa-forget-confirm = false; root.wa-permission-edit = false; }
+        if (target != 16) { root.wa-forget-confirm = false; root.wa-permission-edit = false; root.wa-menu-open = false; }
         if (n == 9) { root.ws-tab = 2; }
         root.query = ""; root.filter = 0; root.tag-filter = ""; root.page = target; root.refresh();
     }
     public function open-agenda(f: int) {
         root.whatsapp-page-active(false);
-        root.wa-forget-confirm = false; root.wa-permission-edit = false;
+        root.wa-forget-confirm = false; root.wa-permission-edit = false; root.wa-menu-open = false;
         root.query = ""; root.filter = f; root.tag-filter = ""; root.page = 1; root.refresh();
     }
     init => { C.dark = root.dark-theme; Palette.color-scheme = root.dark-theme ? ColorScheme.dark : ColorScheme.light; }
@@ -990,7 +993,7 @@ export component MainWindow inherits Window {
                     }
                     Nav {
                         page: 16; label: "WhatsApp"; selected: root.page; glyph: root.icons[16];
-                        compact: root.height < 690px; collapsed: root.sidebar-collapsed;
+                        count: root.wa-unread; compact: root.height < 690px; collapsed: root.sidebar-collapsed;
                         clicked(n) => { root.navigate(n); }
                     }
                     Nav {
@@ -1019,8 +1022,8 @@ export component MainWindow inherits Window {
             // Right main edge-to-edge workspace canvas
             VerticalLayout {
                 horizontal-stretch: 1;
-                padding: root.page == 0 ? 0px : 12px;
-                spacing: root.page == 0 ? 0px : 8px;
+                padding: (root.page == 0 || root.page == 16) ? 0px : 12px;
+                spacing: (root.page == 0 || root.page == 16) ? 0px : 8px;
 
             // PAGE 0: NATIVE PRECISION SPLIT-PANE DASHBOARD
             if root.page == 0 : HorizontalLayout {
@@ -1687,10 +1690,13 @@ export component MainWindow inherits Window {
 
             if root.page == 16 : WhatsAppPage {
                 vertical-stretch: 1;
-                can-back: root.wa-can-back;
-                can-forward: root.wa-can-forward;
                 status: root.wa-status;
+                status-level: root.wa-status-level;
+                unread: root.wa-unread;
+                ram-label: root.wa-ram-label;
+                focus-mute: root.wa-focus-mute;
                 permission-pending: root.wa-permission-pending;
+                menu-open <=> root.wa-menu-open;
                 forget-confirm <=> root.wa-forget-confirm;
                 permission-edit <=> root.wa-permission-edit;
                 site-permission: root.wa-site-permission;
@@ -1715,8 +1721,12 @@ export component MainWindow inherits Window {
                                     height: wa-settings.preferred-height;
                                     wa-settings := VerticalLayout {
                                         x: 0px; y: 0px; width: parent.width;
-                                        padding: 12px; spacing: 8px;
-                                        T { text: "Pratinjau di Island"; font-weight: 600; color: C.ink; }
+                                        padding: 14px; spacing: 9px;
+                                        HorizontalLayout {
+                                            cross-axis-alignment: center;
+                                            T { text: "Pratinjau di Island"; font-weight: 600; color: C.ink; horizontal-stretch: 1; }
+                                            Mono { text: root.wa-ram-label; font-size: 10px; color: C.muted; }
+                                        }
                                         HorizontalLayout {
                                             spacing: 4px;
                                             SegTrack {
@@ -1725,14 +1735,29 @@ export component MainWindow inherits Window {
                                                 SegBtn { label: "Privat"; active: root.wa-preview == 2; clicked => { root.command("wa-preview-private"); } }
                                             }
                                         }
-                                        T { text: root.wa-preview == 0 ? "Andi · Besok jadi berangkat?" : root.wa-preview == 1 ? "Andi · Pesan baru" : "WhatsApp · Pesan baru"; color: C.muted; font-size: 11.5px; }
-                                        T { text: "Penggunaan memori"; font-weight: 600; color: C.ink; }
+                                        T { text: root.wa-preview == 0 ? "Contoh: Andi · Besok jadi berangkat?" : root.wa-preview == 1 ? "Contoh: Andi · Pesan baru" : "Contoh: WhatsApp · Pesan baru"; color: C.muted; font-size: 11px; }
+                                        Rectangle { height: 1px; background: C.line; opacity: 0.65; }
+                                        T { text: "Mode memori & daya"; font-weight: 600; color: C.ink; }
                                         HorizontalLayout {
                                             spacing: 4px;
-                                            SegBtn { label: "Adaptif"; active: root.wa-memory == 0; clicked => { root.command("wa-memory-adaptive"); } }
-                                            SegBtn { label: "Normal"; active: root.wa-memory == 1; clicked => { root.command("wa-memory-normal"); } }
+                                            SegTrack {
+                                                SegBtn { label: "Siaga Hemat"; active: root.wa-memory == 0; clicked => { root.command("wa-memory-hemat"); } }
+                                                SegBtn { label: "Tidur Otomatis"; active: root.wa-memory == 1; clicked => { root.command("wa-memory-sleep"); } }
+                                                SegBtn { label: "Performa"; active: root.wa-memory == 2; clicked => { root.command("wa-memory-full"); } }
+                                            }
                                         }
-                                        T { text: "Pilih Normal bila notifikasi terlambat saat WhatsApp tersembunyi."; color: C.muted; font-size: 11.5px; wrap: word-wrap; }
+                                        T {
+                                            text: root.wa-memory == 0 ? "GPU mati & RAM dipangkas otomatis saat tersembunyi (~90–180 MB). Notifikasi Island tetap instan."
+                                                : root.wa-memory == 1 ? "Menutup mesin WhatsApp setelah 15 mnt tersembunyi (0 MB RAM tambahan). Sesi login tetap tersimpan."
+                                                : "GPU aktif untuk pemutaran video berat dan transisi penuh. Pemakaian RAM lebih tinggi.";
+                                            color: C.muted; font-size: 11px; wrap: word-wrap;
+                                        }
+                                        Rectangle { height: 1px; background: C.line; opacity: 0.65; }
+                                        SwitchRow {
+                                            title: "Redam notifikasi saat Fokus";
+                                            detail: "Tahan popup kartu Island saat timer kerja berjalan; badge pesan tetap diperbarui.";
+                                            on: root.wa-focus-mute; clicked => { root.command("wa-toggle-focus-mute"); }
+                                        }
                                     }
                                 }
                             }
