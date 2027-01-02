@@ -800,9 +800,14 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                 assert!((ui.get_wa_top() - 108.0).abs() < 1.0, "wa-top-menu={}", ui.get_wa_top());
                 snapshot(&ui, "whatsapp-page-menu-dark");
                 ui.set_wa_menu_open(false);
-                ui.invoke_set_theme_mode(0);
+                ui.set_wa_permission_pending(true);
             }
             82 => {
+                snapshot(&ui, "whatsapp-page-permission-dark");
+                ui.set_wa_permission_pending(false);
+                ui.invoke_set_theme_mode(0);
+            }
+            83 => {
                 snapshot(&ui, "whatsapp-page-native-light");
                 ui.invoke_set_theme_mode(1);
                 ui.invoke_command("wa-preview-private".into());
@@ -818,10 +823,10 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                 assert!(ui.get_wa_focus_mute());
                 ui.invoke_navigate(8);
             }
-            83 => {
+            84 => {
                 assert_eq!(ui.get_wa_preview(), 2);
                 snapshot(&ui, "whatsapp-settings-native");
-                island_ui.window().set_size(slint::LogicalSize::new(1280., 96.));
+                island_ui.window().set_size(slint::LogicalSize::new(1280., 28.));
                 let mut app = state.borrow_mut();
                 app.prefs.island_enabled = true;
                 app.prefs.quiet_hours = false;
@@ -831,36 +836,42 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                 app.whatsapp.set_simulated_unread(3);
                 for id in 1..=3 {
                     app.whatsapp.queue.push(whatsapp_queue::Card {
-                        id, title: format!("Pengirim {id}"), body: "Pesan uji yang cukup panjang untuk memeriksa dua baris pada kartu WhatsApp.".into(),
+                        id, title: format!("Pengirim {id}"), body: "Pesan uji yang cukup panjang untuk memeriksa pemotongan satu baris di samping GPU.".into(),
                         received: Instant::now(),
                     });
                 }
                 app.sync_whatsapp(&ui).unwrap();
                 assert_eq!(app.whatsapp.queue.active.as_ref().unwrap().id, 1);
             }
-            84 => {
+            85 => {
                 assert_eq!(island_ui.get_alert_kind(), 4);
                 assert_eq!(island_ui.get_alert_text().as_str(), "WhatsApp");
                 assert_eq!(island_ui.get_alert_detail().as_str(), "Pesan baru");
+                let hit_x = island_ui.get_alert_hit_x();
                 snapshot_win(island_ui.window(), "whatsapp-island-private");
-                let width = island_ui.window().size().width as f32 / island_ui.window().scale_factor();
-                click_window(island_ui.window(), width / 2.0, 38.0);
+                click_window(island_ui.window(), hit_x, 14.0);
             }
-            85 => {
+            86 => {
                 assert_eq!(state.borrow().whatsapp.pending_click, Some(1));
                 state.borrow_mut().whatsapp.pending_click = None;
                 assert_eq!(state.borrow().whatsapp.queue.active.as_ref().unwrap().id, 2);
                 ui.invoke_command("wa-preview-full".into());
             }
-            86 => {
+            87 => {
                 assert_eq!(island_ui.get_alert_text().as_str(), "Pengirim 2");
                 assert_eq!(island_ui.get_wa_unread(), 3);
                 snapshot_win(island_ui.window(), "whatsapp-island-full");
                 island_ui.invoke_alert_action("wa-close:2".into());
             }
-            87 => {
+            88 => {
                 assert_eq!(state.borrow().whatsapp.queue.active.as_ref().unwrap().id, 3);
                 island_ui.invoke_alert_action("wa-close:3".into());
+                state.borrow_mut().set_island_alert(1, "14:00 Kirim laporan revisi", None, 10);
+            }
+            89 => {
+                assert_eq!(island_ui.get_alert_kind(), 1);
+                snapshot_win(island_ui.window(), "island-alert-inline-reminder");
+                state.borrow_mut().clear_island_alert();
                 state.borrow_mut().whatsapp.set_simulated_unread(0);
                 ui.set_wa_unread(0);
                 island_ui.set_wa_unread(0);

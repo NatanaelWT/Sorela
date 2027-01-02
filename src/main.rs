@@ -567,9 +567,6 @@ impl App {
             isl.set_alert_kind(kind);
             isl.set_alert_text(text.into());
             isl.set_alert_progress(1.0);
-            if self.prefs.island_enabled && isl.get_mode() == 0 {
-                isl.set_mode(1);
-            }
         }
     }
     fn clear_island_alert(&mut self) {
@@ -671,7 +668,7 @@ impl App {
                     isl.set_alert_id(id.to_string().into());
                     isl.set_alert_detail(detail.into());
                     self.sync_island(ui, true);
-                    if isl.get_mode() == 1 && isl.get_alert_active() {
+                    if isl.get_alert_active() {
                         self.whatsapp.host.borrow_mut().shown(id);
                     }
                 }
@@ -913,24 +910,17 @@ impl App {
         }
 
         let mode = isl.get_mode();
-        let alert_sz = if isl.get_alert_kind() == 4 {
-            (520.0, 96.0)
-        } else if isl.get_alert_kind() == 3 {
-            (332.0, 36.0)
-        } else {
-            (416.0, 44.0)
-        };
         let (lw, lh) = match mode {
             2 => (island::EXPANDED_W, island::EXPANDED_H),
-            _ if alert_active => alert_sz,
             _ => (468.0, bar_h),
         };
+        let notch_alert = false; // Alerts render inline inside the 28px bar beside GPU.
         let key = (
             lw as i32,
             lh as i32,
             island_mon + bar_mode * 16 + if allow_focus { 256 } else { 0 },
             visible,
-            alert_active,
+            notch_alert,
         );
         if force_geom || self.island_last_geom != key {
             let prev_visible = self.island_last_geom.3;
@@ -950,7 +940,7 @@ impl App {
                 if let Some(kick) = &self.island_morph_kick {
                     kick();
                 }
-            } else if island::sync_island_window(island_mon, lw, lh, bar_h, 0, visible, allow_focus, alert_active) {
+            } else if island::sync_island_window(island_mon, lw, lh, bar_h, 0, visible, allow_focus, notch_alert) {
                 self.island_anim_from = target;
                 self.island_anim_cur = target;
                 self.island_anim_target = target;

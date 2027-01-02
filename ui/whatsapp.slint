@@ -185,42 +185,57 @@ export component WhatsAppPage inherits VerticalLayout {
         }
     }
 
-    // ─── INLINE CONFIRMATION / PERMISSION STRIPS (hides WebView2 cleanly while open) ───
+    // ─── INLINE CONFIRMATION / PERMISSION STRIPS (compact 40px, vertically centered) ───
     if root.permission-edit : Rectangle {
-        background: C.soft;
-        height: site-row.preferred-height + 16px;
+        background: C.surface;
+        height: 40px;
+        Rectangle { x: 0px; y: 0px; width: 3px; height: parent.height; background: C.teal; }
         Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: C.line; }
-        site-row := HorizontalLayout {
-            x: 12px; y: 8px; width: parent.width - 24px; spacing: 8px; cross-axis-alignment: center;
+        HorizontalLayout {
+            x: 14px; y: 0px; width: parent.width - 26px; height: parent.height;
+            spacing: 8px; cross-axis-alignment: center;
+            Image { width: 13px; height: 13px; source: @image-url("icons/bell.svg"); colorize: C.teal; horizontal-stretch: 0; }
             T {
-                text: "Izin notifikasi situs: " + root.site-permission + ". Mengubah izin akan memuat ulang halaman.";
-                color: C.ink; font-size: 11.5px; horizontal-stretch: 1; wrap: word-wrap;
+                text: "Izin notifikasi: " + root.site-permission + " — perubahan memuat ulang halaman.";
+                color: C.ink; font-size: 11.5px; horizontal-stretch: 1; overflow: elide; vertical-alignment: center;
             }
-            Btn { height: 26px; label: "Izinkan"; primary: true; clicked => { root.permission-edit = false; root.command("wa-site-allow"); } }
-            Btn { height: 26px; label: "Tolak"; quiet: true; clicked => { root.permission-edit = false; root.command("wa-site-deny"); } }
-            Btn { height: 26px; label: "Tutup"; quiet: true; clicked => { root.permission-edit = false; } }
+            Btn { height: 24px; label: "Tolak"; clicked => { root.permission-edit = false; root.command("wa-site-deny"); } }
+            Btn { height: 24px; label: "Izinkan"; primary: true; clicked => { root.permission-edit = false; root.command("wa-site-allow"); } }
+            Btn { height: 24px; label: "Tutup"; quiet: true; clicked => { root.permission-edit = false; } }
         }
     }
     if root.permission-pending : Rectangle {
-        background: C.soft;
-        height: perm-row.preferred-height + 16px;
+        background: C.surface;
+        height: 40px;
+        Rectangle { x: 0px; y: 0px; width: 3px; height: parent.height; background: C.teal; }
         Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: C.line; }
-        perm-row := HorizontalLayout {
-            x: 12px; y: 8px; width: parent.width - 24px; spacing: 8px; cross-axis-alignment: center;
-            T { text: "Izinkan notifikasi web.whatsapp.com untuk Sorela Island?"; color: C.ink; font-size: 11.5px; horizontal-stretch: 1; }
-            Btn { height: 26px; label: "Tolak"; quiet: true; clicked => { root.command("wa-deny"); } }
-            Btn { height: 26px; label: "Izinkan"; primary: true; clicked => { root.command("wa-allow"); } }
+        HorizontalLayout {
+            x: 14px; y: 0px; width: parent.width - 26px; height: parent.height;
+            spacing: 8px; cross-axis-alignment: center;
+            Image { width: 13px; height: 13px; source: @image-url("icons/bell.svg"); colorize: C.teal; horizontal-stretch: 0; }
+            T {
+                text: "Izinkan notifikasi WhatsApp tampil di Sorela Island?";
+                color: C.ink; font-size: 11.5px; horizontal-stretch: 1; overflow: elide; vertical-alignment: center;
+            }
+            Btn { height: 24px; label: "Tolak"; clicked => { root.command("wa-deny"); } }
+            Btn { height: 24px; label: "Izinkan"; primary: true; clicked => { root.command("wa-allow"); } }
         }
     }
     if root.forget-confirm : Rectangle {
-        background: C.soft;
-        height: forget-row.preferred-height + 16px;
+        background: C.surface;
+        height: 40px;
+        Rectangle { x: 0px; y: 0px; width: 3px; height: parent.height; background: C.coral; }
         Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: C.line; }
-        forget-row := HorizontalLayout {
-            x: 12px; y: 8px; width: parent.width - 24px; spacing: 8px; cross-axis-alignment: center;
-            T { text: "Putuskan dan hapus profil WhatsApp lokal? Anda perlu memindai ulang kode QR."; color: C.ink; font-size: 11.5px; horizontal-stretch: 1; wrap: word-wrap; }
-            Btn { height: 26px; label: "Batal"; quiet: true; clicked => { root.forget-confirm = false; } }
-            Btn { height: 26px; label: "Hapus profil"; danger: true; clicked => { root.forget-confirm = false; root.command("wa-forget"); } }
+        HorizontalLayout {
+            x: 14px; y: 0px; width: parent.width - 26px; height: parent.height;
+            spacing: 8px; cross-axis-alignment: center;
+            Image { width: 13px; height: 13px; source: @image-url("icons/close.svg"); colorize: C.coral; horizontal-stretch: 0; }
+            T {
+                text: "Putuskan dan hapus profil WhatsApp lokal? Anda perlu memindai ulang kode QR.";
+                color: C.ink; font-size: 11.5px; horizontal-stretch: 1; overflow: elide; vertical-alignment: center;
+            }
+            Btn { height: 24px; label: "Batal"; clicked => { root.forget-confirm = false; } }
+            Btn { height: 24px; label: "Hapus profil"; danger: true; clicked => { root.forget-confirm = false; root.command("wa-forget"); } }
         }
     }
 
