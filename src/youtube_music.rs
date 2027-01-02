@@ -185,7 +185,7 @@ impl Host {
                 Event::ProcessFailed => self.fail("Pemutar berhenti. Segarkan untuk mencoba lagi."),
                 Event::External(uri) => self.external.push(uri),
                 Event::GoogleSignIn => {
-                    self.status = "Login Google dibuka lewat browser bawaan Windows. Sesi browser tetap terpisah dari Sorela.".into();
+                    self.status = "Login Google dibuka di browser. Selesaikan login di sana. Sesinya tidak masuk ke pemutar Sorela.".into();
                     self.status_level = 2;
                 }
             }
@@ -219,13 +219,13 @@ impl Host {
                 &NavigationStartingEventHandler::create(Box::new(move |_, args| {
                     if let Some(args) = args {
                         let uri = take_string(|p| args.Uri(p));
-                        if is_google_sign_in(&uri) {
+                        if let Some(external_uri) = google_sign_in_external_uri(&uri) {
                             args.SetCancel(true)?;
                             if generation_for_navigation.get() == epoch {
                                 events.borrow_mut().push_back(Event::GoogleSignIn);
                                 events
                                     .borrow_mut()
-                                    .push_back(Event::External(MUSIC_URL.into()));
+                                    .push_back(Event::External(external_uri.to_string()));
                             }
                         } else if !allowed_music_navigation(&uri) {
                             let mut user = BOOL::default();
@@ -510,6 +510,10 @@ fn is_google_sign_in(uri: &str) -> bool {
     })
 }
 
+fn google_sign_in_external_uri(uri: &str) -> Option<&str> {
+    is_google_sign_in(uri).then_some(uri)
+}
+
 fn is_safe_external(uri: &str) -> bool {
     uri.starts_with("https://") && host(uri).is_some_and(|h| !h.is_empty())
 }
@@ -531,7 +535,11 @@ mod tests {
     }
     #[test]
     fn google_auth_is_external() {
-        assert!(is_google_sign_in("https://accounts.google.com/signin/v2/"));
-        assert!(!is_google_sign_in("https://music.youtube.com/"));
+        let sign_in = "https://accounts.google.com/signin/v2/";
+        assert_eq!(google_sign_in_external_uri(sign_in), Some(sign_in));
+        assert_eq!(
+            google_sign_in_external_uri("https://music.youtube.com/"),
+            None
+        );
     }
 }

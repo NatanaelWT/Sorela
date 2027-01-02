@@ -14,7 +14,7 @@ YouTube Music tersedia sebagai halaman terintegrasi untuk Windows. Sorela memuat
 
 ## Login dan batasan akun
 
-Kebijakan Google melarang alur OAuth berjalan dalam user-agent tertanam yang dikendalikan aplikasi. Sorela membatalkan navigasi login Google di WebView terintegrasi lalu membuka YouTube Music menggunakan browser bawaan Windows. Login browser eksternal tidak dibagikan ke profil WebView Sorela. Karena itu, fitur akun seperti pustaka pribadi dan Premium belum dapat dijanjikan bekerja di halaman terintegrasi. Situs yang tidak membutuhkan login tetap bisa digunakan sesuai akses layanan. Browser eksternal tetap menjadi jalur akun yang didukung oleh Google.
+Kebijakan Google melarang alur OAuth berjalan dalam user-agent tertanam yang dikendalikan aplikasi. Sorela membatalkan navigasi login Google di WebView terintegrasi lalu meneruskan URL login tersebut ke browser bawaan Windows. Login browser eksternal tidak dibagikan ke profil WebView Sorela. Karena itu, login Google dan fitur akun seperti pustaka pribadi atau Premium tetap berlangsung di browser luar, sementara halaman tertanam tidak menerima sesi login tersebut. Situs yang tidak membutuhkan login tetap bisa digunakan sesuai akses layanan.
 
 Sorela tidak menyalin cookie, membaca kredensial, mengekstrak audio, atau mengunduh lagu.
 
