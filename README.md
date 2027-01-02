@@ -1,4 +1,4 @@
-# Sorela 0.34.1
+# Sorela 0.35.0
 
 *Sela tenang untuk fokus, jendela, dan suara.*
 
@@ -14,7 +14,8 @@ Pasang ke `%LOCALAPPDATA%\Programs\Sorela\Sorela.exe` dan buat shortcut Start Me
 - Di **Pengaturan**, tersedia sakelar **Mulai bersama Windows**, **Tema** (*Terang*, *Gelap*, atau *Otomatis sore 17:30–05:30*), **Jam tenang**, **Sorela Island** (bilah atas penuh `28 px` di Monitor 1 dengan timer kerja, hingga 3 ruang kerja cepat, telemetri `CPU`/`RAM`/`DSK`/`NET`/`GPU`, media SMTC/slot kontekstual pintar, dan shortcut **`Alt + Q`** untuk Chat AI Cepat), **Pembaruan (GitHub Releases)** dengan pengecekan otomatis dan verifikasi SHA-256 sebelum memasang, fitur latar belakang, serta **Keluar dari aplikasi**.
 
 - Di **Ruang Disk** (gaya WizTree, tanpa UAC/Admin), pindai drive (`C:\`, `D:\`, dll.) atau folder pilihan secara paralel memakai Win32 `FindFirstFileExW`. Tersedia tab **Pohon & Peta** (tabel folder + *squarified treemap* berwarna per kategori file dengan hover tooltip & klik ganda untuk *zoom*), **File Terbesar** (500 file terbesar dengan filter ekstensi), **Tipe File** (ringkasan per ekstensi — klik untuk memfilter), **Ekspor CSV**, buka di Explorer, salin path, dan hapus aman ke **Recycle Bin** dengan konfirmasi.
-- Pada bilah atas **Sorela Island**, kecepatan jaringan (`WiFi` / `LAN` dalam **Mbps**) tetap ditampilkan bersama indikator sumber daya PC lainnya (`CPU`, `RAM`, `DSK`, `GPU`). Seluruh fitur halaman **Jaringan** (Hotspot, pencatatan trafik, Packet Analyzer, dan layanan pendamping) telah dihapus.
+- Di **WhatsApp**, tautkan akun melalui WhatsApp Web di dalam Sorela. Notifikasi yang diterima dapat muncul bergantian di **Sorela Island** dan membuka chat terkait. Atur pratinjau di Pengaturan dan izinkan notifikasi pada halaman WhatsApp. WebView2 Runtime diperlukan. Lihat [panduan integrasi WhatsApp](docs/whatsapp-integration.md).
+- Pada bilah atas **Sorela Island**, kecepatan jaringan (`WiFi` / `LAN` dalam **Mbps**) ditampilkan bersama indikator sumber daya PC lainnya (`CPU`, `RAM`, `DSK`, `GPU`).
 
 ## Jendela
 

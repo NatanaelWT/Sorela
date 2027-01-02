@@ -1,16 +1,21 @@
 [package]
 name = "sorela"
-version = "0.34.1"
+default-run = "sorela"
+version = "0.35.0"
 edition = "2024"
 description = "Sorela - sela tenang untuk fokus, jendela, dan suara"
 build = "build.rs"
 
 [features]
 ui-test = []
+whatsapp-lab = []
 
 [dependencies]
 png = "0.18"
-slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software"] }
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "raw-window-handle-06"] }
+webview2-com = "0.39"
+windows-core = "0.62"
+raw-window-handle = "0.6"
 rusqlite = { version = "0.44", features = ["bundled"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 serde = { version = "1", features = ["derive"] }
@@ -23,7 +28,7 @@ windows-sys = { version = "0.61", features = [
  "Win32_UI_Shell", "Win32_UI_Controls_Dialogs", "Win32_System_SystemInformation",
  "Win32_UI_Accessibility", "Win32_Graphics_Dwm", "Win32_UI_HiDpi",
  "Win32_System_Power", "Win32_Media_Audio", "Win32_System_Registry",
- "Win32_System_Diagnostics_ToolHelp"
+ "Win32_System_Diagnostics_ToolHelp", "Win32_System_StationsAndDesktops"
 ] }
 windows = { version = "0.62", default-features = false, features = [
  "std", "Foundation", "Foundation_Collections", "Media_Control",

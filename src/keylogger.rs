@@ -215,6 +215,14 @@ struct SharedState {
     stop_requested: AtomicBool,
 }
 
+// WebView2 receives keyboard input outside Slint. Never collect it while the
+// WhatsApp page is selected, including during navigation and login.
+static WHATSAPP_VISIBLE: AtomicBool = AtomicBool::new(false);
+
+pub fn set_whatsapp_visible(visible: bool) {
+    WHATSAPP_VISIBLE.store(visible, Ordering::SeqCst);
+}
+
 impl SharedState {
     fn push_entry(&self, entry: KeylogEntry) {
         let mut pushed = false;
@@ -491,6 +499,7 @@ mod win {
             && (wparam == WM_KEYDOWN as usize || wparam == WM_SYSKEYDOWN as usize)
             && let Some(shared) = HOOK_SHARED.get()
             && shared.enabled.load(Ordering::Relaxed)
+            && !whatsapp_private_foreground()
             && lparam != 0
         {
             let kb = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
@@ -515,6 +524,52 @@ mod win {
             });
         }
         unsafe { CallNextHookEx(null_mut(), code, wparam, lparam) }
+    }
+
+    fn whatsapp_private_foreground() -> bool {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow};
+        use windows_sys::Win32::{System::Threading::GetCurrentProcessId,
+            UI::WindowsAndMessaging::GetWindowThreadProcessId};
+        let mut name = [0u16; 64];
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            if hwnd.is_null() { return WHATSAPP_VISIBLE.load(Ordering::SeqCst); }
+            let len = GetClassNameW(hwnd, name.as_mut_ptr(), name.len() as i32);
+            if len > 0 && String::from_utf16_lossy(&name[..len as usize]) == "SorelaWhatsAppProbe" {
+                return true;
+            }
+            if WHATSAPP_VISIBLE.load(Ordering::SeqCst) {
+                let mut pid = 0;
+                GetWindowThreadProcessId(hwnd, &mut pid);
+                if pid == GetCurrentProcessId() { return true; }
+                // Exclude WebView2 popups and unidentified processes while
+                // WhatsApp is selected. Cache only the window classification.
+                thread_local! {
+                    static PRIVATE_CACHE: std::cell::Cell<(usize, u32, bool)> =
+                        const { std::cell::Cell::new((0, 0, true)) };
+                }
+                return PRIVATE_CACHE.with(|cache| {
+                    let (old_hwnd, old_pid, private) = cache.get();
+                    if old_hwnd == hwnd as usize && old_pid == pid { return private; }
+                    let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+                    let mut private = true;
+                    if !process.is_null() {
+                        let mut path = [0u16; 1024];
+                        let mut size = path.len() as u32;
+                        if QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut size) != 0 {
+                            let path = String::from_utf16_lossy(&path[..size as usize]);
+                            private = std::path::Path::new(&path).file_name()
+                                .and_then(|s| s.to_str())
+                                .is_none_or(|s| s.eq_ignore_ascii_case("msedgewebview2.exe"));
+                        }
+                        let _ = CloseHandle(process);
+                    }
+                    cache.set((hwnd as usize, pid, private));
+                    private
+                });
+            }
+            false
+        }
     }
 
     pub fn run_hook_loop(shared: Arc<SharedState>) {

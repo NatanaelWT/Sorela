@@ -10,7 +10,7 @@ try {
         (Get-Command cargo.exe).Source
     } else { Join-Path $env:USERPROFILE '.cargo\bin\cargo.exe' }
     if (-not (Test-Path -LiteralPath $cargo)) { throw 'Rust belum tersedia. Pasang rustup untuk Windows x64.' }
-    & $cargo build --release --locked
+    & $cargo build --release --locked --bin sorela
     if ($LASTEXITCODE -ne 0) { throw 'Kompilasi gagal.' }
     $target = Join-Path $PSScriptRoot 'Sorela.exe'
     Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR 'release\sorela.exe') -Destination $target -Force

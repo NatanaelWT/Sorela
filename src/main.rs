@@ -18,6 +18,9 @@ mod updater;
 mod vault;
 mod windows;
 mod keylogger;
+mod whatsapp;
+mod whatsapp_queue;
+mod whatsapp_ui;
 mod ai;
 
 use chrono::{Datelike, Local, Timelike};
@@ -401,6 +404,7 @@ struct App {
     island_alert_kind: i32,
     island_eq_step: u32,
     keylogger: keylogger::Keylogger,
+    whatsapp: whatsapp_ui::WhatsAppUi,
     island_pulse_step: u32,
     island_topmost_step: u32,
     island_open_fg: usize,
@@ -550,6 +554,9 @@ impl App {
         }
     }
     fn set_island_alert(&mut self, kind: i32, text: &str, alarm_id: Option<i32>, secs: u64) {
+        if self.island_alert_kind == 4 && kind != 4 {
+            self.whatsapp.queue.pause();
+        }
         let now = Instant::now();
         self.island_alert_kind = kind;
         self.island_alert_alarm_id = alarm_id;
@@ -566,6 +573,11 @@ impl App {
         }
     }
     fn clear_island_alert(&mut self) {
+        if self.island_alert_kind == 4 {
+            if let Some(id) = self.whatsapp.queue.active.as_ref().map(|c| c.id) {
+                self.whatsapp.finish(id, false);
+            }
+        }
         self.island_alert_kind = 0;
         self.island_alert_alarm_id = None;
         self.island_alert_total_secs = 1.0;
@@ -574,6 +586,8 @@ impl App {
             isl.set_alert_active(false);
             isl.set_alert_kind(0);
             isl.set_alert_text("".into());
+            isl.set_alert_detail("".into());
+            isl.set_alert_id("".into());
             isl.set_alert_progress(0.0);
             if isl.get_mode() == 1
                 && !island::is_cursor_inside_island(
@@ -586,6 +600,53 @@ impl App {
                 isl.set_mode(0);
             }
         }
+    }
+    fn sync_whatsapp(&mut self, ui: &MainWindow) -> Result<()> {
+        self.whatsapp.sync(ui, &mut self.prefs, &self.dir)?;
+        if self.whatsapp.queue.is_empty() && self.island_alert_kind != 4 { return Ok(()); }
+        let quiet_or_locked = self.is_quiet_now() || !whatsapp_ui::interactive_desktop();
+        if !self.prefs.island_enabled || quiet_or_locked {
+            self.whatsapp.clear_cards();
+            if self.island_alert_kind == 4 { self.clear_island_alert(); }
+            return Ok(());
+        }
+        let fullscreen = self.prefs.island_hide_fullscreen
+            && island::is_monitor_fullscreen(self.prefs.island_monitor);
+        let island_busy = self.island_ui.upgrade().is_none_or(|i| i.get_mode() == 2);
+        if self.island_alert_kind == 4 && self.whatsapp.queue.active.is_none() {
+            self.clear_island_alert();
+        }
+        if fullscreen || island_busy {
+            if self.island_alert_kind == 4 {
+                self.whatsapp.queue.pause();
+                self.clear_island_alert();
+            }
+            return Ok(());
+        }
+        if self.island_alert_kind == 0 {
+            if let Some(card) = self.whatsapp.queue.next() {
+                let id = card.id;
+                let (title, detail) = whatsapp_queue::preview(card, &self.prefs.whatsapp.preview);
+                self.set_island_alert(4, &title, None, 4);
+                if let Some(isl) = self.island_ui.upgrade() {
+                    isl.set_alert_id(id.to_string().into());
+                    isl.set_alert_detail(detail.into());
+                    self.sync_island(ui, true);
+                    if isl.get_mode() == 1 && isl.get_alert_active() {
+                        self.whatsapp.host.borrow_mut().shown(id);
+                    }
+                }
+            }
+        } else if self.island_alert_kind == 4 {
+            if let Some(card) = &self.whatsapp.queue.active
+                && let Some(isl) = self.island_ui.upgrade()
+            {
+                let (title, detail) = whatsapp_queue::preview(card, &self.prefs.whatsapp.preview);
+                if isl.get_alert_text().as_str() != title { isl.set_alert_text(title.into()); }
+                if isl.get_alert_detail().as_str() != detail { isl.set_alert_detail(detail.into()); }
+            }
+        }
+        Ok(())
     }
     fn sync_island(&mut self, ui: &MainWindow, force_geom: bool) {
         let island_on = self.prefs.island_enabled;
@@ -813,7 +874,9 @@ impl App {
         }
 
         let mode = isl.get_mode();
-        let alert_sz = if isl.get_alert_kind() == 3 {
+        let alert_sz = if isl.get_alert_kind() == 4 {
+            (520.0, 96.0)
+        } else if isl.get_alert_kind() == 3 {
             (332.0, 36.0)
         } else {
             (416.0, 44.0)
@@ -2705,6 +2768,49 @@ impl App {
     }
     fn command(&mut self, ui: &MainWindow, cmd: &str) -> Result<()> {
         match cmd {
+            "wa-back" => self.whatsapp.host.borrow().go_history(false),
+            "wa-forward" => self.whatsapp.host.borrow().go_history(true),
+            "wa-settings" => ui.invoke_navigate(8),
+            "wa-memory-adaptive" | "wa-memory-normal" => {
+                let mut prefs = self.prefs.clone();
+                prefs.whatsapp.memory_mode = if cmd == "wa-memory-adaptive" { "adaptive" } else { "normal" }.into();
+                prefs.write(&self.dir)?;
+                self.prefs = prefs;
+                ui.set_wa_memory(if cmd == "wa-memory-adaptive" { 0 } else { 1 });
+            }
+            "wa-preview-full" | "wa-preview-sender" | "wa-preview-private" => {
+                let mut prefs = self.prefs.clone();
+                prefs.whatsapp.preview = match cmd {
+                    "wa-preview-full" => "full", "wa-preview-sender" => "sender", _ => "private",
+                }.into();
+                prefs.write(&self.dir)?;
+                self.prefs = prefs;
+                ui.set_wa_preview(match cmd { "wa-preview-full" => 0, "wa-preview-sender" => 1, _ => 2 });
+                if self.island_alert_kind == 4
+                    && let Some(card) = &self.whatsapp.queue.active
+                    && let Some(isl) = self.island_ui.upgrade()
+                {
+                    let (title, detail) = whatsapp_queue::preview(card, &self.prefs.whatsapp.preview);
+                    isl.set_alert_text(title.into());
+                    isl.set_alert_detail(detail.into());
+                }
+            }
+            "wa-retry" => {
+                self.whatsapp.retry();
+                if self.island_alert_kind == 4 { self.clear_island_alert(); }
+            }
+            "wa-runtime-help" => {
+                native::open("https://developer.microsoft.com/en-us/microsoft-edge/webview2/")?;
+            }
+            "wa-allow" | "wa-deny" => self.whatsapp.answer_permission(cmd == "wa-allow"),
+            "wa-site-allow" | "wa-site-deny" => {
+                self.whatsapp.set_permission(cmd == "wa-site-allow");
+                if self.island_alert_kind == 4 && cmd == "wa-site-deny" { self.clear_island_alert(); }
+            }
+            "wa-forget" => {
+                self.whatsapp.forget(&mut self.prefs, &self.dir)?;
+                if self.island_alert_kind == 4 { self.clear_island_alert(); }
+            }
             "quick" => {
                 self.db
                     .save_entry(0, TASK, &ui.get_quick(), "", false, 0, "", 0)?;
@@ -5073,6 +5179,7 @@ impl App {
         }
     }
     fn tick(&mut self, ui: &MainWindow) -> Result<()> {
+        self.sync_whatsapp(ui)?;
         if let Some(text) = windows::take_notice() {
             if !ui.window().is_visible() {
                 self.native.notify("Sorela", &text);
@@ -5403,8 +5510,11 @@ fn start() -> Result<()> {
     };
     let ui = MainWindow::new()?;
     let island_ui = IslandWindow::new()?;
-    #[cfg(not(feature = "ui-test"))]
+    #[cfg(not(any(feature = "ui-test", feature = "whatsapp-lab")))]
     let dir = store::data_dir()?;
+    #[cfg(all(feature = "whatsapp-lab", not(feature = "ui-test")))]
+    let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA tidak tersedia")?)
+        .join("SorelaBuild").join("WhatsAppAppLab");
     #[cfg(feature = "ui-test")]
     let dir =
         PathBuf::from(std::env::var_os("RK_SHOTS").ok_or("Tentukan RK_SHOTS untuk pengujian UI")?)
@@ -5414,7 +5524,14 @@ fn start() -> Result<()> {
                 Local::now().timestamp_micros()
             ));
     std::fs::create_dir_all(&dir)?;
-    let prefs = Settings::read(&dir)?;
+    #[allow(unused_mut)]
+    let mut prefs = Settings::read(&dir)?;
+    #[cfg(feature = "whatsapp-lab")]
+    {
+        prefs.keylogger_enabled = false;
+        prefs.auto_check_updates = false;
+        prefs.autostart_asked = true;
+    }
     windows::init(native.hwnd, prefs.windows);
     let mut audio_engine = audio::AudioEngine::new();
     audio_engine.configure(prefs.audio.clone());
@@ -5441,6 +5558,7 @@ fn start() -> Result<()> {
         disk_watcher: disk_sys::FsWatcher::new(),
         disk_drives: Vec::new(),
         keylogger: keylogger::Keylogger::new(),
+        whatsapp: whatsapp_ui::WhatsAppUi::new(),
         disk_custom_root: None,
         disk_models: disk_models_rc,
         disk_tree_model,
@@ -5557,6 +5675,19 @@ fn start() -> Result<()> {
         ui.set_popup(4);
     }
     let state = Rc::new(RefCell::new(app));
+    {
+        let host = state.borrow().whatsapp.host.clone();
+        ui.on_whatsapp_page_active(move |active| {
+            keylogger::set_whatsapp_visible(active);
+            if !active && let Ok(mut h) = host.try_borrow_mut() { h.hide(); }
+        });
+    }
+    {
+        let host = state.borrow().whatsapp.host.clone();
+        ui.on_whatsapp_hide(move || {
+            if let Ok(mut h) = host.try_borrow_mut() { h.hide(); }
+        });
+    }
     macro_rules! bind {
         ($event:ident, || $func:expr)=>{
             {let state=state.clone();let weak=ui.as_weak();
@@ -7839,7 +7970,29 @@ fn start() -> Result<()> {
         let state = state.clone();
         let weak = ui.as_weak();
         island_ui.on_alert_action(move |act| {
+            if let Some(id) = act.strip_prefix("wa-open:").and_then(|s| s.parse::<u64>().ok()) {
+                whatsapp::trace("ui_open", id);
+            } else if let Some(id) = act.strip_prefix("wa-close:").and_then(|s| s.parse::<u64>().ok()) {
+                whatsapp::trace("ui_close", id);
+            }
             with_app(&state, &weak, |app, ui| {
+                if let Some(id) = act.strip_prefix("wa-open:").and_then(|s| s.parse::<u64>().ok()) {
+                    if app.island_alert_kind == 4 && app.whatsapp.finish(id, true) {
+                        app.clear_island_alert();
+                        ui.invoke_navigate(whatsapp_ui::PAGE);
+                        ui.show()?;
+                        ui.window().set_minimized(false);
+                        native::front();
+                    }
+                    return Ok(());
+                }
+                if let Some(id) = act.strip_prefix("wa-close:").and_then(|s| s.parse::<u64>().ok()) {
+                    if app.island_alert_kind == 4 && app.whatsapp.finish(id, false) {
+                        app.clear_island_alert();
+                        app.sync_island(ui, true);
+                    }
+                    return Ok(());
+                }
                 match act.as_str() {
                     "snooze" => {
                         if let Some(id) = app.island_alert_alarm_id {
@@ -8017,7 +8170,9 @@ fn start() -> Result<()> {
             }
         });
     }));
-    if std::env::args_os().any(|arg| arg == "--jendela") {
+    if std::env::args_os().any(|arg| arg == "--whatsapp") {
+        ui.invoke_navigate(whatsapp_ui::PAGE);
+    } else if std::env::args_os().any(|arg| arg == "--jendela") {
         ui.set_ws_tab(2);
         ui.invoke_navigate(5);
     } else if std::env::args_os().any(|arg| arg == "--audio") {
@@ -8069,6 +8224,7 @@ fn start() -> Result<()> {
     {
         let mut a = state.borrow_mut();
         a.keylogger.set_enabled(a.prefs.keylogger_enabled);
+        #[cfg(not(feature = "whatsapp-lab"))]
         a.keylogger.install();
         a.sync_island(&ui, true);
     }
@@ -8077,6 +8233,7 @@ fn start() -> Result<()> {
     let result = slint::run_event_loop_until_quit();
     {
         let mut a = state.borrow_mut();
+        a.whatsapp.shutdown();
         let pending = a.keylogger.drain_pending();
         let _ = a.db.insert_keylogs(&pending);
         a.keylogger.stop();

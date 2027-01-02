@@ -4,6 +4,9 @@ use super::*;
 use slint::Model;
 
 fn click(ui: &MainWindow, x: f32, y: f32) {
+    click_window(ui.window(), x, y);
+}
+fn click_window(window: &slint::Window, x: f32, y: f32) {
     use slint::platform::{PointerEventButton, WindowEvent as E};
     let position = slint::LogicalPosition::new(x, y);
     let button = PointerEventButton::Left;
@@ -12,7 +15,7 @@ fn click(ui: &MainWindow, x: f32, y: f32) {
         E::PointerPressed { position, button },
         E::PointerReleased { position, button },
     ] {
-        ui.window().dispatch_event(event);
+        window.dispatch_event(event);
     }
 }
 fn snapshot_win(w: &slint::Window, name: &str) {
@@ -38,7 +41,8 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
     let ui = ui.clone_strong();
     let island_ui = island_ui.clone_strong();
     let state = state.clone();
-    let step = std::cell::Cell::new(0);
+    let whatsapp_only = std::env::args_os().any(|arg| arg == "--whatsapp-ui-check");
+    let step = std::cell::Cell::new(if whatsapp_only { 79 } else { 0 });
     timer.start(TimerMode::Repeated, Duration::from_millis(410), move || {
         let i = step.get();
         step.set(i + 1);
@@ -778,6 +782,66 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
             }
             79 => {
                 snapshot(&ui, "v34-home-dark-1600");
+                ui.invoke_navigate(16);
+            }
+            80 => {
+                assert_eq!(ui.get_page(), 16);
+                assert!(ui.get_wa_width() > 100.0 && ui.get_wa_height() > 100.0);
+                snapshot(&ui, "whatsapp-page-simulated");
+                ui.invoke_command("wa-preview-private".into());
+                ui.invoke_navigate(8);
+            }
+            81 => {
+                assert_eq!(ui.get_wa_preview(), 2);
+                snapshot(&ui, "whatsapp-settings-private");
+                island_ui.window().set_size(slint::LogicalSize::new(1280., 96.));
+                let mut app = state.borrow_mut();
+                app.prefs.island_enabled = true;
+                app.prefs.quiet_hours = false;
+                app.prefs.island_hide_fullscreen = false;
+                app.clear_island_alert();
+                island_ui.set_mode(0);
+                for id in 1..=3 {
+                    app.whatsapp.queue.push(whatsapp_queue::Card {
+                        id, title: format!("Pengirim {id}"), body: "Pesan uji yang cukup panjang untuk memeriksa dua baris pada kartu WhatsApp.".into(),
+                        received: Instant::now(),
+                    });
+                }
+                app.sync_whatsapp(&ui).unwrap();
+                assert_eq!(app.whatsapp.queue.active.as_ref().unwrap().id, 1);
+            }
+            82 => {
+                assert_eq!(island_ui.get_alert_kind(), 4);
+                assert_eq!(island_ui.get_alert_text().as_str(), "WhatsApp");
+                assert_eq!(island_ui.get_alert_detail().as_str(), "Pesan baru");
+                snapshot_win(island_ui.window(), "whatsapp-island-private");
+                let width = island_ui.window().size().width as f32 / island_ui.window().scale_factor();
+                click_window(island_ui.window(), width / 2.0, 38.0);
+            }
+            83 => {
+                assert_eq!(state.borrow().whatsapp.pending_click, Some(1));
+                state.borrow_mut().whatsapp.pending_click = None;
+                assert_eq!(state.borrow().whatsapp.queue.active.as_ref().unwrap().id, 2);
+                ui.invoke_command("wa-preview-full".into());
+            }
+            84 => {
+                assert_eq!(island_ui.get_alert_text().as_str(), "Pengirim 2");
+                snapshot_win(island_ui.window(), "whatsapp-island-full");
+                island_ui.invoke_alert_action("wa-close:2".into());
+            }
+            85 => {
+                assert_eq!(state.borrow().whatsapp.queue.active.as_ref().unwrap().id, 3);
+                island_ui.invoke_alert_action("wa-close:3".into());
+            }
+            86 => {
+                ui.invoke_navigate(0);
+                if whatsapp_only {
+                    let out = std::path::PathBuf::from(std::env::var_os("RK_SHOTS").unwrap())
+                        .join("whatsapp-result.txt");
+                    std::fs::write(out, "WhatsApp UI OK").unwrap();
+                    slint::quit_event_loop().unwrap();
+                    return;
+                }
                 let a = state.borrow();
                 let saved = Settings::read(&a.dir).unwrap();
                 assert_eq!(saved.windows, a.prefs.windows);

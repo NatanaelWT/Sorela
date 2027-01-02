@@ -6,6 +6,7 @@ import { KeylogPanel, KeylogAppRow, KeylogSessionItem, KeylogRawItem } from "key
 import { AiPanel, AiChatSession, AiChatMessage, AiSlashCmd } from "ai.slint";
 import { ToolsHubPanel } from "tools_hub.slint";
 import { AboutPanel } from "about.slint";
+import { WhatsAppPage } from "whatsapp.slint";
 import { RichNoteModal, AttachmentPreviewModal, VaultPasswordModal, DocBlockItem } from "note_editor.slint";
 import { IslandWindow, IslandTask } from "island.slint";
 import { ComboBox, TextEdit, ListView, ScrollView, Palette } from "std-widgets.slint";
@@ -261,6 +262,25 @@ export component MainWindow inherits Window {
     in-out property <string> pc-net: "0.0 Mbps";
     callback toggle-sidebar();
     in-out property <int> page: 0;
+    in-out property <string> wa-status: "Belum terhubung";
+    in-out property <int> wa-preview: 0;
+    in-out property <int> wa-memory: 0;
+    in-out property <bool> wa-permission-pending: false;
+    in-out property <bool> wa-forget-confirm: false;
+    in-out property <bool> wa-permission-edit: false;
+    in-out property <string> wa-site-permission: "Belum diketahui";
+    in-out property <bool> wa-runtime-help: false;
+    in-out property <bool> wa-can-back: false;
+    in-out property <bool> wa-can-forward: false;
+    out property <float> wa-left: (side-rail.width + 12px) / 1px;
+    out property <float> wa-top: 152;
+    out property <float> wa-width: max(0px, root.width - side-rail.width - 24px) / 1px;
+    out property <float> wa-height: max(0px, root.height - 188px - (root.toast != "" && !root.toast-blocked ? 36px : 0px)) / 1px;
+    out property <bool> wa-blocked: root.popup != 0 || root.rich-note-open || root.att-preview-open
+        || root.vault-modal-mode != 0 || root.wa-forget-confirm || root.wa-permission-pending || root.wa-permission-edit;
+    callback whatsapp-page-active(bool);
+    callback whatsapp-hide();
+    changed wa-blocked => { if root.wa-blocked { root.whatsapp-hide(); } }
     in-out property <string> today;
     in-out property <string> clock: "00:00";
     in-out property <string> greeting;
@@ -287,7 +307,7 @@ export component MainWindow inherits Window {
     in-out property <int> ambient-volume: 45;
     in-out property <bool> ambient-follow: true;
     in-out property <bool> autostart: false;
-    in-out property <string> app-version: "0.34.1";
+    in-out property <string> app-version: "0.35.0";
     in-out property <bool> auto-check-updates: true;
     in-out property <string> update-repo: "NatanaelWT/Sorela";
     in-out property <string> update-status: "";
@@ -750,14 +770,14 @@ export component MainWindow inherits Window {
     callback lock-vault();
     callback toggle-draft-vault();
 
-    property <[string]> names: ["Ringkasan", "Tugas", "Fokus", "Catatan", "Pengingat", "Ruang Kerja", "", "", "Pengaturan", "Ruang Kerja", "Audio", "Ruang Disk", "Ketikan", "Asisten AI", "Alat", "Tentang & Donasi"];
+    property <[string]> names: ["Ringkasan", "Tugas", "Fokus", "Catatan", "Pengingat", "Ruang Kerja", "", "", "Pengaturan", "Ruang Kerja", "Audio", "Ruang Disk", "Ketikan", "Asisten AI", "Alat", "Tentang & Donasi", "WhatsApp"];
     property <[image]> icons: [
         @image-url("icons/home.svg"), @image-url("icons/tasks.svg"), @image-url("icons/focus.svg"),
         @image-url("icons/note.svg"), @image-url("icons/bell.svg"), @image-url("icons/windows.svg"),
         @image-url("icons/settings.svg"), @image-url("icons/settings.svg"), @image-url("icons/settings.svg"),
         @image-url("icons/windows.svg"), @image-url("icons/audio.svg"), @image-url("icons/disk.svg"),
         @image-url("icons/keyboard.svg"), @image-url("icons/spark.svg"), @image-url("icons/windows.svg"),
-        @image-url("icons/star.svg")
+        @image-url("icons/star.svg"), @image-url("icons/whatsapp.svg")
     ];
     property <[string]> singular: ["", "tugas", "", "catatan", "pengingat", "pintasan"];
     property <[string]> hints: [
@@ -776,7 +796,8 @@ export component MainWindow inherits Window {
         "Catatan ketikan real-time per aplikasi, kecepatan WPM, dan log tombol di SQLite.",
         "Kelola data, tugas, audio, jendela, dan pengaturan Sorela lewat chat.",
         "Ruang Kerja, Audio, Ruang Disk, dan Ketikan dalam satu tempat.",
-        "Pembuat aplikasi dan dukungan sukarela via BCA atau QRIS."
+        "Pembuat aplikasi dan dukungan sukarela via BCA atau QRIS.",
+        "WhatsApp Web dan notifikasi Sorela Island."
     ];
     property <bool> list-page: page == 1 || page == 3 || page == 4 || (page == 5 && ws-tab == 1);
     property <bool> agenda-page: page == 1 || page == 3 || page == 4;
@@ -784,10 +805,14 @@ export component MainWindow inherits Window {
     property <bool> agenda-edit: edit-kind == 1 || edit-kind == 3 || edit-kind == 4;
     public function navigate(n: int) {
         let target = n == 2 ? 0 : (n == 3 || n == 4) ? 1 : n == 9 ? 5 : n;
+        root.whatsapp-page-active(target == 16);
+        if (target != 16) { root.wa-forget-confirm = false; root.wa-permission-edit = false; }
         if (n == 9) { root.ws-tab = 2; }
         root.query = ""; root.filter = 0; root.tag-filter = ""; root.page = target; root.refresh();
     }
     public function open-agenda(f: int) {
+        root.whatsapp-page-active(false);
+        root.wa-forget-confirm = false; root.wa-permission-edit = false;
         root.query = ""; root.filter = f; root.tag-filter = ""; root.page = 1; root.refresh();
     }
     init => { C.dark = root.dark-theme; Palette.color-scheme = root.dark-theme ? ColorScheme.dark : ColorScheme.light; }
@@ -931,7 +956,7 @@ export component MainWindow inherits Window {
         HorizontalLayout {
             vertical-stretch: 1; spacing: 0px; padding: 0px;
 
-            Rectangle {
+            side-rail := Rectangle {
                 width: root.sidebar-collapsed ? 52px : 196px;
                 animate width { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
                 background: C.sidebar;
@@ -960,6 +985,11 @@ export component MainWindow inherits Window {
                     }
                     Nav {
                         page: 13; label: "Asisten AI"; selected: root.page; glyph: root.icons[13];
+                        compact: root.height < 690px; collapsed: root.sidebar-collapsed;
+                        clicked(n) => { root.navigate(n); }
+                    }
+                    Nav {
+                        page: 16; label: "WhatsApp"; selected: root.page; glyph: root.icons[16];
                         compact: root.height < 690px; collapsed: root.sidebar-collapsed;
                         clicked(n) => { root.navigate(n); }
                     }
@@ -1655,6 +1685,19 @@ export component MainWindow inherits Window {
                 open-github => { root.command("open-github"); }
             }
 
+            if root.page == 16 : WhatsAppPage {
+                vertical-stretch: 1;
+                can-back: root.wa-can-back;
+                can-forward: root.wa-can-forward;
+                status: root.wa-status;
+                permission-pending: root.wa-permission-pending;
+                forget-confirm <=> root.wa-forget-confirm;
+                permission-edit <=> root.wa-permission-edit;
+                site-permission: root.wa-site-permission;
+                runtime-help: root.wa-runtime-help;
+                command(cmd) => { root.command(cmd); }
+            }
+
             // PAGE 8: PENGATURAN (Balanced 2-column grid — fits cleanly above the fold with no empty void)
             if root.page == 8 : VerticalLayout {
                 spacing: 12px;
@@ -1665,6 +1708,34 @@ export component MainWindow inherits Window {
                         // Left column: System & Appearance
                         VerticalLayout {
                             horizontal-stretch: 1; spacing: 14px;
+                            VerticalLayout {
+                                spacing: 6px;
+                                SectionLabel { text: "WHATSAPP"; }
+                                Panel {
+                                    height: wa-settings.preferred-height;
+                                    wa-settings := VerticalLayout {
+                                        x: 0px; y: 0px; width: parent.width;
+                                        padding: 12px; spacing: 8px;
+                                        T { text: "Pratinjau di Island"; font-weight: 600; color: C.ink; }
+                                        HorizontalLayout {
+                                            spacing: 4px;
+                                            SegTrack {
+                                                SegBtn { label: "Lengkap"; active: root.wa-preview == 0; clicked => { root.command("wa-preview-full"); } }
+                                                SegBtn { label: "Nama"; active: root.wa-preview == 1; clicked => { root.command("wa-preview-sender"); } }
+                                                SegBtn { label: "Privat"; active: root.wa-preview == 2; clicked => { root.command("wa-preview-private"); } }
+                                            }
+                                        }
+                                        T { text: root.wa-preview == 0 ? "Andi · Besok jadi berangkat?" : root.wa-preview == 1 ? "Andi · Pesan baru" : "WhatsApp · Pesan baru"; color: C.muted; font-size: 11.5px; }
+                                        T { text: "Penggunaan memori"; font-weight: 600; color: C.ink; }
+                                        HorizontalLayout {
+                                            spacing: 4px;
+                                            SegBtn { label: "Adaptif"; active: root.wa-memory == 0; clicked => { root.command("wa-memory-adaptive"); } }
+                                            SegBtn { label: "Normal"; active: root.wa-memory == 1; clicked => { root.command("wa-memory-normal"); } }
+                                        }
+                                        T { text: "Pilih Normal bila notifikasi terlambat saat WhatsApp tersembunyi."; color: C.muted; font-size: 11.5px; wrap: word-wrap; }
+                                    }
+                                }
+                            }
                             VerticalLayout {
                                 spacing: 6px;
                                 SectionLabel { text: "PRIVASI & SISTEM"; }

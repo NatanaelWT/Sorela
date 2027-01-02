@@ -156,7 +156,7 @@ impl Native {
                 mutex,
                 tray_ok: false,
             };
-            #[cfg(not(feature = "ui-test"))]
+            #[cfg(not(any(feature = "ui-test", feature = "whatsapp-lab")))]
             let _ = windows_sys::Win32::UI::Input::KeyboardAndMouse::RegisterHotKey(
                 hwnd,
                 AI_HOTKEY_ID,

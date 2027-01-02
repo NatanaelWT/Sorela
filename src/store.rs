@@ -29,10 +29,21 @@ pub struct Settings {
     pub island_top_offset: i32,
     pub keylogger_enabled: bool,
     pub sidebar_collapsed: bool,
+    pub whatsapp: WhatsAppOptions,
     pub ai: crate::ai::AiOptions,
     pub windows: crate::layout::Options,
     pub layout_presets: Vec<crate::layout::LayoutPreset>,
     pub audio: crate::audio::AudioOptions,
+}
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct WhatsAppOptions {
+    pub preview: String,
+    pub resume_requested: bool,
+    pub memory_mode: String,
+}
+impl Default for WhatsAppOptions {
+    fn default() -> Self { Self { preview: "full".into(), resume_requested: false, memory_mode: "adaptive".into() } }
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -59,6 +70,7 @@ impl Default for Settings {
             island_top_offset: 0,
             keylogger_enabled: true,
             sidebar_collapsed: false,
+            whatsapp: WhatsAppOptions::default(),
             ai: Default::default(),
             windows: Default::default(),
             layout_presets: Vec::new(),
@@ -83,6 +95,12 @@ impl Settings {
         s.island_monitor = s.island_monitor.clamp(0, 8);
         s.island_bar_mode = 1;
         s.island_top_offset = s.island_top_offset.clamp(0, 40);
+        if !matches!(s.whatsapp.preview.as_str(), "full" | "sender" | "private") {
+            s.whatsapp.preview = "private".into();
+        }
+        if !matches!(s.whatsapp.memory_mode.as_str(), "adaptive" | "normal") {
+            s.whatsapp.memory_mode = "normal".into();
+        }
         if !crate::updater::valid_repo(&s.update_repo) {
             s.update_repo = "NatanaelWT/Sorela".into();
         }
@@ -2027,6 +2045,23 @@ pub struct AiMessageRow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn whatsapp_settings_migrate_and_reject_unknown_preview() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("sorela-wa-settings-{}-{}",
+            std::process::id(), Local::now().timestamp_micros()));
+        fs::create_dir(&dir)?;
+        fs::write(dir.join("pengaturan.toml"), "tray = true\n")?;
+        let old = Settings::read(&dir)?;
+        assert_eq!(old.whatsapp.preview, "full");
+        assert!(!old.whatsapp.resume_requested);
+        fs::write(dir.join("pengaturan.toml"), "[whatsapp]\npreview = \"invalid\"\n")?;
+        assert_eq!(Settings::read(&dir)?.whatsapp.preview, "private");
+        let root = std::env::temp_dir().canonicalize()?;
+        let actual = dir.canonicalize()?;
+        assert_eq!(actual.parent(), Some(root.as_path()));
+        fs::remove_dir_all(actual)?;
+        Ok(())
+    }
     fn mem() -> Store {
         Store::open(Path::new(":memory:")).unwrap()
     }
