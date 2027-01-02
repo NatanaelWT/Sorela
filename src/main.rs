@@ -436,9 +436,9 @@ struct App {
     disk_active_ext: String,
     island_ui: slint::Weak<IslandWindow>,
     island_leave_at: Option<Instant>,
-    island_alerts: [IslandAlertSlot; 2],
+    island_alerts: [IslandAlertSlot; 3],
     notif_threads: Vec<notif::NotifThread>,
-    notif_slot_threads: [Option<(String, String)>; 2],
+    notif_slot_threads: [Option<(String, String)>; 3],
     notif_expanded: BTreeSet<String>,
     notif_filter: i32,
     island_eq_step: u32,
@@ -461,7 +461,7 @@ struct App {
     island_hover_slot: Option<usize>,
     island_hover_pending: Option<(usize, Instant)>,
     island_hover_leave_at: Option<Instant>,
-    island_slot_hover: [bool; 2],
+    island_slot_hover: [bool; 3],
     island_last_geom: (i32, i32, i32, i32, bool, bool),
     last_sys_gen: u64,
     last_media_gen: u64,
@@ -622,7 +622,7 @@ impl App {
             isl.set_alert_detail(detail.into());
             isl.set_alert_id(id.into());
             isl.set_alert_progress(progress);
-        } else {
+        } else if slot == 1 {
             isl.set_alert2_active(active);
             isl.set_alert2_kind(kind);
             isl.set_alert2_source(source.into());
@@ -630,7 +630,21 @@ impl App {
             isl.set_alert2_detail(detail.into());
             isl.set_alert2_id(id.into());
             isl.set_alert2_progress(progress);
+        } else {
+            isl.set_alert3_active(active);
+            isl.set_alert3_kind(kind);
+            isl.set_alert3_source(source.into());
+            isl.set_alert3_text(text.into());
+            isl.set_alert3_detail(detail.into());
+            isl.set_alert3_id(id.into());
+            isl.set_alert3_progress(progress);
         }
+    }
+    fn island_context_visible(isl: &IslandWindow, edge_w: f32) -> bool {
+        let audio_yields = isl.get_right_slot_kind() == 2 && isl.get_alert3_active()
+            && island::notif_layout(edge_w, false).0 == 3;
+        edge_w >= 1000.0 && ((isl.get_show_media() && isl.get_media_has_session())
+            || (!isl.get_right_slot_text().is_empty() && !audio_yields))
     }
     fn source_to_kind(source: &str) -> i32 {
         match source {
@@ -698,7 +712,7 @@ impl App {
                 .collect()
         };
         let mut close_hover = false;
-        for slot in 0..2 {
+        for slot in 0..self.island_alerts.len() {
             if let Some(t) = visible_threads.get(slot) {
                 let kind = Self::source_to_kind(&t.source);
                 let (title, detail) = notif::thread_inline_text(t);
@@ -1053,7 +1067,9 @@ impl App {
         };
         let edge_w = island::monitor_logical_width(0);
         let pop_w = island::notif_hover_width(edge_w);
-        let (pop_x, pop_w) = island::compute_notif_hover_rect(edge_w, slot, pop_w);
+        let context = Self::island_context_visible(&isl, edge_w);
+        if slot >= island::notif_layout(edge_w, context).0 { return false; }
+        let (pop_x, pop_w) = island::compute_notif_hover_rect(edge_w, slot, pop_w, context);
         let recent_msgs: Vec<&notif::NotifMsg> = if thread.source == "whatsapp" && thread.messages.len() > 1 {
             let skip = thread.messages.len().saturating_sub(6);
             thread.messages.iter().skip(skip).collect()
@@ -1143,7 +1159,8 @@ impl App {
                 self.sync_island(ui, true);
                 return false;
             }
-            let (sx, sw) = island::notif_slot_bounds(edge_w, slot);
+            let context = Self::island_context_visible(&isl, edge_w);
+            let (sx, sw) = island::notif_slot_bounds(edge_w, slot, context);
             let px = isl.get_wa_hover_x();
             let pw = isl.get_wa_hover_w();
             let ph = isl.get_wa_hover_h();
@@ -1188,41 +1205,8 @@ impl App {
             .iter()
             .position(|s| s.kind == 4 && s.wa_id == Some(id))
     }
-    fn open_wa_capture(&mut self, ui: &MainWindow, kind: whatsapp::CaptureKind, text: &str) {
-        let entry_kind = match kind {
-            whatsapp::CaptureKind::Task => TASK,
-            whatsapp::CaptureKind::Note => NOTE,
-            whatsapp::CaptureKind::Reminder => ALARM,
-        };
-        self.create(ui, entry_kind);
-        let cleaned = text.trim();
-        if cleaned.is_empty() {
-            self.info(
-                ui,
-                "Blok teks pesan terlebih dahulu agar otomatis terisi di draf.",
-                false,
-            );
-            return;
-        }
-        let first_line = cleaned
-            .lines()
-            .find(|l| !l.trim().is_empty())
-            .unwrap_or(cleaned)
-            .trim();
-        let title: String = first_line.chars().take(64).collect();
-        ui.set_draft_title(title.into());
-        let blocks: Vec<doc::DocBlock> = cleaned.lines().map(doc::DocBlock::paragraph).collect();
-        self.note_doc = doc::NoteDoc { blocks };
-        self.note_doc.ensure_non_empty();
-        self.note_active_block = 0;
-        self.sync_doc_ui(ui);
-        ui.set_draft_dirty(true);
-    }
     fn sync_whatsapp(&mut self, ui: &MainWindow) -> Result<()> {
         self.whatsapp.sync(ui, &mut self.prefs, &self.dir)?;
-        for (kind, text) in self.whatsapp.take_captures() {
-            self.open_wa_capture(ui, kind, &text);
-        }
         let unread = self.whatsapp.unread();
         if let Some(isl) = self.island_ui.upgrade()
             && isl.get_wa_unread() != unread
@@ -1383,13 +1367,15 @@ impl App {
                 let progress = (rem / total).clamp(0.0, 1.0);
                 if slot == 0 {
                     isl.set_alert_progress(progress);
-                } else {
+                } else if slot == 1 {
                     isl.set_alert2_progress(progress);
+                } else {
+                    isl.set_alert3_progress(progress);
                 }
             }
         }
         #[cfg(not(feature = "ui-test"))]
-        let alert_active = isl.get_alert_active() || isl.get_alert2_active();
+        let alert_active = isl.get_alert_active() || isl.get_alert2_active() || isl.get_alert3_active();
         let focus_running = self.focus.running();
 
         let media_gen = self.media.generation();
@@ -1539,6 +1525,9 @@ impl App {
         island::sync_appbar(island_mon, island_on, bar_h);
         let edge_w = island::monitor_logical_width(island_mon);
         isl.set_edge_w(edge_w);
+        if self.island_hover_slot.is_some_and(|s| s >= island::notif_layout(edge_w, Self::island_context_visible(&isl, edge_w)).0) {
+            self.close_wa_hover_state();
+        }
         let kl_gen = self.keylogger.generation();
         if force_geom || kl_gen != self.last_keylog_gen || isl.get_keylogger_actively_typing() {
             self.last_keylog_gen = kl_gen;
@@ -1641,7 +1630,8 @@ impl App {
             (island::NOTIF_CENTER_W, bar_h + island::NOTIF_CENTER_H, Some(island::notif_center_x(edge_w)))
         } else if let Some(slot) = hover_slot {
             let pop_w = island::notif_hover_width(edge_w);
-            let (pop_x, pop_w) = island::compute_notif_hover_rect(edge_w, slot, pop_w);
+            let context = Self::island_context_visible(&isl, edge_w);
+            let (pop_x, pop_w) = island::compute_notif_hover_rect(edge_w, slot, pop_w, context);
             let pop_h = isl.get_wa_hover_h().max(108.0);
             isl.set_wa_hover_x(pop_x);
             isl.set_wa_hover_w(pop_w);
@@ -3600,12 +3590,6 @@ impl App {
     }
     fn command(&mut self, ui: &MainWindow, cmd: &str) -> Result<()> {
         match cmd {
-            "wa-capture-task" => self.whatsapp.request_capture(whatsapp::CaptureKind::Task),
-            "wa-capture-note" => self.whatsapp.request_capture(whatsapp::CaptureKind::Note),
-            "wa-capture-reminder" => self
-                .whatsapp
-                .request_capture(whatsapp::CaptureKind::Reminder),
-            "wa-settings" => ui.invoke_navigate(8),
             "wa-toggle-focus-mute" => {
                 let mut prefs = self.prefs.clone();
                 prefs.whatsapp.mute_during_focus = !prefs.whatsapp.mute_during_focus;
@@ -3657,9 +3641,12 @@ impl App {
                             if slot == 0 {
                                 isl.set_alert_text(title.into());
                                 isl.set_alert_detail(detail.into());
-                            } else {
+                            } else if slot == 1 {
                                 isl.set_alert2_text(title.into());
                                 isl.set_alert2_detail(detail.into());
+                            } else {
+                                isl.set_alert3_text(title.into());
+                                isl.set_alert3_detail(detail.into());
                             }
                         }
                     }
@@ -6711,9 +6698,9 @@ fn start() -> Result<()> {
         disk_active_ext: String::new(),
         island_ui: island_ui.as_weak(),
         island_leave_at: None,
-        island_alerts: [IslandAlertSlot::default(), IslandAlertSlot::default()],
+        island_alerts: std::array::from_fn(|_| IslandAlertSlot::default()),
         notif_threads: Vec::new(),
-        notif_slot_threads: [None, None],
+        notif_slot_threads: [None, None, None],
         notif_expanded: BTreeSet::new(),
         notif_filter: 0,
         island_eq_step: 0,
@@ -6734,7 +6721,7 @@ fn start() -> Result<()> {
         island_hover_slot: None,
         island_hover_pending: None,
         island_hover_leave_at: None,
-        island_slot_hover: [false, false],
+        island_slot_hover: [false, false, false],
         island_last_geom: (0, 0, -1, -1, false, false),
         last_sys_gen: 0,
         last_media_gen: 0,

@@ -16,7 +16,7 @@ use webview2_com::{
     NavigationCompletedEventHandler, NavigationStartingEventHandler,
     NewWindowRequestedEventHandler, NotificationCloseRequestedEventHandler,
     PermissionRequestedEventHandler, ProcessFailedEventHandler, SetPermissionStateCompletedHandler,
-    WebMessageReceivedEventHandler, take_pwstr,
+    take_pwstr,
 };
 use windows::{
     Win32::Foundation::{HWND, RECT},
@@ -24,9 +24,8 @@ use windows::{
 };
 
 const MAX_NOTIFICATIONS: usize = 65;
-const MAX_SELECTION_CHARS: usize = 4000;
 
-/// Zero-DOM-read visual skinning + hidden-state media/animation pause + Ctrl+Shift+T trigger.
+/// Zero-DOM-read visual skinning + hidden-state media/animation pause.
 const SKIN_SCRIPT: &str = r#"(() => {
   if (window.__sorelaWaInstalled) return;
   window.__sorelaWaInstalled = true;
@@ -136,25 +135,9 @@ const SKIN_SCRIPT: &str = r#"(() => {
     }
   };
 
-  window.addEventListener('keydown', (e) => {
-    if (e.ctrlKey && e.shiftKey && !e.altKey && (e.key === 'T' || e.key === 't')) {
-      e.preventDefault();
-      try {
-        window.chrome?.webview?.postMessage('sorela-capture-task');
-      } catch (_) {}
-    }
-  }, true);
-
   mountStyle();
   document.addEventListener('DOMContentLoaded', mountStyle, { once: true });
 })();"#;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CaptureKind {
-    Task,
-    Note,
-    Reminder,
-}
 
 /// Pure Win32 memory readout & EcoQoS/working-set trimming strictly scoped to our WebView2 PID tree.
 mod proc_mem {
@@ -532,11 +515,6 @@ pub enum Event {
     DocumentChanged,
     External(String),
     Unread(i32),
-    Selection {
-        kind: CaptureKind,
-        text: String,
-    },
-    CaptureShortcut,
 }
 
 struct Notice {
@@ -654,7 +632,6 @@ pub struct Host {
     pub permission_result: Option<bool>,
     pub failed: bool,
     pub external: Vec<String>,
-    pub captures: Vec<(CaptureKind, String)>,
 }
 
 impl Host {
@@ -681,7 +658,6 @@ impl Host {
             permission_result: None,
             failed: false,
             external: Vec::new(),
-            captures: Vec::new(),
         }
     }
 
@@ -867,14 +843,6 @@ impl Host {
                 Event::Unread(n) => {
                     self.unread = n;
                 }
-                Event::Selection { kind, text } => {
-                    if self.captures.len() < 4 {
-                        self.captures.push((kind, text));
-                    }
-                }
-                Event::CaptureShortcut => {
-                    self.request_selection(CaptureKind::Task);
-                }
                 Event::Notification {
                     id,
                     title,
@@ -944,7 +912,7 @@ impl Host {
                 }
             }
 
-            // Inject zero-DOM-read CSS skinning + pause helper + Ctrl+Shift+T shortcut.
+            // Inject zero-DOM-read CSS skinning + pause helper.
             let script_w: Vec<u16> = SKIN_SCRIPT.encode_utf16().chain(Some(0)).collect();
             let noop = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
                 |_, _| Ok(()),
@@ -994,22 +962,6 @@ impl Host {
                         events
                             .borrow_mut()
                             .push_back(Event::Unread(parse_unread_count(&title)));
-                    }
-                    Ok(())
-                })),
-                &mut token,
-            )?;
-            let events = self.events.clone();
-            web.add_WebMessageReceived(
-                &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
-                    if let Some(args) = args {
-                        let source = string_from(|p| args.Source(p));
-                        if allowed_navigation(&source) {
-                            let msg = string_from(|p| args.TryGetWebMessageAsString(p));
-                            if msg == "sorela-capture-task" {
-                                events.borrow_mut().push_back(Event::CaptureShortcut);
-                            }
-                        }
                     }
                     Ok(())
                 })),
@@ -1149,41 +1101,6 @@ impl Host {
             None
         } else {
             proc_mem::measure_working_set_mb(self.browser_pid)
-        }
-    }
-
-    /// Reads ONLY the user's current text selection on explicit user button/shortcut click.
-    pub fn request_selection(&self, kind: CaptureKind) {
-        let Some(web) = &self.web else {
-            self.events.borrow_mut().push_back(Event::Selection {
-                kind,
-                text: String::new(),
-            });
-            return;
-        };
-        let events = self.events.clone();
-        let cb = ExecuteScriptCompletedHandler::create(Box::new(move |hr, result| {
-            let text = if hr.is_ok() {
-                serde_json::from_str::<String>(&result)
-                    .unwrap_or_default()
-                    .chars()
-                    .take(MAX_SELECTION_CHARS)
-                    .collect()
-            } else {
-                String::new()
-            };
-            events
-                .borrow_mut()
-                .push_back(Event::Selection { kind, text });
-            Ok(())
-        }));
-        unsafe {
-            let _ = web.ExecuteScript(
-                windows::core::w!(
-                    "window.getSelection ? String(window.getSelection()).slice(0, 4000) : ''"
-                ),
-                &cb,
-            );
         }
     }
 

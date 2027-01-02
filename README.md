@@ -1,4 +1,4 @@
-# Sorela 0.38.2
+# Sorela 0.38.3
 
 *Sela tenang untuk fokus, jendela, dan suara.*
 
@@ -14,7 +14,7 @@ Pasang ke `%LOCALAPPDATA%\Programs\Sorela\Sorela.exe` dan buat shortcut Start Me
 - Di **Pengaturan**, tersedia sakelar **Mulai bersama Windows**, **Tema** (*Terang*, *Gelap*, atau *Otomatis sore 17:30–05:30*), **Jam tenang**, **Sorela Island** (bilah atas penuh `28 px` di Monitor 1 dengan timer kerja, telemetri `CPU`/`RAM`/`DSK`/`NET`/`GPU`, media SMTC/slot kontekstual pintar, tombol AI di sebelah GPU, pusat notifikasi, serta tanggal dan jam gabungan dengan tahun dan detik, dan shortcut **`Alt + Q`** untuk membuka chat AI di Island), **Pembaruan (GitHub Releases)** dengan pengecekan otomatis dan verifikasi SHA-256 sebelum memasang, fitur latar belakang, serta **Keluar dari aplikasi**.
 
 - Di **Ruang Disk** (gaya WizTree, tanpa UAC/Admin), pindai drive (`C:\`, `D:\`, dll.) atau folder pilihan secara paralel memakai Win32 `FindFirstFileExW`. Tersedia tab **Pohon & Peta** (tabel folder + *squarified treemap* berwarna per kategori file dengan hover tooltip & klik ganda untuk *zoom*), **File Terbesar** (500 file terbesar dengan filter ekstensi), **Tipe File** (ringkasan per ekstensi — klik untuk memfilter), **Ekspor CSV**, buka di Explorer, salin path, dan hapus aman ke **Recycle Bin** dengan konfirmasi.
-- Di **WhatsApp**, ruang percakapan `web.whatsapp.com` menyatu penuh (*edge-to-edge*) dengan tema Sorela tanpa bilah navigasi browser, dilengkapi mode memori **Siaga Hemat** (GPU mati, *EcoQoS* & *working-set trim*), **Tidur Otomatis** (`0 MB` saat idle 15 mnt), **Performa**, badge belum dibaca di Sidebar dan notifikasi di pusat notifikasi Island, jembatan **`+ Tugas` / `+ Catatan` / `+ Pengingat`** (`Ctrl+Shift+T`) dari teks terpilih, serta **Redam saat Fokus**. WebView2 Runtime diperlukan. Lihat [panduan integrasi WhatsApp](docs/whatsapp-integration.md).
+- Di **WhatsApp**, ruang percakapan `web.whatsapp.com` menyatu penuh (*edge-to-edge*) dengan tema Sorela tanpa bilah navigasi browser, dilengkapi mode memori **Siaga Hemat** (GPU mati, *EcoQoS* & *working-set trim*), **Tidur Otomatis** (`0 MB` saat idle 15 mnt), **Performa**, badge belum dibaca di Sidebar dan notifikasi di pusat notifikasi Island, serta **Redam saat Fokus**. WebView2 Runtime diperlukan. Lihat [panduan integrasi WhatsApp](docs/whatsapp-integration.md).
 - **Asisten AI** tampil di Island lewat **Alt + Q**, tombol **AI** di sebelah GPU pada Island, atau **Tanya AI** di Ringkasan. Riwayat, konteks, dan persetujuan tindakan tersedia di panel chat. Penyedia, model, endpoint, kunci API dan privasi dapat diatur dari **Pengaturan → Asisten AI**.
 - Pada bilah atas **Sorela Island**, kecepatan jaringan (`WiFi` / `LAN` dalam **Mbps**) ditampilkan bersama indikator sumber daya PC lainnya (`CPU`, `RAM`, `DSK`, `GPU`).
 

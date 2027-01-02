@@ -267,20 +267,18 @@ export component MainWindow inherits Window {
     in-out property <int> wa-unread: 0;
     in-out property <string> wa-ram-label: "—";
     in-out property <bool> wa-focus-mute: true;
-    in-out property <bool> wa-menu-open: false;
     in-out property <int> wa-preview: 0;
     in-out property <int> wa-memory: 0;
     in-out property <bool> wa-permission-pending: false;
     in-out property <bool> wa-forget-confirm: false;
-    in-out property <bool> wa-permission-edit: false;
     in-out property <string> wa-site-permission: "Belum diketahui";
     in-out property <bool> wa-runtime-help: false;
     out property <float> wa-left: side-rail.width / 1px;
-    out property <float> wa-top: 40 + 34 + (root.wa-menu-open ? 34 : 0);
+    out property <float> wa-top: 40;
     out property <float> wa-width: max(0px, root.width - side-rail.width) / 1px;
-    out property <float> wa-height: max(0px, root.height - (40px + 34px + (root.wa-menu-open ? 34px : 0px) + 24px + (root.toast != "" && !root.toast-blocked ? 36px : 0px))) / 1px;
+    out property <float> wa-height: max(0px, root.height - (40px + 24px + (root.toast != "" && !root.toast-blocked ? 36px : 0px))) / 1px;
     out property <bool> wa-blocked: root.popup != 0 || root.rich-note-open || root.att-preview-open
-        || root.vault-modal-mode != 0 || root.wa-forget-confirm || root.wa-permission-pending || root.wa-permission-edit;
+        || root.vault-modal-mode != 0 || root.wa-permission-pending;
     callback whatsapp-page-active(bool);
     callback whatsapp-hide();
     changed wa-blocked => { if root.wa-blocked { root.whatsapp-hide(); } }
@@ -810,13 +808,13 @@ export component MainWindow inherits Window {
         if (n != 8) { root.ai-config-open = false; }
         let target = n == 2 ? 0 : (n == 3 || n == 4) ? 1 : n == 9 ? 5 : n;
         root.whatsapp-page-active(target == 16);
-        if (target != 16) { root.wa-forget-confirm = false; root.wa-permission-edit = false; root.wa-menu-open = false; }
+        if (target != 8) { root.wa-forget-confirm = false; }
         if (n == 9) { root.ws-tab = 2; }
         root.query = ""; root.filter = 0; root.tag-filter = ""; root.page = target; root.refresh();
     }
     public function open-agenda(f: int) {
         root.whatsapp-page-active(false);
-        root.wa-forget-confirm = false; root.wa-permission-edit = false; root.wa-menu-open = false;
+        root.wa-forget-confirm = false;
         root.query = ""; root.filter = f; root.tag-filter = ""; root.page = 1; root.refresh();
     }
     init => { C.dark = root.dark-theme; Palette.color-scheme = root.dark-theme ? ColorScheme.dark : ColorScheme.light; }
@@ -1591,15 +1589,7 @@ export component MainWindow inherits Window {
             if root.page == 16 : WhatsAppPage {
                 vertical-stretch: 1;
                 status: root.wa-status;
-                status-level: root.wa-status-level;
-                unread: root.wa-unread;
-                ram-label: root.wa-ram-label;
-                focus-mute: root.wa-focus-mute;
                 permission-pending: root.wa-permission-pending;
-                menu-open <=> root.wa-menu-open;
-                forget-confirm <=> root.wa-forget-confirm;
-                permission-edit <=> root.wa-permission-edit;
-                site-permission: root.wa-site-permission;
                 runtime-help: root.wa-runtime-help;
                 command(cmd) => { root.command(cmd); }
             }
@@ -1672,6 +1662,30 @@ export component MainWindow inherits Window {
                                             title: "Redam notifikasi saat Fokus";
                                             detail: "Tahan popup kartu Island saat timer kerja berjalan; badge pesan tetap diperbarui.";
                                             on: root.wa-focus-mute; clicked => { root.command("wa-toggle-focus-mute"); }
+                                        }
+                                        Rectangle { height: 1px; background: C.line; opacity: 0.65; }
+                                        T { text: "Izin situs"; font-weight: 600; color: C.ink; }
+                                        T { text: root.wa-site-permission; font-size: 11px; color: C.muted; }
+                                        HorizontalLayout {
+                                            spacing: 6px; alignment: start;
+                                            Btn { label: "Izinkan"; quiet: true; clicked => { root.command("wa-site-allow"); } }
+                                            Btn { label: "Tolak"; quiet: true; clicked => { root.command("wa-site-deny"); } }
+                                        }
+                                        Rectangle { height: 1px; background: C.line; opacity: 0.65; }
+                                        T { text: "Profil WhatsApp"; font-weight: 600; color: C.ink; }
+                                        HorizontalLayout {
+                                            spacing: 6px; alignment: start;
+                                            Btn { label: "Segarkan"; quiet: true; clicked => { root.command("wa-retry"); } }
+                                            Btn { label: "Putuskan profil"; danger: true; clicked => { root.wa-forget-confirm = true; } }
+                                        }
+                                        if root.wa-forget-confirm : VerticalLayout {
+                                            spacing: 6px;
+                                            T { text: "Hapus profil lokal WhatsApp? Kamu perlu memindai ulang kode QR."; color: C.coral; font-size: 11px; wrap: word-wrap; }
+                                            HorizontalLayout {
+                                                spacing: 6px; alignment: start;
+                                                Btn { label: "Batal"; quiet: true; clicked => { root.wa-forget-confirm = false; } }
+                                                Btn { label: "Hapus profil"; danger: true; clicked => { root.wa-forget-confirm = false; root.command("wa-forget"); } }
+                                            }
                                         }
                                     }
                                 }

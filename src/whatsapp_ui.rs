@@ -2,7 +2,7 @@
 use crate::{
     MainWindow, keylogger, native,
     store::{Result, Settings},
-    whatsapp::{CaptureKind, Host},
+    whatsapp::Host,
     whatsapp_queue::{Card, Queue},
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -152,7 +152,6 @@ pub struct WhatsAppUi {
     ram_checked_at: Instant,
     last_ram_mb: Option<u32>,
     unread: i32,
-    pending_captures: Vec<(CaptureKind, String)>,
     last_layout: Option<(i32, i32, i32, i32, bool, bool, bool)>,
     pub pending_click: Option<u64>,
     retry_at: Option<Instant>,
@@ -179,7 +178,6 @@ impl WhatsAppUi {
             ram_checked_at: now - RAM_POLL_INTERVAL,
             last_ram_mb: None,
             unread: 0,
-            pending_captures: Vec::new(),
             last_layout: None,
             pending_click: None,
             retry_at: None,
@@ -198,18 +196,6 @@ impl WhatsAppUi {
     #[cfg(feature = "ui-test")]
     pub fn set_simulated_unread(&mut self, n: i32) {
         self.unread = n;
-    }
-
-    pub fn take_captures(&mut self) -> Vec<(CaptureKind, String)> {
-        std::mem::take(&mut self.pending_captures)
-    }
-
-    pub fn request_capture(&mut self, kind: CaptureKind) {
-        if cfg!(feature = "ui-test") {
-            self.pending_captures.push((kind, String::new()));
-            return;
-        }
-        self.host.borrow().request_selection(kind);
     }
 
     pub fn clear_cards(&mut self) {
@@ -474,9 +460,6 @@ impl WhatsAppUi {
                 self.host.borrow_mut().remove(id, false, false);
             }
         }
-
-        let captures = std::mem::take(&mut self.host.borrow_mut().captures);
-        self.pending_captures.extend(captures);
 
         let host = self.host.borrow();
         let removed = self.queue.prune(now, |id| host.contains(id));

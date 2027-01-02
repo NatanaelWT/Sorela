@@ -296,18 +296,26 @@ export component IslandWindow inherits Window {
     // Fixed per-resolution slot widths so chat length, player state, date+year, and seconds never shift neighbors.
     property <length> tel-w: root.edge-w >= 1500px ? 468px : (root.edge-w >= 1200px ? 444px : (root.edge-w >= 1000px ? 370px : 300px));
     property <length> player-slot-w: root.edge-w >= 1440px ? 196px : (root.edge-w >= 1200px ? 150px : (root.edge-w >= 1000px ? 100px : 0px));
-    property <length> datetime-slot-w: root.edge-w >= 1600px ? 192px : (root.edge-w >= 1440px ? 188px : 186px);
+    property <length> datetime-slot-w: root.edge-w >= 1600px ? 180px : (root.edge-w >= 1440px ? 176px : 172px);
     property <length> notif-gap: 6px;
-    property <length> notif-slot-w: root.edge-w < 1200px ? 0px : root.edge-w < 1400px ?
-        min(190px, max(0px, root.edge-w - 199px - root.tel-w - root.player-slot-w - root.datetime-slot-w - 36px)) :
-        min(264px, max(0px, (root.edge-w - 199px - root.tel-w - root.player-slot-w - root.datetime-slot-w - 42px) / 2));
+    // The ordinary audio volume readout yields to a third notification.
+    property <length> notif-room-without-context: max(0px, root.edge-w - 199px - root.tel-w - root.datetime-slot-w - 36px);
+    property <bool> audio-yields: root.right-slot-kind == 2 && root.alert3-active && root.notif-room-without-context >= 312px;
+    property <bool> context-visible: root.edge-w >= 1000px && ((root.show-media && root.media-has-session) || (root.right-slot-text != "" && !root.audio-yields));
+    property <length> notif-room: max(0px, root.edge-w - 199px - root.tel-w - (root.context-visible ? root.player-slot-w : 0px) - root.datetime-slot-w - 36px);
+    property <int> notif-capacity: !root.context-visible && root.notif-room >= 312px ? 3 :
+        (root.notif-room >= 206px ? 2 : (root.notif-room >= 100px ? 1 : 0));
+    property <length> notif-slot-w: root.notif-capacity > 0 ?
+        min(240px, (root.notif-room - root.notif-gap * (root.notif-capacity - 1)) / root.notif-capacity) : 0px;
     out property <float> ai-button-hit-x: (ai-button.x + ai-button.width / 2) / 1px;
     out property <float> resource-hit-x: (tel.x + tel.width / 2) / 1px;
     property <length> notif-start: ai-button.x + ai-button.width + 11px;
     out property <float> alert-hit-x: (root.notif-start + root.notif-slot-w / 2) / 1px;
     out property <float> alert2-hit-x: (root.notif-start + root.notif-slot-w * 1.5 + root.notif-gap) / 1px;
+    out property <float> alert3-hit-x: (root.notif-start + root.notif-slot-w * 2.5 + root.notif-gap * 2) / 1px;
     out property <float> alert-close-x: (root.notif-start + root.notif-slot-w - 11.5px) / 1px;
     out property <float> alert2-close-x: (root.notif-start + root.notif-slot-w * 2 + root.notif-gap - 11.5px) / 1px;
+    out property <float> alert3-close-x: (root.notif-start + root.notif-slot-w * 3 + root.notif-gap * 2 - 11.5px) / 1px;
     out property <float> notif-pill-hit-x: (rw.x + rw.width - root.datetime-slot-w / 2) / 1px;
     property <length> center-x: max(8px, root.edge-w - root.notif-center-w - 8px);
 
@@ -349,6 +357,13 @@ export component IslandWindow inherits Window {
     in-out property <string> alert2-id;
     in-out property <int> alert2-kind;
     in-out property <float> alert2-progress: 1.0;
+    in-out property <bool> alert3-active;
+    in-out property <string> alert3-source;
+    in-out property <string> alert3-text;
+    in-out property <string> alert3-detail;
+    in-out property <string> alert3-id;
+    in-out property <int> alert3-kind;
+    in-out property <float> alert3-progress: 1.0;
     in-out property <bool> wa-hover-open;
     in-out property <int> wa-hover-slot: -1;
     in-out property <length> wa-hover-x: 590px;
@@ -489,7 +504,7 @@ export component IslandWindow inherits Window {
 
     callback open-main(int);
 
-    property <color> beacon-color: (root.alert-active || root.alert2-active) ? #f0b36a :
+    property <color> beacon-color: (root.alert-active || root.alert2-active || root.alert3-active) ? #f0b36a :
         root.focus-running ? (root.focus-target-reached ? #61c9b2 : #f0b36a) :
         (root.show-media && root.media-playing) ? #61c9b2 :
         root.audio-on ? (root.audio-all-muted ? #ee886f : #61c9b2) : #eaa552;
@@ -597,9 +612,11 @@ export component IslandWindow inherits Window {
                 clicked => { if root.ai-quick-open { root.close-ai(); } else { root.open-ai(); } }
             }
         }
-        // Two fixed side-by-side inline notification slots beside GPU (never shift or resize neighbors)
-        if root.notif-slot-w > 0px && (root.alert-active || root.alert2-active) : HorizontalLayout {
-            width: (root.alert-active ? root.notif-slot-w : 0px) + (root.alert2-active && root.edge-w >= 1400px ? root.notif-slot-w : 0px) + (root.alert-active && root.alert2-active && root.edge-w >= 1400px ? root.notif-gap : 0px);
+        // Show the newest threads first, with room for the player or contextual status.
+        if root.notif-capacity > 0 && root.alert-active : HorizontalLayout {
+            width: root.notif-slot-w +
+                (root.alert2-active && root.notif-capacity >= 2 ? root.notif-slot-w + root.notif-gap : 0px) +
+                (root.alert3-active && root.notif-capacity >= 3 ? root.notif-slot-w + root.notif-gap : 0px);
             height: 28px;
             horizontal-stretch: 0;
             spacing: root.notif-gap;
@@ -620,7 +637,7 @@ export component IslandWindow inherits Window {
                 hover-changed(inside) => { root.notif-hover(0, inside); }
             }
 
-            if root.alert2-active && root.edge-w >= 1400px : NotifSlot {
+            if root.alert2-active && root.notif-capacity >= 2 : NotifSlot {
                 width: root.notif-slot-w;
                 active: root.alert2-active;
                 kind: root.alert2-kind;
@@ -632,6 +649,19 @@ export component IslandWindow inherits Window {
                 clicked => { root.notif-cmd("open-slot:1"); }
                 close-clicked => { root.notif-cmd("close-slot:1"); }
                 hover-changed(inside) => { root.notif-hover(1, inside); }
+            }
+            if root.alert3-active && root.notif-capacity >= 3 : NotifSlot {
+                width: root.notif-slot-w;
+                active: root.alert3-active;
+                kind: root.alert3-kind;
+                source-kind: root.alert3-source;
+                text: root.alert3-text;
+                detail: root.alert3-detail;
+                progress: root.alert3-progress;
+                hover-active: root.wa-hover-open && root.wa-hover-slot == 2;
+                clicked => { root.notif-cmd("open-slot:2"); }
+                close-clicked => { root.notif-cmd("close-slot:2"); }
+                hover-changed(inside) => { root.notif-hover(2, inside); }
             }
         }
 
@@ -647,7 +677,7 @@ export component IslandWindow inherits Window {
 
             // Fixed player / contextual slot (media title and right-slot text share one fixed-width lane)
             Rectangle {
-                width: (root.show-media && root.media-has-session) || root.right-slot-text != "" ? root.player-slot-w : 0px; height: 20px; horizontal-stretch: 0; background: transparent; clip: true;
+                width: root.context-visible ? root.player-slot-w : 0px; height: 20px; horizontal-stretch: 0; background: transparent; clip: true;
                 if root.show-media && root.media-has-session : HorizontalLayout {
                     x: 0px; y: 0px; width: parent.width; height: parent.height;
                     spacing: 4px; cross-axis-alignment: center;
@@ -680,7 +710,7 @@ export component IslandWindow inherits Window {
                     }
                     GhostIcon { width: root.edge-w >= 1440px ? 19px : 17px; height: 19px; icon-size: 9px; horizontal-stretch: 0; glyph: @image-url("icons/next.svg"); clicked => { root.media-cmd("next"); } }
                 }
-                if !(root.show-media && root.media-has-session) && root.right-slot-text != "" : Rectangle {
+                if !(root.show-media && root.media-has-session) && root.right-slot-text != "" && !root.audio-yields : Rectangle {
                     x: parent.width - self.width; y: 0px; height: parent.height;
                     width: min(parent.width, rs-row.preferred-width + 12px);
                     border-radius: 5px;
@@ -747,13 +777,8 @@ export component IslandWindow inherits Window {
                 animate background { duration: 140ms; easing: ease-out; }
                 HorizontalLayout {
                     x: 0px; y: 0px; width: parent.width; height: parent.height;
-                    padding-left: 6px; padding-right: 6px;
-                    spacing: 5px; cross-axis-alignment: center; alignment: center;
-                    if root.notif-total-count > 0 : Rectangle {
-                        width: 5px; height: 5px; border-radius: 2.5px; horizontal-stretch: 0;
-                        background: root.notif-count-rem > 0 ? #f5a54a :
-                            (root.notif-count-wa > 0 ? #43ddbb : #60a5fa);
-                    }
+                    padding-left: 3px; padding-right: 3px;
+                    spacing: 3px; cross-axis-alignment: center; alignment: center;
                     Image {
                         width: 10px; height: 10px; horizontal-stretch: 0;
                         source: @image-url("icons/calendar.svg");

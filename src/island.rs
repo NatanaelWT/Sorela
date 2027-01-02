@@ -129,18 +129,23 @@ pub fn notif_zone_x(edge_w: f32) -> f32 {
     199.0 + island_telemetry_width(edge_w)
 }
 
-pub fn notif_slot_width(edge_w: f32) -> f32 {
-    if edge_w < 1200.0 { return 0.0; }
-    let player = if edge_w >= 1440.0 { 196.0 } else { 150.0 };
-    let date = if edge_w >= 1600.0 { 192.0 } else if edge_w >= 1440.0 { 188.0 } else { 186.0 };
-    let available = edge_w - notif_zone_x(edge_w) - player - date;
-    if edge_w < 1400.0 { (available - 36.0).clamp(0.0, 190.0) }
-    else { ((available - 42.0) / 2.0).clamp(0.0, 264.0) }
+pub fn notif_layout(edge_w: f32, context_visible: bool) -> (usize, f32) {
+    // Keep these dimensions in sync with the Island layout in Slint.
+    let player = if !context_visible { 0.0 } else if edge_w >= 1440.0 { 196.0 } else if edge_w >= 1200.0 { 150.0 } else { 100.0 };
+    let date = if edge_w >= 1600.0 { 180.0 } else if edge_w >= 1440.0 { 176.0 } else { 172.0 };
+    let room = (edge_w - notif_zone_x(edge_w) - player - date - 36.0).max(0.0);
+    let count = if !context_visible && room >= 312.0 { 3 }
+        else if room >= 206.0 { 2 }
+        else if room >= 100.0 { 1 } else { 0 };
+    let width = if count == 0 { 0.0 } else {
+        ((room - NOTIF_GAP * (count - 1) as f32) / count as f32).min(240.0)
+    };
+    (count, width)
 }
 
-pub fn notif_slot_bounds(edge_w: f32, slot: usize) -> (f32, f32) {
-    let w = notif_slot_width(edge_w);
-    (notif_zone_x(edge_w) + if slot == 1 { w + NOTIF_GAP } else { 0.0 }, w)
+pub fn notif_slot_bounds(edge_w: f32, slot: usize, context_visible: bool) -> (f32, f32) {
+    let (_, w) = notif_layout(edge_w, context_visible);
+    (notif_zone_x(edge_w) + slot as f32 * (w + NOTIF_GAP), w)
 }
 
 pub fn notif_center_x(edge_w: f32) -> f32 {
@@ -151,8 +156,8 @@ pub fn notif_hover_width(edge_w: f32) -> f32 {
     if edge_w >= 1440.0 { 344.0 } else { 320.0 }
 }
 
-pub fn compute_notif_hover_rect(edge_w: f32, slot: usize, pop_w: f32) -> (f32, f32) {
-    let (slot_x, _) = notif_slot_bounds(edge_w, slot);
+pub fn compute_notif_hover_rect(edge_w: f32, slot: usize, pop_w: f32, context_visible: bool) -> (f32, f32) {
+    let (slot_x, _) = notif_slot_bounds(edge_w, slot, context_visible);
     let max_x = (edge_w - pop_w - 8.0).max(8.0);
     (slot_x.clamp(8.0, max_x), pop_w)
 }
@@ -1403,12 +1408,14 @@ mod tests {
     #[test]
     fn bar_lanes_fit_common_display_widths() {
         for width in [800.0_f32, 1024.0, 1200.0, 1280.0, 1366.0, 1400.0, 1440.0, 1500.0, 1600.0, 1920.0, 2560.0] {
-            let player = if width >= 1440.0 { 196.0 } else if width >= 1200.0 { 150.0 } else if width >= 1000.0 { 100.0 } else { 0.0 };
-            let date = if width >= 1600.0 { 192.0 } else if width >= 1440.0 { 188.0 } else { 186.0 };
-            let count = if width >= 1400.0 { 2.0 } else if width >= 1200.0 { 1.0 } else { 0.0 };
-            let gap = if count == 2.0 { NOTIF_GAP } else { 0.0 };
-            let occupied = notif_zone_x(width) + notif_slot_width(width) * count + gap + player + date + 36.0;
-            assert!(occupied <= width, "width={width}, occupied={occupied}");
+            for context in [false, width >= 1000.0] {
+                let player = if !context { 0.0 } else if width >= 1440.0 { 196.0 } else if width >= 1200.0 { 150.0 } else { 100.0 };
+                let date = if width >= 1600.0 { 180.0 } else if width >= 1440.0 { 176.0 } else { 172.0 };
+                let (count, slot_w) = notif_layout(width, context);
+                let gap = NOTIF_GAP * count.saturating_sub(1) as f32;
+                let occupied = notif_zone_x(width) + slot_w * count as f32 + gap + player + date + 36.0;
+                assert!(occupied <= width, "width={width}, occupied={occupied}");
+            }
             let x = notif_center_x(width);
             assert!(x >= 8.0 && x + NOTIF_CENTER_W <= width - 8.0);
         }
@@ -1417,20 +1424,20 @@ mod tests {
     #[test]
     fn notif_hover_rect_aligns_and_clamps() {
         let mon = Area::new(0, 0, 1440, 900);
-        let (x0, w0) = notif_slot_bounds(1440.0, 0);
-        let (x1, w1) = notif_slot_bounds(1440.0, 1);
-        assert_eq!((x0, w0), (643.0, 185.5));
-        assert_eq!((x1, w1), (834.5, 185.5));
-        assert_eq!(notif_slot_width(1280.0), 190.0);
-        assert_eq!(notif_slot_width(1600.0), 251.5);
+        let (x0, w0) = notif_slot_bounds(1440.0, 0, true);
+        let (x1, w1) = notif_slot_bounds(1440.0, 1, true);
+        assert_eq!((x0, w0), (643.0, 191.5));
+        assert_eq!((x1, w1), (840.5, 191.5));
+        assert_eq!(notif_layout(1280.0, false), (3, 139.0));
+        assert_eq!(notif_layout(1600.0, false), (3, 235.0));
         assert_eq!(notif_center_x(1440.0), 972.0);
-        let (px0, pw0) = compute_notif_hover_rect(1440.0, 0, 344.0);
-        let (px1, pw1) = compute_notif_hover_rect(1440.0, 1, 344.0);
+        let (px0, pw0) = compute_notif_hover_rect(1440.0, 0, 344.0, true);
+        let (px1, pw1) = compute_notif_hover_rect(1440.0, 1, 344.0, true);
         assert_eq!((px0, pw0), (643.0, 344.0));
-        assert_eq!((px1, pw1), (834.5, 344.0));
+        assert_eq!((px1, pw1), (840.5, 344.0));
         let (_, _, _, _, rel_x, rel_w, _) =
             compute_notch_geometry_at(mon, pw1, 140.0, 28.0, 1.0, 0, Some(px1));
-        assert_eq!((rel_x, rel_w), (835, 344));
+        assert_eq!((rel_x, rel_w), (841, 344));
         let (h_short, scroll_short) = estimate_preview_height("Halo", 344.0);
         assert!(!scroll_short && h_short >= 104.0);
         let (h_two, scroll_two) = estimate_preview_height(

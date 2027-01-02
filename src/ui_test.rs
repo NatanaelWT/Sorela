@@ -972,15 +972,12 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
             }
             80 => {
                 assert_eq!(ui.get_page(), 16);
-                assert!((ui.get_wa_top() - 74.0).abs() < 1.0, "wa-top={}", ui.get_wa_top());
+                assert!((ui.get_wa_top() - 40.0).abs() < 1.0, "wa-top={}", ui.get_wa_top());
                 assert!(ui.get_wa_width() > 900.0 && ui.get_wa_height() > 550.0);
                 snapshot(&ui, "whatsapp-page-native-dark");
-                ui.set_wa_menu_open(true);
             }
             81 => {
-                assert!((ui.get_wa_top() - 108.0).abs() < 1.0, "wa-top-menu={}", ui.get_wa_top());
-                snapshot(&ui, "whatsapp-page-menu-dark");
-                ui.set_wa_menu_open(false);
+                assert!((ui.get_wa_top() - 40.0).abs() < 1.0, "wa-top={}", ui.get_wa_top());
                 ui.set_wa_permission_pending(true);
             }
             82 => {
