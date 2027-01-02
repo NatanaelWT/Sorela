@@ -58,6 +58,10 @@ pub fn format_id_short_date(weekday_mon0: u32, day: u32, month1: u32) -> String 
     format!("{wd}, {day} {mo}")
 }
 
+pub fn format_id_short_date_year(weekday_mon0: u32, day: u32, month1: u32, year: i32) -> String {
+    format!("{} {year}", format_id_short_date(weekday_mon0, day, month1))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn resolve_right_slot(
     reminder_text: Option<&str>,
@@ -110,24 +114,38 @@ pub fn resolve_right_slot(
     }
 }
 
-/// Left fixed zone width in `ui/island.slint` (`8 + 122 + 5 + 1 + 5 + 468 + 5`).
-pub const NOTIF_ZONE_X: f32 = 614.0;
+/// Notification Center drawer logical size (`Mode 3`).
+pub const NOTIF_CENTER_W: f32 = 460.0;
+pub const NOTIF_CENTER_H: f32 = 384.0;
 pub const NOTIF_GAP: f32 = 6.0;
 
+// Keep these dimensions in sync with the fixed bar lanes in ui/island.slint.
+pub fn island_telemetry_width(edge_w: f32) -> f32 {
+    if edge_w >= 1500.0 { 468.0 } else if edge_w >= 1200.0 { 444.0 } else if edge_w >= 1000.0 { 370.0 } else { 300.0 }
+}
+
+pub fn notif_zone_x(edge_w: f32) -> f32 {
+    // Padding, timer, divider, telemetry, assistant button and notification button.
+    229.0 + island_telemetry_width(edge_w)
+}
+
 pub fn notif_slot_width(edge_w: f32) -> f32 {
-    if edge_w >= 1600.0 {
-        264.0
-    } else if edge_w >= 1440.0 {
-        204.0
-    } else {
-        ((edge_w - 996.0).max(0.0)) / 2.0
-    }
+    if edge_w < 1200.0 { return 0.0; }
+    let player = if edge_w >= 1440.0 { 196.0 } else { 150.0 };
+    let date = if edge_w >= 1600.0 { 192.0 } else if edge_w >= 1440.0 { 188.0 } else { 186.0 };
+    let available = edge_w - notif_zone_x(edge_w) - player - date;
+    if edge_w < 1400.0 { (available - 36.0).clamp(0.0, 190.0) }
+    else { ((available - 42.0) / 2.0).clamp(0.0, 264.0) }
 }
 
 pub fn notif_slot_bounds(edge_w: f32, slot: usize) -> (f32, f32) {
     let w = notif_slot_width(edge_w);
-    let x = NOTIF_ZONE_X + if slot == 1 { w + NOTIF_GAP } else { 0.0 };
-    (x, w)
+    (notif_zone_x(edge_w) + if slot == 1 { w + NOTIF_GAP } else { 0.0 }, w)
+}
+
+pub fn notif_center_x(edge_w: f32) -> f32 {
+    let bell_x = 193.0 + island_telemetry_width(edge_w);
+    (bell_x - 200.0).clamp(8.0, (edge_w - NOTIF_CENTER_W - 8.0).max(8.0))
 }
 
 pub fn notif_hover_width(edge_w: f32) -> f32 {
@@ -176,7 +194,7 @@ pub fn compute_notch_geometry_at(
     let win_w = full.w.max(80);
     let win_h = (logical_h * scale).round().max(4.0) as i32;
     let off = (top_offset_logical.clamp(0, 48) as f32 * scale).round() as i32;
-    let bar_h = (bar_h_logical * scale).round().max(4.0) as i32;
+    let bar_h = (bar_h_logical * scale).round().max(0.0) as i32;
     let pill_w = (pill_logical_w * scale).round().max(80.0).min(win_w as f32) as i32;
     let pill_x_rel = match pill_logical_x {
         Some(px) => (px * scale)
@@ -260,8 +278,14 @@ pub fn monitor_logical_height(_monitor_index: i32) -> f32 { 720.0 }
 #[cfg(feature = "ui-test")]
 pub fn restore_foreground(_hwnd: usize) {}
 #[cfg(feature = "ui-test")]
+static TEST_MONITOR_WIDTH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1280);
+#[cfg(feature = "ui-test")]
+pub fn set_test_monitor_width(width: u32) {
+    TEST_MONITOR_WIDTH.store(width, std::sync::atomic::Ordering::Relaxed);
+}
+#[cfg(feature = "ui-test")]
 pub fn monitor_logical_width(_monitor_index: i32) -> f32 {
-    1280.0
+    TEST_MONITOR_WIDTH.load(std::sync::atomic::Ordering::Relaxed) as f32
 }
 
 #[cfg(feature = "ui-test")]
@@ -477,7 +501,7 @@ mod win {
         };
         let dpi = unsafe { GetDpiForWindow(hwnd).max(96) as f32 };
         let scale = (dpi / 96.0).clamp(0.75, 4.0);
-        let bar_h = (bar_h_logical * scale).round().max(4.0) as i32;
+        let bar_h = (bar_h_logical * scale).round().max(0.0) as i32;
         let rect_sig = (full.x, full.y, full.w, bar_h);
         let cur_hwnd = hwnd as usize;
         let same_rect = APPBAR_RECT.lock().is_ok_and(|g| *g == rect_sig);
@@ -1310,6 +1334,7 @@ mod tests {
     fn right_slot_priority_and_date_formatting() {
         assert_eq!(format_id_short_date(1, 29, 12), "Sel, 29 Des");
         assert_eq!(format_id_short_date(6, 1, 5), "Min, 1 Mei");
+        assert_eq!(format_id_short_date_year(5, 2, 1, 2027), "Sab, 2 Jan 2027");
 
         // 1. Reminder takes highest priority over audio, ambient, pinned, date
         assert_eq!(
@@ -1377,19 +1402,36 @@ mod tests {
     }
 
     #[test]
+    fn bar_lanes_fit_common_display_widths() {
+        for width in [800.0_f32, 1024.0, 1200.0, 1280.0, 1366.0, 1400.0, 1440.0, 1500.0, 1600.0, 1920.0, 2560.0] {
+            let player = if width >= 1440.0 { 196.0 } else if width >= 1200.0 { 150.0 } else if width >= 1000.0 { 100.0 } else { 0.0 };
+            let date = if width >= 1600.0 { 192.0 } else if width >= 1440.0 { 188.0 } else { 186.0 };
+            let count = if width >= 1400.0 { 2.0 } else if width >= 1200.0 { 1.0 } else { 0.0 };
+            let gap = if count == 2.0 { NOTIF_GAP } else { 0.0 };
+            let occupied = notif_zone_x(width) + notif_slot_width(width) * count + gap + player + date + 36.0;
+            assert!(occupied <= width, "width={width}, occupied={occupied}");
+            let x = notif_center_x(width);
+            assert!(x >= 8.0 && x + NOTIF_CENTER_W <= width - 8.0);
+        }
+    }
+
+    #[test]
     fn notif_hover_rect_aligns_and_clamps() {
         let mon = Area::new(0, 0, 1440, 900);
         let (x0, w0) = notif_slot_bounds(1440.0, 0);
         let (x1, w1) = notif_slot_bounds(1440.0, 1);
-        assert_eq!((x0, w0), (614.0, 204.0));
-        assert_eq!((x1, w1), (824.0, 204.0));
+        assert_eq!((x0, w0), (673.0, 170.5));
+        assert_eq!((x1, w1), (849.5, 170.5));
+        assert_eq!(notif_slot_width(1280.0), 190.0);
+        assert_eq!(notif_slot_width(1600.0), 236.5);
+        assert_eq!(notif_center_x(1440.0), 437.0);
         let (px0, pw0) = compute_notif_hover_rect(1440.0, 0, 344.0);
         let (px1, pw1) = compute_notif_hover_rect(1440.0, 1, 344.0);
-        assert_eq!((px0, pw0), (614.0, 344.0));
-        assert_eq!((px1, pw1), (824.0, 344.0));
+        assert_eq!((px0, pw0), (673.0, 344.0));
+        assert_eq!((px1, pw1), (849.5, 344.0));
         let (_, _, _, _, rel_x, rel_w, _) =
             compute_notch_geometry_at(mon, pw1, 140.0, 28.0, 1.0, 0, Some(px1));
-        assert_eq!((rel_x, rel_w), (824, 344));
+        assert_eq!((rel_x, rel_w), (850, 344));
         let (h_short, scroll_short) = estimate_preview_height("Halo", 344.0);
         assert!(!scroll_short && h_short >= 104.0);
         let (h_two, scroll_two) = estimate_preview_height(

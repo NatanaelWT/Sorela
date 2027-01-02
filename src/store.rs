@@ -341,7 +341,21 @@ impl Store {
                 mode INTEGER NOT NULL DEFAULT 0,
                 ts INTEGER NOT NULL
             );
-            CREATE INDEX IF NOT EXISTS ai_msg_ses ON ai_messages(session_id, id);",
+            CREATE INDEX IF NOT EXISTS ai_msg_ses ON ai_messages(session_id, id);
+            CREATE TABLE IF NOT EXISTS notifications(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source TEXT NOT NULL,
+                thread_key TEXT NOT NULL,
+                title TEXT NOT NULL,
+                body TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                time_label TEXT NOT NULL,
+                action_kind TEXT NOT NULL DEFAULT '',
+                action_payload TEXT NOT NULL DEFAULT '',
+                dismissed INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS notif_active_ts ON notifications(dismissed, created_at DESC, id DESC);
+            CREATE INDEX IF NOT EXISTS notif_thread ON notifications(source, thread_key, dismissed, id DESC);",
         )?;
         // Non-destructive column migration for pre-v0.4 and pre-unified-agenda databases.
         let mut cols = Vec::new();
@@ -1510,6 +1524,121 @@ impl Store {
         self.0.execute("DELETE FROM ai_messages WHERE id=?", [msg_id])?;
         Ok(())
     }
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_notification(
+        &self,
+        source: &str,
+        thread_key: &str,
+        title: &str,
+        body: &str,
+        created_at: i64,
+        time_label: &str,
+        action_kind: &str,
+        action_payload: &str,
+        dedup: bool,
+    ) -> Result<i32> {
+        let src = source.trim();
+        let tkey = thread_key.trim();
+        if dedup {
+            let existing: Option<i32> = self
+                .0
+                .query_row(
+                    "SELECT id FROM notifications WHERE source=? AND thread_key=? AND dismissed=0 ORDER BY id DESC LIMIT 1",
+                    params![src, tkey],
+                    |r| r.get(0),
+                )
+                .ok();
+            if let Some(id) = existing {
+                self.0.execute(
+                    "UPDATE notifications SET title=?, body=?, created_at=?, time_label=?, action_kind=?, action_payload=? WHERE id=?",
+                    params![title, body, created_at, time_label, action_kind, action_payload, id],
+                )?;
+                return Ok(id);
+            }
+        }
+        self.0.execute(
+            "INSERT INTO notifications(source,thread_key,title,body,created_at,time_label,action_kind,action_payload,dismissed)
+             VALUES(?,?,?,?,?,?,?,?,0)",
+            params![src, tkey, title, body, created_at, time_label, action_kind, action_payload],
+        )?;
+        Ok(self.0.last_insert_rowid() as i32)
+    }
+    pub fn active_notifications(&self, limit: usize) -> Result<Vec<NotifRow>> {
+        let lim = limit.clamp(1, 500) as i64;
+        let mut stmt = self.0.prepare(
+            "SELECT id, source, thread_key, title, body, created_at, time_label, action_kind, action_payload
+             FROM notifications WHERE dismissed=0 ORDER BY created_at DESC, id DESC LIMIT ?",
+        )?;
+        let rows = stmt.query_map([lim], |r| {
+            Ok(NotifRow {
+                id: r.get(0)?,
+                source: r.get(1)?,
+                thread_key: r.get(2)?,
+                title: r.get(3)?,
+                body: r.get(4)?,
+                created_at: r.get(5)?,
+                time_label: r.get(6)?,
+                action_kind: r.get(7)?,
+                action_payload: r.get(8)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+    pub fn dismiss_notification(&self, id: i32) -> Result<Option<(String, String)>> {
+        let prev: Option<(String, String)> = self
+            .0
+            .query_row(
+                "SELECT source, action_payload FROM notifications WHERE id=? AND dismissed=0",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok();
+        self.0
+            .execute("UPDATE notifications SET dismissed=1 WHERE id=?", [id])?;
+        Ok(prev)
+    }
+    pub fn dismiss_notification_thread(
+        &self,
+        source: &str,
+        thread_key: &str,
+    ) -> Result<Vec<String>> {
+        let mut stmt = self.0.prepare(
+            "SELECT action_payload FROM notifications WHERE source=? AND thread_key=? AND dismissed=0",
+        )?;
+        let payloads: Vec<String> = stmt
+            .query_map(params![source, thread_key], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        drop(stmt);
+        self.0.execute(
+            "UPDATE notifications SET dismissed=1 WHERE source=? AND thread_key=? AND dismissed=0",
+            params![source, thread_key],
+        )?;
+        Ok(payloads)
+    }
+    pub fn clear_notifications(&self) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.0.prepare(
+            "SELECT source, action_payload FROM notifications WHERE dismissed=0",
+        )?;
+        let rows: Vec<(String, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        drop(stmt);
+        self.0
+            .execute("UPDATE notifications SET dismissed=1 WHERE dismissed=0", [])?;
+        Ok(rows)
+    }
+    pub fn purge_whatsapp_notifications(&self) -> Result<()> {
+        self.0
+            .execute("DELETE FROM notifications WHERE source='whatsapp'", [])?;
+        Ok(())
+    }
+    pub fn clear_notification_action_by_payload(&self, source: &str, payload: &str) -> Result<()> {
+        self.0.execute(
+            "UPDATE notifications SET action_payload='' WHERE source=? AND action_payload=?",
+            params![source, payload],
+        )?;
+        Ok(())
+    }
     pub fn due(&self, now: i64) -> Result<Vec<(i32, String, i32, i64)>> {
         let mut stmt = self.0.prepare(
             "SELECT id,title,repeat,due FROM entries WHERE kind IN (1,3,4) AND (kind=4 OR remind=1) AND done=0 AND due>0 AND due<=? ORDER BY due",
@@ -1850,6 +1979,19 @@ pub fn local_time(secs: i64, fmt: &str) -> String {
         .single()
         .map(|x| x.format(fmt).to_string())
         .unwrap_or_default()
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NotifRow {
+    pub id: i32,
+    pub source: String,
+    pub thread_key: String,
+    pub title: String,
+    pub body: String,
+    pub created_at: i64,
+    pub time_label: String,
+    pub action_kind: String,
+    pub action_payload: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -2517,6 +2659,77 @@ mod tests {
         assert_eq!(db.ai_messages(sid)?.len(), 1);
         db.delete_ai_session(sid)?;
         assert!(db.ai_sessions()?.is_empty());
+
+        // Persistent notifications CRUD + dedup + thread dismiss + purge WA
+        let n1 = db.insert_notification(
+            "whatsapp",
+            "wa:budi",
+            "Budi",
+            "Halo 1",
+            100,
+            "10:00:01",
+            "wa-open",
+            "11",
+            false,
+        )?;
+        let n2 = db.insert_notification(
+            "whatsapp",
+            "wa:budi",
+            "Budi",
+            "Halo 2",
+            105,
+            "10:00:06",
+            "wa-open",
+            "12",
+            false,
+        )?;
+        assert_ne!(n1, n2);
+        let w1 = db.insert_notification(
+            "window",
+            "window:notice",
+            "Jendela disematkan",
+            "",
+            110,
+            "10:00:11",
+            "open-page",
+            "9",
+            true,
+        )?;
+        let w2 = db.insert_notification(
+            "window",
+            "window:notice",
+            "Sematan dilepas",
+            "",
+            115,
+            "10:00:16",
+            "open-page",
+            "9",
+            true,
+        )?;
+        assert_eq!(w1, w2);
+        let rows = db.active_notifications(50)?;
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].title, "Sematan dilepas");
+        db.clear_notification_action_by_payload("whatsapp", "11")?;
+        assert_eq!(
+            db.active_notifications(50)?
+                .iter()
+                .find(|r| r.id == n1)
+                .unwrap()
+                .action_payload,
+            ""
+        );
+        let dismissed_payloads = db.dismiss_notification_thread("whatsapp", "wa:budi")?;
+        assert_eq!(dismissed_payloads.len(), 2);
+        assert_eq!(db.active_notifications(50)?.len(), 1);
+        let cleared = db.clear_notifications()?;
+        assert_eq!(cleared.len(), 1);
+        assert!(db.active_notifications(50)?.is_empty());
+        db.insert_notification("whatsapp", "wa:ani", "Ani", "Hai", 120, "10:01:00", "wa-open", "13", false)?;
+        db.purge_whatsapp_notifications()?;
+        let mut cnt_stmt = db.0.prepare("SELECT COUNT(*) FROM notifications WHERE source='whatsapp'")?;
+        let wa_cnt: i64 = cnt_stmt.query_row([], |r| r.get(0))?;
+        assert_eq!(wa_cnt, 0);
         Ok(())
     }
 }

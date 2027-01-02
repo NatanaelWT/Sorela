@@ -1,7 +1,7 @@
 [package]
 name = "sorela"
 default-run = "sorela"
-version = "0.38.0"
+version = "0.38.1"
 edition = "2024"
 description = "Sorela - sela tenang untuk fokus, jendela, dan suara"
 build = "build.rs"

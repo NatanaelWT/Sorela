@@ -5,6 +5,43 @@ import { ScrollView } from "std-widgets.slint";
 // Live CPU/RAM/Disk/WiFi-LAN/GPU telemetry with inline micro-bars + single clean Sekarang panel.
 export struct IslandTask { id: int, title: string, done: bool }
 export struct IslandWorkspace { id: int, name: string }
+export struct IslandHoverMsg { id: int, text: string, time-label: string }
+export struct IslandNotifItem {
+    id: int,
+    source: string,
+    thread-key: string,
+    title: string,
+    body: string,
+    time-label: string,
+    count: int,
+    hidden-count: int,
+    expanded: bool,
+    action-kind: string,
+    action-payload: string,
+    messages: [IslandHoverMsg],
+}
+
+component NotifGlyph inherits Image {
+    in property <string> source-kind;
+    in property <length> size: 11px;
+    width: size; height: size;
+    horizontal-stretch: 0;
+    source: source-kind == "whatsapp" ? @image-url("icons/whatsapp.svg") :
+        source-kind == "reminder" ? @image-url("icons/bell.svg") :
+        source-kind == "focus" ? @image-url("icons/focus.svg") :
+        source-kind == "window" ? @image-url("icons/pin.svg") :
+        source-kind == "update" ? @image-url("icons/spark.svg") :
+        source-kind == "disk" ? @image-url("icons/disk.svg") :
+        source-kind == "ai" ? @image-url("icons/spark.svg") :
+        @image-url("icons/bell.svg");
+    colorize: source-kind == "whatsapp" ? #43ddbb :
+        source-kind == "reminder" ? #f5a54a :
+        source-kind == "focus" ? #61c9b2 :
+        source-kind == "window" ? #a78bfa :
+        source-kind == "update" ? #60a5fa :
+        source-kind == "disk" ? #60a5fa :
+        source-kind == "ai" ? #2dd4b4 : #94a3b8;
+}
 
 component EqBars inherits HorizontalLayout {
     in property <float> b0: 0.35;
@@ -102,49 +139,6 @@ component GhostIcon inherits Rectangle {
     t := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
-component SoftBtn inherits Rectangle {
-    in property <string> label;
-    in property <image> glyph;
-    in property <bool> white-fill;
-    in property <bool> accent;
-    in property <bool> primary;
-    in property <bool> subtle;
-    in property <length> icon-size: 12px;
-    in property <length> text-size: 11px;
-    in property <bool> has-icon: glyph.width > 0;
-    in property <length> fixed-w: 0px;
-    callback clicked();
-    height: 26px;
-    width: fixed-w > 0px ? fixed-w : (label == "" ? self.height : row.preferred-width + 18px);
-    horizontal-stretch: 0;
-    border-radius: label == "" ? self.height / 2 : 7px;
-    background: white-fill ? (t.pressed ? #dcdfde : (t.has-hover ? #ffffff : #eff2f1)) :
-        accent ? (t.pressed ? #dc9644 : (t.has-hover ? #f7c788 : #eda957)) :
-        primary ? (t.pressed ? #1a6356 : (t.has-hover ? #2b9482 : #207667)) :
-        subtle ? (t.pressed ? #121516 : (t.has-hover ? #252a2c : #171b1c)) :
-        t.pressed ? #111415 : (t.has-hover ? #24292a : #151819);
-    animate background { duration: 140ms; easing: ease-out; }
-    row := HorizontalLayout {
-        x: 0px; y: 0px; width: parent.width; height: parent.height;
-        spacing: 5px; cross-axis-alignment: center; alignment: center;
-        if root.has-icon : Image {
-            width: root.icon-size; height: root.icon-size; source: root.glyph;
-            colorize: (white-fill || accent) ? #0e1011 :
-                primary ? #fffefb : #e4e7e5;
-        }
-        if root.label != "" : Text {
-            text: root.label;
-            font-size: root.text-size;
-            font-weight: 600;
-            color: (white-fill || accent) ? #0e1011 :
-                primary ? #fffefb : #e6e9e7;
-            vertical-alignment: center;
-            overflow: elide;
-        }
-    }
-    t := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
-}
-
 component MiniMetric inherits Rectangle {
     in property <string> label;
     in property <string> value;
@@ -193,57 +187,10 @@ component MiniMetric inherits Rectangle {
     }
 }
 
-component PerfCell inherits Rectangle {
-    in property <string> label;
-    in property <string> value;
-    in property <float> ratio;
-    in property <int> pct: -1;
-    in property <bool> net;
-    in property <bool> active-net;
-    in property <color> accent: #4eb9a2;
-    horizontal-stretch: net ? 1.5 : 1.0;
-    height: 36px;
-    border-radius: 8px;
-    background: #121617;
-
-    VerticalLayout {
-        x: 8px; y: 5px; width: parent.width - 16px; height: parent.height - 10px;
-        spacing: 4px; alignment: center;
-        HorizontalLayout {
-            spacing: 4px; cross-axis-alignment: center;
-            Rectangle {
-                width: 4px; height: 4px; border-radius: 2px;
-                background: root.accent;
-                opacity: (net && !active-net) ? 0.45 : 1.0;
-            }
-            Text {
-                text: root.label; font-size: 8.5px; font-weight: 700; letter-spacing: 0.4px;
-                color: #7c8481; horizontal-stretch: 1;
-            }
-            Text {
-                text: root.value;
-                font-family: "Cascadia Mono"; font-size: 10px; font-weight: 650;
-                color: pct >= 90 ? #ee886f : #f4f6f5;
-                animate color { duration: 300ms; easing: ease-in-out; }
-            }
-        }
-        Rectangle {
-            height: 3px; border-radius: 1.5px; background: #1e2425; clip: true;
-            Rectangle {
-                x: 0px; y: 0px; height: parent.height; border-radius: 1.5px;
-                width: parent.width * max(net ? (active-net ? 0.14 : 0.06) : 0.03, min(1.0, root.ratio));
-                background: pct >= 90 ? #ee886f : root.accent;
-                opacity: (net && !active-net) ? 0.4 : 1.0;
-                animate width { duration: 480ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-                animate background { duration: 320ms; easing: ease-in-out; }
-            }
-        }
-    }
-}
-
 component NotifSlot inherits Rectangle {
     in property <bool> active;
     in property <int> kind;
+    in property <string> source-kind;
     in property <string> text;
     in property <string> detail;
     in property <float> progress: 1.0;
@@ -253,18 +200,30 @@ component NotifSlot inherits Rectangle {
     callback hover-changed(bool);
 
     property <bool> body-hovered;
-    property <color> a-color: root.kind == 3 || root.kind == 4 ? #2dd4b4 :
-        (root.kind == 2 ? #60a5fa : #f5a54a);
+    property <string> eff-src: root.source-kind != "" ? root.source-kind :
+        (root.kind == 4 ? "whatsapp" :
+        (root.kind == 1 ? "reminder" :
+        (root.kind == 2 ? "update" : "system")));
+    property <color> a-color: root.eff-src == "whatsapp" ? #2dd4b4 :
+        (root.eff-src == "reminder" ? #f5a54a :
+        (root.eff-src == "focus" ? #61c9b2 :
+        (root.eff-src == "window" ? #a78bfa :
+        (root.eff-src == "update" || root.eff-src == "disk" ? #60a5fa :
+        (root.eff-src == "ai" ? #2dd4b4 : #94a3b8)))));
+    property <color> t-color: root.eff-src == "whatsapp" ? #dff5ef :
+        (root.eff-src == "reminder" ? #f6e1c4 :
+        (root.eff-src == "window" ? #e6ddff :
+        (root.eff-src == "update" || root.eff-src == "disk" ? #cfe3ff : #d5ebe5)));
 
     height: 28px;
     horizontal-stretch: 0;
-    background: root.active && root.kind == 4 && (root.hover-active || root.body-hovered) ? #0f1d1a : transparent;
+    background: root.active && (root.hover-active || root.body-hovered) ? #0f1d1a : transparent;
     animate background { duration: 140ms; easing: ease-out; }
     clip: true;
 
     if root.active : HorizontalLayout {
         x: 0px; y: 0px; width: parent.width; height: 27px;
-        padding-left: 2px; padding-right: root.kind == 4 ? 4px : 4px;
+        padding-left: 2px; padding-right: 3px;
         spacing: 4px; cross-axis-alignment: center;
         Rectangle { width: 1px; height: 12px; background: #262e30; horizontal-stretch: 0; }
         body := Rectangle {
@@ -274,24 +233,13 @@ component NotifSlot inherits Rectangle {
             background: transparent;
             HorizontalLayout {
                 x: 1px; y: 0px; width: parent.width - 1px; height: parent.height;
-                spacing: 5px; cross-axis-alignment: center;
-                if root.kind == 4 : Image {
-                    width: 11px; height: 11px; horizontal-stretch: 0;
-                    source: @image-url("icons/whatsapp.svg"); colorize: #43ddbb;
-                }
-                if root.kind != 4 : Rectangle {
-                    width: 5px; height: 5px; border-radius: 2.5px; horizontal-stretch: 0;
-                    background: root.a-color;
-                }
+                spacing: 4px; cross-axis-alignment: center;
+                NotifGlyph { source-kind: root.eff-src; size: 11px; }
                 Text {
-                    text: root.kind == 4 && root.detail != ""
-                        ? (root.text + " · " + root.detail)
-                        : root.text;
+                    text: root.detail != "" ? (root.text + " · " + root.detail) : root.text;
                     font-size: 10.5px;
                     font-weight: 560;
-                    color: root.kind == 4 ? #dff5ef :
-                        (root.kind == 2 ? #cfe3ff :
-                        (root.kind == 3 ? #cdeee6 : #f6e1c4));
+                    color: root.t-color;
                     horizontal-stretch: 1;
                     min-width: 0px;
                     vertical-alignment: center;
@@ -303,14 +251,12 @@ component NotifSlot inherits Rectangle {
                 clicked => { root.clicked(); }
                 changed has-hover => {
                     root.body-hovered = self.has-hover;
-                    if root.kind == 4 {
-                        root.hover-changed(self.has-hover);
-                    }
+                    root.hover-changed(self.has-hover);
                 }
             }
         }
-        if root.kind == 4 : Rectangle {
-            width: 18px; height: 18px; horizontal-stretch: 0;
+        Rectangle {
+            width: 17px; height: 17px; horizontal-stretch: 0;
             border-radius: 4px;
             background: cls-t.has-hover ? #213d36 : transparent;
             animate background { duration: 120ms; easing: ease-out; }
@@ -329,9 +275,9 @@ component NotifSlot inherits Rectangle {
 
     if root.active : Rectangle {
         x: 7px; y: 26px; height: 1.5px;
-        width: max(0px, parent.width - 11px) * (root.kind == 4 ? 1.0 : max(0.0, min(1.0, root.progress)));
+        width: max(0px, parent.width - 10px);
         background: root.a-color;
-        opacity: root.kind == 4 ? (root.hover-active || root.body-hovered ? 0.96 : 0.58) : 0.78;
+        opacity: (root.hover-active || root.body-hovered) ? 0.96 : 0.62;
         animate opacity { duration: 140ms; easing: ease-out; }
     }
 }
@@ -342,25 +288,34 @@ export component IslandWindow inherits Window {
     always-on-top: true;
     background: #070809;
     width: root.edge-w;
-    height: root.ai-quick-open ? root.ai-height : root.mode == 2 ? 292px : (root.wa-hover-open ? (28px + root.wa-hover-h) : 28px);
+    height: root.ai-quick-open ? root.ai-height : root.mode == 3 ? (28px + root.notif-center-h) : (root.wa-hover-open ? (28px + root.wa-hover-h) : 28px);
     property <length> bar-h: root.ai-standalone ? 0px : 28px;
     property <length> pill-w: 468px;
-    // Fixed per-resolution slot widths so chat length, WPM, unread count, and player state never shift neighbors.
-    property <length> wa-slot-w: root.edge-w >= 1440px ? 48px : 46px;
-    property <length> wpm-slot-w: root.edge-w >= 1440px ? 68px : 66px;
-    property <length> player-slot-w: root.edge-w >= 1600px ? 210px : (root.edge-w >= 1440px ? 196px : 166px);
-    property <length> clock-slot-w: 38px;
+    property <length> notif-center-w: 460px;
+    property <length> notif-center-h: 384px;
+    // Fixed per-resolution slot widths so chat length, player state, date+year, and seconds never shift neighbors.
+    property <length> tel-w: root.edge-w >= 1500px ? 468px : (root.edge-w >= 1200px ? 444px : (root.edge-w >= 1000px ? 370px : 300px));
+    property <length> player-slot-w: root.edge-w >= 1440px ? 196px : (root.edge-w >= 1200px ? 150px : (root.edge-w >= 1000px ? 100px : 0px));
+    property <length> datetime-slot-w: root.edge-w >= 1600px ? 192px : (root.edge-w >= 1440px ? 188px : 186px);
     property <length> notif-gap: 6px;
-    property <length> notif-slot-w: root.edge-w >= 1600px ? 264px :
-        (root.edge-w >= 1440px ? 204px : max(0px, (root.edge-w - 996px) / 2));
-    out property <float> alert-hit-x: (tel.x + tel.width + 29px) / 1px;
-    out property <float> alert2-hit-x: (tel.x + tel.width + 29px + root.notif-slot-w + root.notif-gap) / 1px;
-    out property <float> alert-close-x: (tel.x + tel.width + 5px + root.notif-slot-w - 13px) / 1px;
-    out property <float> alert2-close-x: (tel.x + tel.width + 5px + root.notif-slot-w + root.notif-gap + root.notif-slot-w - 13px) / 1px;
+    property <length> notif-slot-w: root.edge-w < 1200px ? 0px : root.edge-w < 1400px ?
+        min(190px, max(0px, root.edge-w - 229px - root.tel-w - root.player-slot-w - root.datetime-slot-w - 36px)) :
+        min(264px, max(0px, (root.edge-w - 229px - root.tel-w - root.player-slot-w - root.datetime-slot-w - 42px) / 2));
+    out property <float> ai-button-hit-x: (ai-button.x + ai-button.width / 2) / 1px;
+    out property <float> bell-button-hit-x: (bell-button.x + bell-button.width / 2) / 1px;
+    out property <float> resource-hit-x: (tel.x + tel.width / 2) / 1px;
+    property <length> notif-start: bell-button.x + bell-button.width + 11px;
+    out property <float> alert-hit-x: (root.notif-start + root.notif-slot-w / 2) / 1px;
+    out property <float> alert2-hit-x: (root.notif-start + root.notif-slot-w * 1.5 + root.notif-gap) / 1px;
+    out property <float> alert-close-x: (root.notif-start + root.notif-slot-w - 11.5px) / 1px;
+    out property <float> alert2-close-x: (root.notif-start + root.notif-slot-w * 2 + root.notif-gap - 11.5px) / 1px;
+    out property <float> notif-pill-hit-x: (rw.x + rw.width - root.datetime-slot-w / 2) / 1px;
+    property <length> center-x: min(max(8px, 8px + 122px + 5px + 1px + 5px + root.tel-w + 5px + 42px + 5px - 200px), max(8px, root.edge-w - root.notif-center-w - 8px));
 
     in-out property <length> edge-w: 1280px;
     in-out property <int> bar-mode: 1;  // Always full 28px bar
     in-out property <string> clock-text: "";
+    in-out property <string> date-text: "";
     in-out property <float> day-progress: 0.5;
     in-out property <int> mode: 0;      // 0=Edge Bar, 1=Hover/Peek, 2=Expanded
     in-out property <bool> pulse-on;    // gentle 1Hz breathing beacon toggle
@@ -382,12 +337,14 @@ export component IslandWindow inherits Window {
     in-out property <int> net-kbps;
     in-out property <float> net-ratio;
     in-out property <bool> alert-active;
+    in-out property <string> alert-source;
     in-out property <string> alert-text;
     in-out property <string> alert-detail;
     in-out property <string> alert-id;
     in-out property <int> alert-kind;   // 0=none, 1=reminder, 2=update, 3=flash, 4=whatsapp
     in-out property <float> alert-progress: 1.0;
     in-out property <bool> alert2-active;
+    in-out property <string> alert2-source;
     in-out property <string> alert2-text;
     in-out property <string> alert2-detail;
     in-out property <string> alert2-id;
@@ -395,15 +352,28 @@ export component IslandWindow inherits Window {
     in-out property <float> alert2-progress: 1.0;
     in-out property <bool> wa-hover-open;
     in-out property <int> wa-hover-slot: -1;
-    in-out property <length> wa-hover-x: 614px;
+    in-out property <length> wa-hover-x: 590px;
     in-out property <length> wa-hover-w: 344px;
     in-out property <length> wa-hover-h: 112px;
+    in-out property <string> wa-hover-source: "whatsapp";
     in-out property <string> wa-hover-id;
+    in-out property <string> wa-hover-thread-key;
+    in-out property <string> wa-hover-action-kind;
+    in-out property <string> wa-hover-action-payload;
     in-out property <string> wa-hover-sender;
     in-out property <string> wa-hover-body;
     in-out property <string> wa-hover-meta;
     in-out property <int> wa-hover-waiting;
     in-out property <bool> wa-hover-scrollable;
+    in-out property <[IslandHoverMsg]> wa-hover-messages;
+    in-out property <int> notif-badge-count;
+    in-out property <int> notif-badge-kind; // 0=none, 1=wa, 2=reminder, 3=other
+    in-out property <int> notif-filter;     // 0=all, 1=wa, 2=reminder/focus, 3=system
+    in-out property <int> notif-total-count;
+    in-out property <int> notif-count-wa;
+    in-out property <int> notif-count-rem;
+    in-out property <int> notif-count-sys;
+    in-out property <[IslandNotifItem]> notif-items;
     in-out property <bool> show-media: true;
     in-out property <bool> media-has-session;
     in-out property <bool> media-playing;
@@ -433,6 +403,8 @@ export component IslandWindow inherits Window {
 
     callback hover-changed(bool);
     callback notif-hover(int, bool);
+    callback notif-cmd(string);
+    callback set-notif-filter(int);
     callback set-mode(int);
     callback focus-cmd(string);
     callback set-ambient(int);
@@ -541,16 +513,6 @@ export component IslandWindow inherits Window {
         padding-left: 8px; padding-right: 8px; spacing: 5px;
         cross-axis-alignment: center;
 
-        if !root.ai-quick-open : GhostIcon {
-            width: 24px; height: 23px; horizontal-stretch: 0;
-            glyph: @image-url("icons/spark.svg"); icon-size: 13px;
-            tint: root.ai-notice ? #61c9b2 : #8d9694;
-            clicked => { root.open-ai(); }
-        }
-        if root.ai-notice && !root.ai-quick-open && root.edge-w > 1120px : Text {
-            text: root.ai-has-confirm ? "Perlu persetujuan" : "Balasan AI";
-            color: #61c9b2; font-size: 10px;
-        }
         // LEFT: clickable daily work timer (workspace shortcut chips removed from top bar)
         lw := HorizontalLayout {
             height: 28px; spacing: 8px; cross-axis-alignment: center; horizontal-stretch: 0;
@@ -590,16 +552,15 @@ export component IslandWindow inherits Window {
             }
         }
 
-        if root.mode < 2 : Rectangle { width: 1px; height: 12px; background: #1d2223; horizontal-stretch: 0; }
+        Rectangle { width: 1px; height: 12px; background: #1d2223; horizontal-stretch: 0; }
 
-        // RESOURCE: 468px live telemetry strip directly beside work timer
+        // RESOURCE: live telemetry strip directly beside work timer
         tel := Rectangle {
-            width: root.mode < 2 ? 468px : 0px;
+            width: root.tel-w;
             height: 26px; border-radius: 6px;
             horizontal-stretch: 0;
-            visible: root.mode < 2;
             clip: true;
-            background: cm-t.has-hover ? #131718 : transparent;
+            background: transparent;
             animate background { duration: 140ms; easing: ease-out; }
             HorizontalLayout {
                 x: 8px; y: 0px; width: parent.width - 16px; height: parent.height;
@@ -617,74 +578,75 @@ export component IslandWindow inherits Window {
                 Rectangle { width: 1px; height: 12px; background: #1c2122; }
                 MiniMetric { label: "GPU"; value: root.gpu-pct + "%"; ratio: root.gpu-pct / 100.0; pct: root.gpu-pct; accent: #f472b6; }
             }
-            cm-t := TouchArea {
+        }
+
+        // Assistant sits immediately after GPU and before notifications.
+        ai-button := Rectangle {
+            width: 42px; height: 22px; horizontal-stretch: 0;
+            border-radius: 6px;
+            background: ai-button-t.has-hover || root.ai-quick-open ? #16352e : #10221d;
+            border-width: 1px; border-color: root.ai-notice || root.ai-quick-open ? #51d9b7 : #265045;
+            accessible-role: button; accessible-label: "Asisten AI, Alt+Q";
+            HorizontalLayout {
+                x: 0px; y: 0px; width: parent.width; height: parent.height;
+                alignment: center; cross-axis-alignment: center; spacing: 3px;
+                Image { width: 12px; height: 12px; source: @image-url("icons/spark.svg"); colorize: #64dfbf; }
+                Text { text: "AI"; font-size: 10px; font-weight: 700; color: #d4f5e9; vertical-alignment: center; }
+            }
+            ai-button-t := TouchArea {
                 mouse-cursor: pointer;
-                clicked => { root.set-mode(2); }
+                clicked => { if root.ai-quick-open { root.close-ai(); } else { root.open-ai(); } }
+            }
+        }
+        bell-button := Rectangle {
+            width: 25px; height: 22px; horizontal-stretch: 0; border-radius: 6px;
+            background: bell-t.has-hover || root.mode == 3 ? #192521 : transparent;
+            border-width: root.mode == 3 ? 1px : 0px; border-color: #315b4e;
+            accessible-role: button; accessible-label: "Pusat notifikasi";
+            Image { width: 13px; height: 13px; source: @image-url("icons/bell.svg"); colorize: #aab8b2; }
+            if root.notif-total-count > 0 : Rectangle {
+                x: parent.width - 6px; y: 2px; width: 5px; height: 5px; border-radius: 2.5px; background: #53d5b2;
+            }
+            bell-t := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.set-mode(root.mode == 3 ? 0 : 3); }
             }
         }
 
         // Two fixed side-by-side inline notification slots beside GPU (never shift or resize neighbors)
-        if root.mode < 2 : HorizontalLayout {
-            width: root.notif-slot-w * 2 + root.notif-gap;
+        if root.notif-slot-w > 0px && (root.alert-active || root.alert2-active) : HorizontalLayout {
+            width: (root.alert-active ? root.notif-slot-w : 0px) + (root.alert2-active && root.edge-w >= 1400px ? root.notif-slot-w : 0px) + (root.alert-active && root.alert2-active && root.edge-w >= 1400px ? root.notif-gap : 0px);
             height: 28px;
             horizontal-stretch: 0;
             spacing: root.notif-gap;
             padding: 0px;
             cross-axis-alignment: center;
 
-            NotifSlot {
+            if root.alert-active : NotifSlot {
                 width: root.notif-slot-w;
                 active: root.alert-active;
                 kind: root.alert-kind;
+                source-kind: root.alert-source;
                 text: root.alert-text;
                 detail: root.alert-detail;
                 progress: root.alert-progress;
                 hover-active: root.wa-hover-open && root.wa-hover-slot == 0;
-                clicked => {
-                    if root.alert-kind == 4 {
-                        root.alert-action("wa-open:" + root.alert-id);
-                    } else if root.alert-kind == 1 {
-                        root.alert-action("dismiss:0");
-                        root.open-main(1);
-                    } else {
-                        root.alert-action("dismiss:0");
-                    }
-                }
-                close-clicked => {
-                    if root.alert-kind == 4 {
-                        root.alert-action("wa-close:" + root.alert-id);
-                    } else {
-                        root.alert-action("dismiss:0");
-                    }
-                }
+                clicked => { root.notif-cmd("open-slot:0"); }
+                close-clicked => { root.notif-cmd("close-slot:0"); }
                 hover-changed(inside) => { root.notif-hover(0, inside); }
             }
 
-            NotifSlot {
+            if root.alert2-active && root.edge-w >= 1400px : NotifSlot {
                 width: root.notif-slot-w;
                 active: root.alert2-active;
                 kind: root.alert2-kind;
+                source-kind: root.alert2-source;
                 text: root.alert2-text;
                 detail: root.alert2-detail;
                 progress: root.alert2-progress;
                 hover-active: root.wa-hover-open && root.wa-hover-slot == 1;
-                clicked => {
-                    if root.alert2-kind == 4 {
-                        root.alert-action("wa-open:" + root.alert2-id);
-                    } else if root.alert2-kind == 1 {
-                        root.alert-action("dismiss:1");
-                        root.open-main(1);
-                    } else {
-                        root.alert-action("dismiss:1");
-                    }
-                }
-                close-clicked => {
-                    if root.alert2-kind == 4 {
-                        root.alert-action("wa-close:" + root.alert2-id);
-                    } else {
-                        root.alert-action("dismiss:1");
-                    }
-                }
+                clicked => { root.notif-cmd("open-slot:1"); }
+                close-clicked => { root.notif-cmd("close-slot:1"); }
                 hover-changed(inside) => { root.notif-hover(1, inside); }
             }
         }
@@ -692,71 +654,16 @@ export component IslandWindow inherits Window {
         // Balance spacer absorbs extra width on wider monitors without moving fixed slots
         Rectangle { horizontal-stretch: 1; min-width: 0px; height: 1px; }
 
-        // RIGHT WING: each slot owns a fixed width so unread, WPM, player/context, audio dot, and clock never collide or shift
+        // RIGHT WING: clean fixed lanes (player/context, audio dot, unified date+year+time button opening Mode 3)
         rw := HorizontalLayout {
             height: 28px; horizontal-stretch: 0;
             spacing: 5px; cross-axis-alignment: center; alignment: end;
 
             Rectangle { width: 1px; height: 12px; background: #1d2223; horizontal-stretch: 0; }
 
-            // Fixed WA unread slot
-            Rectangle {
-                width: root.wa-slot-w; height: 20px; horizontal-stretch: 0; background: transparent;
-                if root.wa-unread > 0 : Rectangle {
-                    x: 0px; y: 0px; width: parent.width; height: parent.height;
-                    border-radius: 5px;
-                    background: wa-cnt-t.has-hover ? #19302b : #11221e;
-                    border-width: 1px; border-color: #254740;
-                    animate background { duration: 140ms; easing: ease-out; }
-                    HorizontalLayout {
-                        x: 0px; y: 0px; width: parent.width; height: parent.height;
-                        spacing: 4px; cross-axis-alignment: center; alignment: center;
-                        Image {
-                            width: 10px; height: 10px; horizontal-stretch: 0;
-                            source: @image-url("icons/whatsapp.svg"); colorize: #43ddbb;
-                        }
-                        Text {
-                            text: root.wa-unread > 99 ? "99+" : root.wa-unread;
-                            font-family: "Cascadia Mono"; font-size: 9.5px; font-weight: 650;
-                            color: #cdeee6; vertical-alignment: center;
-                        }
-                    }
-                    wa-cnt-t := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.open-main(16); }
-                    }
-                }
-            }
-
-            // Fixed typing WPM slot (keeps space reserved when idle so neighbors never jump)
-            Rectangle {
-                width: root.wpm-slot-w; height: 20px; horizontal-stretch: 0; background: transparent;
-                if root.keylogger-enabled && root.keylogger-actively-typing && root.keylogger-wpm-short != "" : Rectangle {
-                    x: 0px; y: 0px; width: parent.width; height: parent.height;
-                    border-radius: 5px;
-                    background: wpm-t.has-hover ? #19302b : #11221e;
-                    border-width: 1px; border-color: #254740;
-                    animate background { duration: 140ms; easing: ease-out; }
-                    HorizontalLayout {
-                        x: 0px; y: 0px; width: parent.width; height: parent.height;
-                        spacing: 4px; cross-axis-alignment: center; alignment: center;
-                        Rectangle { width: 4px; height: 4px; border-radius: 2px; background: #61c9b2; horizontal-stretch: 0; }
-                        Text {
-                            text: root.keylogger-wpm-short;
-                            font-family: "Cascadia Mono"; font-size: 9.5px; font-weight: 650;
-                            color: #cdeee6; vertical-alignment: center;
-                        }
-                    }
-                    wpm-t := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.set-mode(2); }
-                    }
-                }
-            }
-
             // Fixed player / contextual slot (media title and right-slot text share one fixed-width lane)
             Rectangle {
-                width: root.player-slot-w; height: 20px; horizontal-stretch: 0; background: transparent; clip: true;
+                width: (root.show-media && root.media-has-session) || root.right-slot-text != "" ? root.player-slot-w : 0px; height: 20px; horizontal-stretch: 0; background: transparent; clip: true;
                 if root.show-media && root.media-has-session : HorizontalLayout {
                     x: 0px; y: 0px; width: parent.width; height: parent.height;
                     spacing: 4px; cross-axis-alignment: center;
@@ -781,13 +688,13 @@ export component IslandWindow inherits Window {
                             vertical-alignment: center; overflow: elide;
                         }
                     }
-                    GhostIcon { width: 19px; height: 19px; icon-size: 9px; horizontal-stretch: 0; glyph: @image-url("icons/prev.svg"); clicked => { root.media-cmd("prev"); } }
+                    GhostIcon { width: root.edge-w >= 1440px ? 19px : 17px; height: 19px; icon-size: 9px; horizontal-stretch: 0; glyph: @image-url("icons/prev.svg"); clicked => { root.media-cmd("prev"); } }
                     GhostIcon {
-                        width: 19px; height: 19px; icon-size: 9px; horizontal-stretch: 0; tint: #e8edeb;
+                        width: root.edge-w >= 1440px ? 19px : 17px; height: 19px; icon-size: 9px; horizontal-stretch: 0; tint: #e8edeb;
                         glyph: root.media-playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
                         clicked => { root.media-cmd("toggle"); }
                     }
-                    GhostIcon { width: 19px; height: 19px; icon-size: 9px; horizontal-stretch: 0; glyph: @image-url("icons/next.svg"); clicked => { root.media-cmd("next"); } }
+                    GhostIcon { width: root.edge-w >= 1440px ? 19px : 17px; height: 19px; icon-size: 9px; horizontal-stretch: 0; glyph: @image-url("icons/next.svg"); clicked => { root.media-cmd("next"); } }
                 }
                 if !(root.show-media && root.media-has-session) && root.right-slot-text != "" : Rectangle {
                     x: parent.width - self.width; y: 0px; height: parent.height;
@@ -845,23 +752,60 @@ export component IslandWindow inherits Window {
                     : transparent;
             }
 
-            Rectangle { width: 1px; height: 12px; background: #262e30; horizontal-stretch: 0; }
-
-            // Fixed clock slot
+            // Unified permanent day, date, year & seconds clock button — click opens Mode 3 Notification Center
             Rectangle {
-                width: root.clock-slot-w; height: 20px; horizontal-stretch: 0; background: transparent;
-                Text {
+                width: root.datetime-slot-w; height: 22px; horizontal-stretch: 0;
+                border-radius: 5px;
+                background: root.mode == 3 ? #13231f : (dt-t.has-hover ? #141a1b : transparent);
+                border-width: root.mode == 3 ? 1px : 0px;
+                border-color: root.mode == 3 ? #295248 : transparent;
+                animate background { duration: 140ms; easing: ease-out; }
+                HorizontalLayout {
                     x: 0px; y: 0px; width: parent.width; height: parent.height;
-                    text: root.clock-text;
-                    font-family: "Cascadia Mono"; font-size: 10.5px; font-weight: 650;
-                    color: #e4eae8; horizontal-alignment: center; vertical-alignment: center;
+                    padding-left: 6px; padding-right: 6px;
+                    spacing: 5px; cross-axis-alignment: center; alignment: center;
+                    if root.notif-total-count > 0 : Rectangle {
+                        width: 5px; height: 5px; border-radius: 2.5px; horizontal-stretch: 0;
+                        background: root.notif-count-rem > 0 ? #f5a54a :
+                            (root.notif-count-wa > 0 ? #43ddbb : #60a5fa);
+                    }
+                    Image {
+                        width: 10px; height: 10px; horizontal-stretch: 0;
+                        source: @image-url("icons/calendar.svg");
+                        colorize: root.mode == 3 ? #61c9b2 : #7c8784;
+                    }
+                    Text {
+                        text: root.date-text;
+                        font-size: 9.5px; font-weight: 560;
+                        color: root.mode == 3 || dt-t.has-hover ? #edf4f2 : #bac4c1;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: "·";
+                        font-size: 10px; font-weight: 600; color: #566360;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.clock-text;
+                        font-family: "Cascadia Mono"; font-size: 10px; font-weight: 650;
+                        color: root.mode == 3 || dt-t.has-hover ? #ffffff : #e4eae8;
+                        vertical-alignment: center;
+                    }
+                }
+                dt-t := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.set-mode(root.mode == 3 ? 0 : 3); }
                 }
             }
         }
     }
 
-    // Floating full-chat hover preview card aligned flush beneath the hovered WA notification slot
+    // Floating multi-source hover preview card aligned flush beneath the hovered notification slot
     if root.mode < 2 && root.wa-hover-open : Rectangle {
+        property <color> h-accent: root.wa-hover-source == "whatsapp" ? #2dd4b4 :
+            (root.wa-hover-source == "reminder" ? #f5a54a :
+            (root.wa-hover-source == "focus" ? #61c9b2 :
+            (root.wa-hover-source == "window" ? #a78bfa : #60a5fa)));
         x: root.wa-hover-x; y: root.bar-h;
         width: root.wa-hover-w; height: root.wa-hover-h;
         background: #070809;
@@ -869,7 +813,274 @@ export component IslandWindow inherits Window {
         border-bottom-right-radius: 10px;
         clip: true;
 
-        // Subtle side/bottom border tucked above bar edge so top fuses cleanly into the 28px bar
+        VerticalLayout {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            spacing: 0px;
+
+            // Header: source icon badge + title + optional message count + close X
+            HorizontalLayout {
+                padding-left: 11px; padding-right: 9px;
+                padding-top: 8px; padding-bottom: 6px;
+                spacing: 8px; cross-axis-alignment: center;
+                Rectangle {
+                    horizontal-stretch: 1; min-width: 0px; height: 22px; background: transparent;
+                    HorizontalLayout {
+                        x: 0px; y: 0px; width: parent.width; height: parent.height;
+                        spacing: 8px; cross-axis-alignment: center;
+                        Rectangle {
+                            width: 22px; height: 22px; horizontal-stretch: 0;
+                            border-radius: 6px;
+                            background: root.wa-hover-source == "whatsapp" ? #122420 :
+                                (root.wa-hover-source == "reminder" ? #241b10 :
+                                (root.wa-hover-source == "window" ? #1d1829 : #141d26));
+                            border-width: 1px;
+                            border-color: root.wa-hover-source == "whatsapp" ? #254b42 :
+                                (root.wa-hover-source == "reminder" ? #4f3a1e :
+                                (root.wa-hover-source == "window" ? #3e3159 : #22384f));
+                            NotifGlyph { source-kind: root.wa-hover-source; size: 12px; }
+                        }
+                        Text {
+                            text: root.wa-hover-sender;
+                            horizontal-stretch: 1; min-width: 0px;
+                            font-size: 11.5px; font-weight: 650; color: #f2f7f5;
+                            vertical-alignment: center; overflow: elide;
+                        }
+                        if root.wa-hover-waiting > 1 : Rectangle {
+                            height: 16px; width: max(18px, q-lbl.preferred-width + 9px);
+                            horizontal-stretch: 0; border-radius: 8px;
+                            background: #132823; border-width: 1px; border-color: #254b42;
+                            q-lbl := Text {
+                                x: 0px; y: 0px; width: parent.width; height: parent.height;
+                                text: root.wa-hover-waiting;
+                                font-family: "Cascadia Mono"; font-size: 8.5px; font-weight: 650;
+                                color: #61c9b2; horizontal-alignment: center; vertical-alignment: center;
+                            }
+                        }
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.notif-cmd("open-slot:" + root.wa-hover-slot); }
+                    }
+                }
+                GhostIcon {
+                    width: 18px; height: 18px; icon-size: 8.5px; horizontal-stretch: 0;
+                    tint: #748581; hover-tint: #ffffff;
+                    glyph: @image-url("icons/close.svg");
+                    clicked => { root.notif-cmd("close-slot:" + root.wa-hover-slot); }
+                }
+            }
+
+            // Body: phone-style grouped thread with vertical rail & inline timestamps (or aligned single message)
+            Rectangle {
+                vertical-stretch: 1; min-height: 24px; clip: true; background: transparent;
+                if root.wa-hover-messages.length > 1 && root.wa-hover-scrollable : ScrollView {
+                    x: 0px; y: 0px; width: parent.width; height: parent.height;
+                    VerticalLayout {
+                        alignment: start;
+                        HorizontalLayout {
+                            padding-left: 11px; padding-right: 10px;
+                            padding-top: 2px; padding-bottom: 6px;
+                            spacing: 8px;
+                            Rectangle {
+                                width: 22px; horizontal-stretch: 0; background: transparent;
+                                Rectangle {
+                                    x: 10px; y: 2px; width: 2px; height: parent.height - 4px;
+                                    border-radius: 1px;
+                                    background: root.wa-hover-source == "whatsapp" ? #1f443b : #293332;
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1; min-width: 0px; spacing: 0px; alignment: start;
+                                for msg[idx] in root.wa-hover-messages : VerticalLayout {
+                                    spacing: 0px;
+                                    if idx > 0 : Rectangle { height: 1px; background: #182220; }
+                                    Rectangle {
+                                        background: mhs-t.has-hover ? #141e1c : transparent;
+                                        animate background { duration: 100ms; easing: ease-out; }
+                                        HorizontalLayout {
+                                            padding-top: 4px; padding-bottom: 4px;
+                                            spacing: 8px; cross-axis-alignment: center;
+                                            Text {
+                                                text: msg.text;
+                                                horizontal-stretch: 1; min-width: 0px;
+                                                font-size: 10.5px;
+                                                color: (idx + 1 == root.wa-hover-messages.length) ? #eef5f3 : #bfd0cb;
+                                                wrap: word-wrap;
+                                            }
+                                            Text {
+                                                text: msg.time-label;
+                                                horizontal-stretch: 0;
+                                                font-family: "Cascadia Mono"; font-size: 8px; color: #6c7f7a;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                        mhs-t := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.notif-cmd("open-slot:" + root.wa-hover-slot); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if root.wa-hover-messages.length > 1 && !root.wa-hover-scrollable : VerticalLayout {
+                    x: 0px; y: 0px; width: parent.width; height: parent.height;
+                    alignment: start;
+                    HorizontalLayout {
+                        padding-left: 11px; padding-right: 11px;
+                        padding-top: 2px; padding-bottom: 6px;
+                        spacing: 8px;
+                        Rectangle {
+                            width: 22px; horizontal-stretch: 0; background: transparent;
+                            Rectangle {
+                                x: 10px; y: 2px; width: 2px; height: parent.height - 4px;
+                                border-radius: 1px;
+                                background: root.wa-hover-source == "whatsapp" ? #1f443b : #293332;
+                            }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1; min-width: 0px; spacing: 0px; alignment: start;
+                            for msg[idx] in root.wa-hover-messages : VerticalLayout {
+                                spacing: 0px;
+                                if idx > 0 : Rectangle { height: 1px; background: #182220; }
+                                Rectangle {
+                                    background: mh-t.has-hover ? #141e1c : transparent;
+                                    animate background { duration: 100ms; easing: ease-out; }
+                                    HorizontalLayout {
+                                        padding-top: 4px; padding-bottom: 4px;
+                                        spacing: 8px; cross-axis-alignment: center;
+                                        Text {
+                                            text: msg.text;
+                                            horizontal-stretch: 1; min-width: 0px;
+                                            font-size: 10.5px;
+                                            color: (idx + 1 == root.wa-hover-messages.length) ? #eef5f3 : #bfd0cb;
+                                            wrap: word-wrap;
+                                        }
+                                        Text {
+                                            text: msg.time-label;
+                                            horizontal-stretch: 0;
+                                            font-family: "Cascadia Mono"; font-size: 8px; color: #6c7f7a;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    mh-t := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.notif-cmd("open-slot:" + root.wa-hover-slot); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if root.wa-hover-messages.length <= 1 && root.wa-hover-scrollable : ScrollView {
+                    x: 0px; y: 0px; width: parent.width; height: parent.height;
+                    VerticalLayout {
+                        padding-left: 41px; padding-right: 12px; padding-top: 2px; padding-bottom: 8px;
+                        alignment: start;
+                        Text {
+                            text: root.wa-hover-body;
+                            font-size: 10.5px; color: #d6e2de;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                if root.wa-hover-messages.length <= 1 && !root.wa-hover-scrollable : Rectangle {
+                    x: 0px; y: 0px; width: parent.width; height: parent.height;
+                    background: transparent;
+                    HorizontalLayout {
+                        x: 0px; y: 0px; width: parent.width; height: parent.height;
+                        padding-left: 41px; padding-right: 12px; padding-top: 2px; padding-bottom: 8px;
+                        Text {
+                            text: root.wa-hover-body;
+                            horizontal-stretch: 1; min-width: 0px;
+                            font-size: 10.5px; color: #d6e2de;
+                            wrap: word-wrap; vertical-alignment: top;
+                        }
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.notif-cmd("open-slot:" + root.wa-hover-slot); }
+                    }
+                }
+            }
+
+            // Unified footer bar matching Mode 3 drawer
+            Rectangle { height: 1px; background: #182120; }
+            Rectangle {
+                background: #0c1112;
+                HorizontalLayout {
+                    padding-left: 11px; padding-right: 9px;
+                    padding-top: 6px; padding-bottom: 6px;
+                    spacing: 6px; cross-axis-alignment: center;
+                    Text {
+                        text: root.wa-hover-meta;
+                        horizontal-stretch: 1; min-width: 0px;
+                        font-size: 9px; color: #6e807b;
+                        vertical-alignment: center; overflow: elide;
+                    }
+                    Rectangle {
+                        height: 21px; width: all-lbl.preferred-width + 12px;
+                        horizontal-stretch: 0; border-radius: 5px;
+                        background: all-t.has-hover ? #1d2526 : #141b1c;
+                        border-width: 1px; border-color: #243031;
+                        animate background { duration: 120ms; easing: ease-out; }
+                        all-lbl := Text {
+                            x: 0px; y: 0px; width: parent.width; height: parent.height;
+                            text: "Riwayat (" + root.notif-total-count + ")";
+                            font-size: 9px; font-weight: 560;
+                            color: all-t.has-hover ? #f0f5f3 : #a5b2ae;
+                            horizontal-alignment: center; vertical-alignment: center;
+                        }
+                        all-t := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.set-mode(3); }
+                        }
+                    }
+                    if root.wa-hover-action-kind == "snooze-alarm" : Rectangle {
+                        height: 21px; width: sn-lbl.preferred-width + 14px;
+                        horizontal-stretch: 0; border-radius: 5px;
+                        background: sn-t.has-hover ? #362614 : #241b10;
+                        border-width: 1px; border-color: #4f3a1e;
+                        animate background { duration: 120ms; easing: ease-out; }
+                        sn-lbl := Text {
+                            x: 0px; y: 0px; width: parent.width; height: parent.height;
+                            text: "Tunda 15m";
+                            font-size: 9px; font-weight: 600;
+                            color: #f6d7ab;
+                            horizontal-alignment: center; vertical-alignment: center;
+                        }
+                        sn-t := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.notif-cmd("snooze-alarm:" + root.wa-hover-id + ":" + root.wa-hover-action-payload); }
+                        }
+                    }
+                    if root.wa-hover-source == "whatsapp" || root.wa-hover-action-kind == "open-page" || root.wa-hover-action-kind == "ai-open" : Rectangle {
+                        height: 21px; width: op-lbl.preferred-width + 16px;
+                        horizontal-stretch: 0; border-radius: 5px;
+                        background: root.wa-hover-source == "whatsapp"
+                            ? (op-t.has-hover ? #237d6d : #195f53)
+                            : (op-t.has-hover ? #222c2d : #161d1e);
+                        border-width: root.wa-hover-source == "whatsapp" ? 0px : 1px;
+                        border-color: #243031;
+                        animate background { duration: 120ms; easing: ease-out; }
+                        op-lbl := Text {
+                            x: 0px; y: 0px; width: parent.width; height: parent.height;
+                            text: root.wa-hover-source == "whatsapp" ? "Buka Chat →" : "Buka →";
+                            font-size: 9px; font-weight: 600;
+                            color: root.wa-hover-source == "whatsapp" ? #f4fffc : #d4e0dc;
+                            horizontal-alignment: center; vertical-alignment: center;
+                        }
+                        op-t := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.notif-cmd("open-slot:" + root.wa-hover-slot); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Outer hairline border layered on top so footer bar never covers it
         Rectangle {
             x: 0px; y: -1px; width: parent.width; height: parent.height + 1px;
             background: transparent;
@@ -878,496 +1089,419 @@ export component IslandWindow inherits Window {
             border-bottom-left-radius: 10px;
             border-bottom-right-radius: 10px;
         }
-
-        // Soft teal top sheen tying the card visually to the hovered WhatsApp slot
-        Rectangle {
-            x: 0px; y: 0px; width: parent.width; height: 34px;
-            background: @linear-gradient(180deg, #2dd4b416 0%, #00000000 100%);
-        }
-
-        VerticalLayout {
-            x: 12px; y: 8px; width: parent.width - 24px; height: parent.height - 16px;
-            spacing: 6px;
-
-            // Header: WA badge + sender name + optional waiting queue count + close X
-            HorizontalLayout {
-                height: 22px; spacing: 7px; cross-axis-alignment: center;
-                Rectangle {
-                    horizontal-stretch: 1; min-width: 0px; height: 22px; background: transparent;
-                    HorizontalLayout {
-                        x: 0px; y: 0px; width: parent.width; height: parent.height;
-                        spacing: 7px; cross-axis-alignment: center;
-                        Rectangle {
-                            width: 20px; height: 20px; horizontal-stretch: 0;
-                            border-radius: 5px;
-                            background: #11221e;
-                            border-width: 1px; border-color: #254740;
-                            Image {
-                                width: 11px; height: 11px;
-                                source: @image-url("icons/whatsapp.svg"); colorize: #43ddbb;
-                            }
-                        }
-                        Text {
-                            text: root.wa-hover-sender;
-                            horizontal-stretch: 1; min-width: 0px;
-                            font-size: 11.5px; font-weight: 650; color: #f2f7f5;
-                            vertical-alignment: center; overflow: elide;
-                        }
-                        if root.wa-hover-waiting > 0 : Rectangle {
-                            height: 16px; width: q-lbl.preferred-width + 10px;
-                            horizontal-stretch: 0; border-radius: 4px;
-                            background: #11221e; border-width: 1px; border-color: #254740;
-                            q-lbl := Text {
-                                x: 0px; y: 0px; width: parent.width; height: parent.height;
-                                text: "+" + root.wa-hover-waiting;
-                                font-family: "Cascadia Mono"; font-size: 8.5px; font-weight: 650;
-                                color: #61c9b2; horizontal-alignment: center; vertical-alignment: center;
-                            }
-                        }
-                    }
-                    TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.alert-action("wa-open:" + root.wa-hover-id); }
-                    }
-                }
-                GhostIcon {
-                    width: 20px; height: 20px; icon-size: 9px; horizontal-stretch: 0;
-                    tint: #7e9691; hover-tint: #ffffff;
-                    glyph: @image-url("icons/close.svg");
-                    clicked => { root.alert-action("wa-close:" + root.wa-hover-id); }
-                }
-            }
-
-            Rectangle { height: 1px; background: #1a2321; }
-
-            // Body: full multi-line message (scrollable only when taller than max card height)
-            Rectangle {
-                vertical-stretch: 1; min-height: 24px; clip: true; background: transparent;
-                if root.wa-hover-scrollable : ScrollView {
-                    x: 0px; y: 0px; width: parent.width; height: parent.height;
-                    VerticalLayout {
-                        padding-right: 6px; padding-bottom: 4px; alignment: start;
-                        Text {
-                            text: root.wa-hover-body;
-                            font-size: 11px; color: #e2ece9;
-                            wrap: word-wrap;
-                        }
-                    }
-                }
-                if !root.wa-hover-scrollable : Rectangle {
-                    x: 0px; y: 0px; width: parent.width; height: parent.height;
-                    background: transparent;
-                    Text {
-                        x: 0px; y: 0px; width: parent.width; height: parent.height;
-                        text: root.wa-hover-body;
-                        font-size: 11px; color: #e2ece9;
-                        wrap: word-wrap; vertical-alignment: top;
-                    }
-                    TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.alert-action("wa-open:" + root.wa-hover-id); }
-                    }
-                }
-            }
-
-            // Footer: timestamp/hint + open link button
-            HorizontalLayout {
-                height: 18px; spacing: 6px; cross-axis-alignment: center;
-                Text {
-                    text: root.wa-hover-meta;
-                    horizontal-stretch: 1; min-width: 0px;
-                    font-size: 9.5px; color: #839490;
-                    vertical-alignment: center; overflow: elide;
-                }
-                Rectangle {
-                    height: 18px; width: op-lbl.preferred-width + 10px;
-                    horizontal-stretch: 0; border-radius: 4px;
-                    background: op-t.has-hover ? #19302b : #101f1c;
-                    animate background { duration: 120ms; easing: ease-out; }
-                    op-lbl := Text {
-                        x: 0px; y: 0px; width: parent.width; height: parent.height;
-                        text: "Buka →";
-                        font-size: 9.5px; font-weight: 600;
-                        color: op-t.has-hover ? #8af0d9 : #43ddbb;
-                        horizontal-alignment: center; vertical-alignment: center;
-                    }
-                    op-t := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.alert-action("wa-open:" + root.wa-hover-id); }
-                    }
-                }
-            }
-        }
     }
 
-    // Centered notch capsule ONLY for Mode 2 Expanded (alerts live inline inside the 28px bar!)
-    if root.mode == 2 && !root.ai-quick-open : Rectangle {
-        x: (parent.width - self.width) / 2; y: 0px;
-        width: root.pill-w; height: parent.height;
+    // MODE 3: UNIFIED NOTIFICATION CENTER DRAWER (right-aligned flush beneath bar)
+    if root.mode == 3 : Rectangle {
+        x: root.center-x;
+        y: root.bar-h;
+        width: root.notif-center-w;
+        height: root.notif-center-h;
         background: #070809;
         border-bottom-left-radius: 10px;
         border-bottom-right-radius: 10px;
         clip: true;
 
-        // Subtle side/bottom border tucked above y=0 so top merges seamlessly into the full-width black bar
         Rectangle {
             x: 0px; y: -1px; width: parent.width; height: parent.height + 1px;
             background: transparent;
             border-width: 1px;
-            border-color: #262928;
+            border-color: #202927;
             border-bottom-left-radius: 10px;
             border-bottom-right-radius: 10px;
         }
 
-        // Soft contextual top sheen that smoothly shifts with active state
-        Rectangle {
-            x: 0px; y: 0px; width: parent.width;
-            height: 56px;
-            background: @linear-gradient(
-                180deg,
-                root.focus-running && !root.focus-target-reached ? #f0b36a14 :
-                (root.show-media && root.media-playing) ? #61c9b214 : #ffffff08 0%,
-                #00000000 100%
-            );
-            animate background { duration: 400ms; easing: ease-in-out; }
-        }
+        VerticalLayout {
+            x: 14px; y: 12px; width: parent.width - 28px; height: parent.height - 24px;
+            spacing: 10px;
 
-        area := TouchArea {
-            x: 0px; y: 0px; width: parent.width; height: parent.height;
-            changed has-hover => { root.hover-changed(self.has-hover); }
-        }
-
-        // MODE 2: SINGLE CLEAN EXPANDED PANEL (Performa PC + Fokus + Media + Ketik/WPM)
-        if root.mode == 2 : VerticalLayout {
-            x: 16px; y: 12px; width: parent.width - 32px; height: parent.height - 24px;
-            spacing: 9px;
-            opacity: root.mode == 2 ? 1.0 : 0.0;
-            animate opacity { duration: 220ms; easing: ease-out; }
-
-            // Minimal header with breathing status dot
+            // Header
             HorizontalLayout {
-                height: 24px; spacing: 6px; cross-axis-alignment: center;
-                PulseDot { dot-color: root.beacon-color; pulse-on: root.pulse-on; core: 5.5px; }
+                height: 24px; spacing: 8px; cross-axis-alignment: center;
+                Image { width: 13px; height: 13px; source: @image-url("icons/bell.svg"); colorize: #43ddbb; }
                 Text {
-                    text: root.focus-running ? (root.focus-target-reached ? "Target Tercapai" : "Sedang Bekerja") :
-                        (root.show-media && root.media-playing) ? "Sekarang Memutar" : "Sekarang";
-                    font-size: 11.5px; font-weight: 650; color: #ffffff;
+                    text: "Pusat Notifikasi";
+                    font-size: 12.5px; font-weight: 650; color: #f4f8f6;
+                }
+                if root.notif-total-count > 0 : Rectangle {
+                    height: 17px; width: max(18px, nc-cnt.preferred-width + 10px);
+                    border-radius: 8.5px; background: #12211e; border-width: 1px; border-color: #254740;
+                    nc-cnt := Text {
+                        x: 0px; y: 0px; width: parent.width; height: parent.height;
+                        text: root.notif-total-count;
+                        font-family: "Cascadia Mono"; font-size: 9px; font-weight: 650; color: #61c9b2;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
                 }
                 Rectangle { horizontal-stretch: 1; }
-                GhostIcon {
-                    glyph: @image-url("icons/spark.svg"); icon-size: 12px;
-                    tint: root.ai-quick-open ? #61c9b2 : #9ea5a3;
-                    clicked => { root.open-ai(); }
+                if root.notif-total-count > 0 : Rectangle {
+                    height: 22px; width: clr-lbl.preferred-width + 14px;
+                    border-radius: 6px;
+                    background: clr-t.has-hover ? #2c1a1a : #131718;
+                    border-width: 1px; border-color: clr-t.has-hover ? #5e3131 : #22292a;
+                    animate background { duration: 120ms; easing: ease-out; }
+                    clr-lbl := Text {
+                        x: 0px; y: 0px; width: parent.width; height: parent.height;
+                        text: "Hapus Semua";
+                        font-size: 9.5px; font-weight: 560;
+                        color: clr-t.has-hover ? #ffb4a8 : #9ea8a5;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                    clr-t := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.notif-cmd("clear-all"); }
+                    }
                 }
                 GhostIcon {
-                    glyph: @image-url("icons/home.svg"); icon-size: 12px;
-                    clicked => { root.open-main(0); }
-                }
-                GhostIcon {
-                    glyph: @image-url("icons/close.svg"); icon-size: 11px;
+                    width: 22px; height: 22px; icon-size: 10px;
+                    glyph: @image-url("icons/close.svg");
                     clicked => { root.set-mode(0); }
                 }
             }
 
-            // 5-tile animated performance dashboard strip
+            // Filter tabs with subtle per-category counters
             HorizontalLayout {
-                height: 36px; spacing: 6px;
-                PerfCell { label: "CPU"; value: root.cpu-pct + "%"; ratio: root.cpu-pct / 100.0; pct: root.cpu-pct; accent: #4eb9a2; }
-                PerfCell { label: "RAM"; value: root.ram-pct + "%"; ratio: root.ram-pct / 100.0; pct: root.ram-pct; accent: #a78bfa; }
-                PerfCell { label: "DSK"; value: root.disk-pct + "%"; ratio: root.disk-pct / 100.0; pct: root.disk-pct; accent: #60a5fa; }
-                PerfCell {
-                    label: root.net-label; value: root.net-speed;
-                    ratio: root.net-ratio; pct: -1; net: true; active-net: root.net-kbps > 0; accent: #f0b36a;
+                height: 26px; spacing: 6px;
+                for tab in [
+                    { l: "Semua", id: 0, cnt: root.notif-total-count },
+                    { l: "WhatsApp", id: 1, cnt: root.notif-count-wa },
+                    { l: "Pengingat", id: 2, cnt: root.notif-count-rem },
+                    { l: "Sistem", id: 3, cnt: root.notif-count-sys }
+                ] : Rectangle {
+                    height: 24px; width: tb-row.preferred-width + 18px;
+                    border-radius: 6px;
+                    background: root.notif-filter == tab.id ? #162b26 : (tb-t.has-hover ? #131819 : #0c0f10);
+                    border-width: 1px;
+                    border-color: root.notif-filter == tab.id ? #2f685c : #1a2122;
+                    animate background { duration: 120ms; easing: ease-out; }
+                    tb-row := HorizontalLayout {
+                        x: 0px; y: 0px; width: parent.width; height: parent.height;
+                        spacing: 5px; cross-axis-alignment: center; alignment: center;
+                        Text {
+                            text: tab.l; font-size: 10px;
+                            font-weight: root.notif-filter == tab.id ? 650 : 500;
+                            color: root.notif-filter == tab.id ? #e6faf5 : #8f9c98;
+                            vertical-alignment: center;
+                        }
+                        if tab.cnt > 0 : Text {
+                            text: tab.cnt;
+                            font-family: "Cascadia Mono"; font-size: 8.5px; font-weight: 650;
+                            color: root.notif-filter == tab.id ? #61c9b2 : #63716d;
+                            vertical-alignment: center;
+                        }
+                    }
+                    tb-t := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.set-notif-filter(tab.id); }
+                    }
                 }
-                PerfCell { label: "GPU"; value: root.gpu-pct + "%"; ratio: root.gpu-pct / 100.0; pct: root.gpu-pct; accent: #f472b6; }
+                Rectangle { horizontal-stretch: 1; }
             }
 
-            // CASE A: Focus running AND Media session active
-            if root.focus-running && root.show-media && root.media-has-session : VerticalLayout {
-                vertical-stretch: 1; spacing: 9px; alignment: center;
-                HorizontalLayout {
-                    height: 52px; spacing: 10px; cross-axis-alignment: center;
+            Rectangle { height: 1px; background: #171e1d; }
+
+            // Centered filter-aware empty state
+            if root.notif-items.length == 0 : Rectangle {
+                vertical-stretch: 1;
+                border-radius: 8px;
+                background: #0b0e0f;
+                border-width: 1px;
+                border-color: #161d1c;
+                VerticalLayout {
+                    x: 24px; y: 0px; width: parent.width - 48px; height: parent.height;
+                    alignment: center; spacing: 10px;
+                    HorizontalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 44px; height: 44px; border-radius: 22px;
+                            background: #121817;
+                            border-width: 1px; border-color: #1f2a28;
+                            Image {
+                                width: 18px; height: 18px;
+                                source: root.notif-filter == 1 ? @image-url("icons/whatsapp.svg") : @image-url("icons/bell.svg");
+                                colorize: #52635f;
+                            }
+                        }
+                    }
                     VerticalLayout {
-                        horizontal-stretch: 1; alignment: center; spacing: 2px;
-                        HorizontalLayout {
-                            spacing: 6px; cross-axis-alignment: center;
-                            Text {
-                                text: root.focus-target-reached ? "TARGET TERCAPAI" : "WAKTU KERJA";
-                                font-size: 8.5px; font-weight: 700; letter-spacing: 1.0px;
-                                color: root.focus-target-reached ? #61c9b2 : #f0b36a;
-                            }
-                            if root.focus-target-label != "" : Text {
-                                text: "· Target " + root.focus-target-label;
-                                font-size: 9px; font-weight: 500; color: #929c99;
-                            }
+                        spacing: 4px; alignment: center;
+                        Text {
+                            text: root.notif-filter == 1 ? "Belum ada notifikasi WhatsApp" :
+                                (root.notif-filter == 2 ? "Belum ada pengingat aktif" :
+                                (root.notif-filter == 3 ? "Belum ada notifikasi sistem" : "Belum ada notifikasi"));
+                            font-size: 12px; font-weight: 650; color: #b5c0bd;
+                            horizontal-alignment: center;
                         }
                         Text {
-                            text: root.timer; font-family: "Cascadia Mono"; font-size: 22px; font-weight: 600;
-                            color: #ffffff;
+                            text: root.notif-filter == 1 ? "Pesan baru yang masuk akan tersimpan di sini sampai Anda menghapusnya." :
+                                (root.notif-filter == 2 ? "Pengingat jatuh tempo dan target fokus akan muncul di tab ini." :
+                                (root.notif-filter == 3 ? "Status jendela, pembaruan, disk, dan AI akan muncul di tab ini." :
+                                "Semua pesan WA, pengingat, dan status Sorela tersimpan di sini sampai dihapus."));
+                            font-size: 9.5px; color: #6d7b77; wrap: word-wrap;
+                            horizontal-alignment: center;
                         }
-                        Rectangle {
-                            height: 3px; border-radius: 1.5px; background: #1d2122; clip: true;
+                    }
+                }
+            }
+
+            if root.notif-items.length > 0 : ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    padding-right: 6px; padding-bottom: 6px; spacing: 8px; alignment: start;
+                    for item in root.notif-items : Rectangle {
+                        property <color> c-accent: item.source == "whatsapp" ? #2dd4b4 :
+                            (item.source == "reminder" ? #f5a54a :
+                            (item.source == "focus" ? #61c9b2 :
+                            (item.source == "window" ? #a78bfa :
+                            (item.source == "update" || item.source == "disk" ? #60a5fa :
+                            (item.source == "ai" ? #2dd4b4 : #94a3b8)))));
+                        border-radius: 10px;
+                        background: #101516;
+                        border-width: 1px;
+                        border-color: #1e2826;
+                        clip: true;
+
+                        VerticalLayout {
+                            spacing: 0px;
+
+                            // Unified card header (sender/source icon badge + title + count + time + close X)
                             Rectangle {
-                                x: 0px; y: 0px; height: parent.height; border-radius: 1.5px;
-                                width: parent.width * max(0.03, min(1.0, root.focus-target-label == "" ? 1.0 : root.focus-progress));
-                                background: root.focus-target-reached ? #61c9b2 : #f0b36a;
-                                animate width { duration: 320ms; easing: ease-out; }
+                                background: hdr-t.has-hover ? #141c1d : transparent;
+                                animate background { duration: 120ms; easing: ease-out; }
+                                HorizontalLayout {
+                                    padding-left: 11px; padding-right: 8px;
+                                    padding-top: 8px; padding-bottom: item.count > 1 ? 5px : 4px;
+                                    spacing: 8px; cross-axis-alignment: center;
+                                    Rectangle {
+                                        width: 22px; height: 22px; horizontal-stretch: 0;
+                                        border-radius: 6px;
+                                        background: item.source == "whatsapp" ? #122420 :
+                                            (item.source == "reminder" ? #241b10 :
+                                            (item.source == "window" ? #1d1829 : #141d26));
+                                        border-width: 1px;
+                                        border-color: item.source == "whatsapp" ? #254b42 :
+                                            (item.source == "reminder" ? #4f3a1e :
+                                            (item.source == "window" ? #3e3159 : #22384f));
+                                        NotifGlyph { source-kind: item.source; size: 12px; }
+                                    }
+                                    Text {
+                                        text: item.title;
+                                        horizontal-stretch: 1; min-width: 0px;
+                                        font-size: 11.5px; font-weight: 650; color: #f2f7f5;
+                                        vertical-alignment: center; overflow: elide;
+                                    }
+                                    if item.count > 1 : Rectangle {
+                                        height: 16px; width: max(18px, cnt-t.preferred-width + 9px);
+                                        horizontal-stretch: 0; border-radius: 8px;
+                                        background: #132823; border-width: 1px; border-color: #254b42;
+                                        cnt-t := Text {
+                                            x: 0px; y: 0px; width: parent.width; height: parent.height;
+                                            text: item.count;
+                                            font-family: "Cascadia Mono"; font-size: 8.5px; font-weight: 650;
+                                            color: #61c9b2; horizontal-alignment: center; vertical-alignment: center;
+                                        }
+                                    }
+                                    Text {
+                                        text: item.time-label;
+                                        horizontal-stretch: 0;
+                                        font-family: "Cascadia Mono"; font-size: 8.5px; color: #7b8a86;
+                                        vertical-alignment: center;
+                                    }
+                                    GhostIcon {
+                                        width: 18px; height: 18px; icon-size: 8.5px; horizontal-stretch: 0;
+                                        tint: #748581; hover-tint: #ffffff;
+                                        glyph: @image-url("icons/close.svg");
+                                        clicked => {
+                                            if item.count > 1 {
+                                                root.notif-cmd("del-thread:" + item.source + "|" + item.thread-key);
+                                            } else {
+                                                root.notif-cmd("del-item:" + item.id);
+                                            }
+                                        }
+                                    }
+                                }
+                                hdr-t := TouchArea {
+                                    x: 0px; y: 0px; width: parent.width - 30px; height: parent.height;
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        if item.count > 1 {
+                                            root.notif-cmd("toggle-thread:" + item.source + "|" + item.thread-key);
+                                        } else if item.action-kind != "" {
+                                            root.notif-cmd("open-item:" + item.id);
+                                        }
+                                    }
+                                }
                             }
-                        }
-                    }
-                    SoftBtn {
-                        glyph: @image-url("icons/pause.svg"); accent: true; height: 30px;
-                        clicked => { root.focus-cmd("play"); }
-                    }
-                }
-                Rectangle {
-                    height: 44px; border-radius: 9px; background: #121516; clip: true;
-                    Rectangle {
-                        x: 6px; y: 5px; width: 34px; height: 34px; border-radius: 8px;
-                        background: root.media-playing ? #13221f : #181c1d;
-                        animate background { duration: 280ms; easing: ease-in-out; }
-                        if root.media-playing : EqBars {
-                            b0: root.eq-0; b1: root.eq-1; b2: root.eq-2; b3: root.eq-3;
-                            bar-color: #61c9b2; max-h: 14px; bar-w: 2.2px;
-                        }
-                        if !root.media-playing : Image {
-                            width: 14px; height: 14px; source: @image-url("icons/music.svg"); colorize: #8c9390;
-                        }
-                    }
-                    VerticalLayout {
-                        x: 48px; y: 0px; width: 242px; height: 44px; alignment: center; spacing: 1px;
-                        Text {
-                            text: root.media-title; width: 242px; font-size: 11.5px; font-weight: 600;
-                            color: #f4f6f5; overflow: elide;
-                        }
-                        Text {
-                            text: root.media-source; width: 242px; font-size: 9.5px; color: #8c9390; overflow: elide;
-                        }
-                    }
-                    HorizontalLayout {
-                        x: parent.width - 96px; y: 0px; width: 90px; height: 44px;
-                        spacing: 4px; cross-axis-alignment: center; alignment: end;
-                        GhostIcon { glyph: @image-url("icons/prev.svg"); icon-size: 11px; clicked => { root.media-cmd("prev"); } }
-                        SoftBtn {
-                            white-fill: true; height: 26px; icon-size: 10px;
-                            glyph: root.media-playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
-                            clicked => { root.media-cmd("toggle"); }
-                        }
-                        GhostIcon { glyph: @image-url("icons/next.svg"); icon-size: 11px; clicked => { root.media-cmd("next"); } }
-                    }
-                }
-            }
 
-            // CASE B: Media active, Focus idle
-            if !root.focus-running && root.show-media && root.media-has-session : VerticalLayout {
-                vertical-stretch: 1; spacing: 9px;
-                Rectangle {
-                    height: 46px; width: parent.width; clip: true;
-                    Rectangle {
-                        x: 0px; y: 0px; width: 46px; height: 46px; border-radius: 10px;
-                        background: root.media-playing ? #13221f : #151819;
-                        animate background { duration: 280ms; easing: ease-in-out; }
-                        if root.media-playing : EqBars {
-                            b0: root.eq-0; b1: root.eq-1; b2: root.eq-2; b3: root.eq-3;
-                            bar-color: #61c9b2; max-h: 18px; bar-w: 2.6px; bar-gap: 2.6px;
-                        }
-                        if !root.media-playing : Image {
-                            width: 17px; height: 17px; source: @image-url("icons/music.svg"); colorize: #8c9390;
-                        }
-                    }
-                    VerticalLayout {
-                        x: 58px; y: 0px; width: 378px; height: 46px; alignment: center; spacing: 2px;
-                        TouchArea {
-                            width: 378px; height: 23px;
-                            Text {
-                                x: 0px; y: 0px; width: parent.width; height: parent.height;
-                                text: root.media-title; font-size: 12.5px; font-weight: 650;
-                                color: #ffffff; overflow: elide;
+                            // Grouped chat messages (phone-style single thread inside the same card with left rail)
+                            if item.count > 1 && item.messages.length > 0 : HorizontalLayout {
+                                padding-left: 11px; padding-right: 8px; padding-bottom: 7px;
+                                spacing: 8px;
+                                // Subtle vertical thread rail aligned directly below the icon badge
+                                Rectangle {
+                                    width: 22px; horizontal-stretch: 0; background: transparent;
+                                    Rectangle {
+                                        x: 10px; y: 2px; width: 2px; height: parent.height - 4px;
+                                        border-radius: 1px;
+                                        background: item.source == "whatsapp" ? #1f443b : #293332;
+                                    }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1; min-width: 0px;
+                                    spacing: item.expanded ? 0px : 3px;
+                                    for msg[idx] in item.messages : VerticalLayout {
+                                        spacing: 0px;
+                                        if item.expanded && idx > 0 : Rectangle {
+                                            height: 1px; background: #182220;
+                                        }
+                                        Rectangle {
+                                            background: (item.expanded && mt.has-hover) ? #141e1c : transparent;
+                                            HorizontalLayout {
+                                                padding-top: item.expanded ? 5px : 1px;
+                                                padding-bottom: item.expanded ? 5px : 1px;
+                                                spacing: 8px; cross-axis-alignment: center;
+                                                Text {
+                                                    text: msg.text;
+                                                    horizontal-stretch: 1; min-width: 0px;
+                                                    font-size: 10.5px;
+                                                    color: (idx + 1 == item.messages.length) ? #eef5f3 : #bfd0cb;
+                                                    wrap: word-wrap;
+                                                }
+                                                Text {
+                                                    text: msg.time-label;
+                                                    horizontal-stretch: 0;
+                                                    font-family: "Cascadia Mono"; font-size: 8px; color: #6c7f7a;
+                                                    vertical-alignment: center;
+                                                }
+                                                if item.expanded : GhostIcon {
+                                                    width: 16px; height: 16px; icon-size: 7.5px; horizontal-stretch: 0;
+                                                    tint: #667b76; hover-tint: #ffffff;
+                                                    glyph: @image-url("icons/close.svg");
+                                                    clicked => { root.notif-cmd("del-item:" + msg.id); }
+                                                }
+                                            }
+                                            mt := TouchArea {
+                                                x: 0px; y: 0px;
+                                                width: item.expanded ? parent.width - 22px : parent.width;
+                                                height: parent.height;
+                                                mouse-cursor: pointer;
+                                                clicked => {
+                                                    if !item.expanded {
+                                                        root.notif-cmd("toggle-thread:" + item.source + "|" + item.thread-key);
+                                                    } else if item.action-kind != "" {
+                                                        root.notif-cmd("open-item:" + msg.id);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
-                        }
-                        Text {
-                            text: root.media-artist == "" ? root.media-source : (root.media-artist + " · " + root.media-source);
-                            width: 378px; font-size: 10.5px; color: #8c9390; overflow: elide;
-                        }
-                    }
-                }
-                if root.media-has-timeline : HorizontalLayout {
-                    height: 14px; spacing: 8px; cross-axis-alignment: center;
-                    Text { text: root.media-elapsed; font-family: "Cascadia Mono"; font-size: 9.5px; color: #7e8583; }
-                    Rectangle {
-                        horizontal-stretch: 1; height: 3px; border-radius: 1.5px; background: #222628;
-                        Rectangle {
-                            x: 0px; y: 0px; height: parent.height; border-radius: 1.5px;
-                            width: parent.width * max(0.02, min(1.0, root.media-progress));
-                            background: #ffffff;
-                            animate width { duration: 420ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-                        }
-                    }
-                    Text { text: root.media-duration; font-family: "Cascadia Mono"; font-size: 9.5px; color: #7e8583; }
-                }
-                HorizontalLayout {
-                    height: 36px; spacing: 10px; cross-axis-alignment: center;
-                    HorizontalLayout {
-                        spacing: 12px; cross-axis-alignment: center; alignment: start;
-                        GhostIcon { width: 28px; height: 28px; icon-size: 12px; tint: #c8cecc; glyph: @image-url("icons/prev.svg"); clicked => { root.media-cmd("prev"); } }
-                        SoftBtn {
-                            white-fill: true; height: 34px; icon-size: 12px;
-                            glyph: root.media-playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
-                            clicked => { root.media-cmd("toggle"); }
-                        }
-                        GhostIcon { width: 28px; height: 28px; icon-size: 12px; tint: #c8cecc; glyph: @image-url("icons/next.svg"); clicked => { root.media-cmd("next"); } }
-                    }
-                    Rectangle { horizontal-stretch: 1; }
-                    SoftBtn {
-                        label: root.timer;
-                        glyph: @image-url("icons/focus.svg");
-                        subtle: true; height: 28px; text-size: 10.5px; icon-size: 11px;
-                        clicked => { root.focus-cmd("play"); }
-                    }
-                }
-                if root.top-tasks.length > 0 : Rectangle {
-                    height: 24px; border-radius: 6px;
-                    background: mnx-t.has-hover ? #161a1b : transparent;
-                    animate background { duration: 150ms; easing: ease-out; }
-                    HorizontalLayout {
-                        padding-left: 4px; padding-right: 4px; spacing: 7px; cross-axis-alignment: center;
-                        Rectangle { width: 12px; height: 12px; border-radius: 3.5px; border-width: 1.5px; border-color: #464e4c; }
-                        Text { text: root.top-tasks[0].title; font-size: 10.5px; color: #9ea5a3; horizontal-stretch: 1; overflow: elide; }
-                    }
-                    mnx-t := TouchArea { mouse-cursor: pointer; clicked => { root.toggle-task(root.top-tasks[0].id); } }
-                }
-            }
 
-            // CASE C: No Media active (Focus timer + ambient + next task)
-            if !(root.show-media && root.media-has-session) : VerticalLayout {
-                vertical-stretch: 1; spacing: 10px; alignment: center;
-                HorizontalLayout {
-                    height: 62px; cross-axis-alignment: center; spacing: 14px;
-                    VerticalLayout {
-                        horizontal-stretch: 1; alignment: center; spacing: 3px;
-                        HorizontalLayout {
-                            spacing: 6px; cross-axis-alignment: center;
-                            Text {
-                                text: root.focus-target-reached ? "TARGET TERCAPAI" : (root.focus-running ? "WAKTU KERJA" : (root.focus-elapsed-secs > 0 ? "DIJEDA" : "WAKTU KERJA"));
-                                font-size: 9px; font-weight: 700; letter-spacing: 1.2px;
-                                color: root.focus-target-reached ? #61c9b2 : #f0b36a;
+                            // Single-item message body cleanly aligned under title
+                            if item.count <= 1 && item.body != "" : HorizontalLayout {
+                                padding-left: 41px; padding-right: 12px; padding-bottom: 8px;
+                                Text {
+                                    text: item.body;
+                                    horizontal-stretch: 1; min-width: 0px;
+                                    font-size: 10.5px; color: #c7d4d0;
+                                    wrap: word-wrap;
+                                }
                             }
-                            if root.focus-target-label != "" : Text {
-                                text: "· Target " + root.focus-target-label;
-                                font-size: 9.5px; font-weight: 500; color: #7e8683;
-                            }
-                        }
-                        Text {
-                            text: root.timer; font-family: "Cascadia Mono"; font-size: 28px; font-weight: 600;
-                            color: #ffffff;
-                        }
-                        Rectangle {
-                            height: 3px; border-radius: 1.5px; background: #1d2122; clip: true;
-                            Rectangle {
-                                x: 0px; y: 0px; height: parent.height; border-radius: 1.5px;
-                                width: parent.width * max(root.focus-running || root.focus-elapsed-secs > 0 ? 0.03 : 0.0, min(1.0, root.focus-target-label == "" ? (root.focus-running ? 1.0 : 0.0) : root.focus-progress));
-                                background: root.focus-target-reached ? #61c9b2 : #f0b36a;
-                                animate width { duration: 320ms; easing: ease-out; }
-                            }
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center; spacing: 6px;
-                        SoftBtn {
-                            label: root.focus-running ? "Jeda" : (root.focus-elapsed-secs > 0 ? "Lanjut" : "Mulai");
-                            glyph: root.focus-running ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
-                            accent: true; height: 32px; fixed-w: 84px;
-                            clicked => { root.focus-cmd("play"); }
-                        }
-                    }
-                }
-                HorizontalLayout {
-                    height: 24px; spacing: 4px; cross-axis-alignment: center;
-                    Text { text: "Latar"; font-size: 10.5px; font-weight: 600; color: #929b98; }
-                    Rectangle { horizontal-stretch: 1; }
-                    for am in [{l: "Mati", id: 0}, {l: "Hujan", id: 1}, {l: "Brown", id: 2}, {l: "Angin", id: 3}] : Rectangle {
-                        height: 22px; width: am-l2.preferred-width + 13px; border-radius: 6px;
-                        background: root.ambient-mode == am.id ? #1f2425 : (am-t2.has-hover ? #151819 : transparent);
-                        animate background { duration: 180ms; easing: ease-out; }
-                        am-l2 := Text {
-                            x: 0px; y: 0px; width: parent.width; height: parent.height;
-                            text: am.l; font-size: 10.5px;
-                            font-weight: root.ambient-mode == am.id ? 650 : 500;
-                            color: root.ambient-mode == am.id ? #f5d19d : #8a918e;
-                            horizontal-alignment: center; vertical-alignment: center;
-                            animate color { duration: 180ms; easing: ease-out; }
-                        }
-                        am-t2 := TouchArea { mouse-cursor: pointer; clicked => { root.set-ambient(am.id); } }
-                    }
-                }
-                if root.top-tasks.length > 0 : Rectangle {
-                    height: 26px; border-radius: 7px;
-                    background: nx-t.has-hover ? #171b1c : #111415;
-                    animate background { duration: 150ms; easing: ease-out; }
-                    HorizontalLayout {
-                        padding-left: 8px; padding-right: 8px; spacing: 8px; cross-axis-alignment: center;
-                        Rectangle { width: 13px; height: 13px; border-radius: 4px; border-width: 1.5px; border-color: #464e4c; }
-                        Text { text: root.top-tasks[0].title; font-size: 11px; color: #dce0de; horizontal-stretch: 1; overflow: elide; }
-                    }
-                    nx-t := TouchArea { mouse-cursor: pointer; clicked => { root.toggle-task(root.top-tasks[0].id); } }
-                }
-            }
 
-            // Shared bottom strip: live typing WPM + recent keystrokes + clear toggle
-            Rectangle {
-                height: 28px; border-radius: 7px; background: #101415;
-                border-width: 1px; border-color: #1c2223; clip: true;
-                HorizontalLayout {
-                    x: 8px; y: 0px; width: parent.width - 12px; height: parent.height;
-                    spacing: 7px; cross-axis-alignment: center;
-                    Rectangle {
-                        height: 22px; width: ks-st.preferred-width + 4px; border-radius: 4px;
-                        background: ks-tg.has-hover ? #181e1f : transparent;
-                        ks-st := HorizontalLayout {
-                            x: 2px; y: 0px; width: parent.width - 4px; height: parent.height;
-                            spacing: 4px; cross-axis-alignment: center;
-                            PulseDot {
-                                dot-color: root.keylogger-actively-typing ? #61c9b2 : (root.keylogger-enabled ? #6e7673 : #ee886f);
-                                pulse-on: root.keylogger-actively-typing && root.pulse-on;
-                                core: 4.5px;
+                            // Clean unified card footer bar with expand/collapse + action pills
+                            if item.count > 1 || item.action-kind == "wa-open" || item.action-kind == "snooze-alarm" || item.action-kind == "open-page" || item.action-kind == "ai-open" : VerticalLayout {
+                                spacing: 0px;
+                                Rectangle { height: 1px; background: #182120; }
+                                Rectangle {
+                                    background: #0c1112;
+                                    HorizontalLayout {
+                                        padding-left: 11px; padding-right: 8px;
+                                        padding-top: 5px; padding-bottom: 5px;
+                                        spacing: 6px; cross-axis-alignment: center;
+                                        Text {
+                                            text: item.count > 1
+                                                ? (item.hidden-count > 0
+                                                    ? ("+" + item.hidden-count + " pesan sebelumnya")
+                                                    : (item.count + " pesan dalam grup"))
+                                                : (item.source == "whatsapp" ? "WhatsApp" :
+                                                    (item.source == "reminder" ? "Pengingat" :
+                                                    (item.source == "focus" ? "Fokus" :
+                                                    (item.source == "window" ? "Jendela" :
+                                                    (item.source == "update" ? "Pembaruan" :
+                                                    (item.source == "disk" ? "Disk" :
+                                                    (item.source == "ai" ? "Sorela AI" : "Sistem")))))));
+                                            horizontal-stretch: 1; min-width: 0px;
+                                            font-size: 9px; color: #6e807b;
+                                            vertical-alignment: center; overflow: elide;
+                                        }
+                                        if item.count > 1 : Rectangle {
+                                            height: 21px; width: exp-row.preferred-width + 12px;
+                                            horizontal-stretch: 0; border-radius: 5px;
+                                            background: exp-t.has-hover ? #192223 : transparent;
+                                            animate background { duration: 120ms; easing: ease-out; }
+                                            exp-row := HorizontalLayout {
+                                                x: 0px; y: 0px; width: parent.width; height: parent.height;
+                                                spacing: 3px; cross-axis-alignment: center; alignment: center;
+                                                Text {
+                                                    text: item.expanded ? "Ringkas" : "Lihat semua";
+                                                    font-size: 9px; font-weight: 560;
+                                                    color: exp-t.has-hover ? #dfe9e6 : #8fa19c;
+                                                    vertical-alignment: center;
+                                                }
+                                                Image {
+                                                    width: 9px; height: 9px;
+                                                    source: item.expanded ? @image-url("icons/chevron-down.svg") : @image-url("icons/chevron-right.svg");
+                                                    colorize: exp-t.has-hover ? #dfe9e6 : #7d908b;
+                                                }
+                                            }
+                                            exp-t := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { root.notif-cmd("toggle-thread:" + item.source + "|" + item.thread-key); }
+                                            }
+                                        }
+                                        if item.action-kind == "snooze-alarm" : Rectangle {
+                                            height: 21px; width: snz-lbl.preferred-width + 14px;
+                                            horizontal-stretch: 0; border-radius: 5px;
+                                            background: snz-t.has-hover ? #362614 : #241b10;
+                                            border-width: 1px; border-color: #4f3a1e;
+                                            animate background { duration: 120ms; easing: ease-out; }
+                                            snz-lbl := Text {
+                                                x: 0px; y: 0px; width: parent.width; height: parent.height;
+                                                text: "Tunda 15m";
+                                                font-size: 9px; font-weight: 600; color: #f6d7ab;
+                                                horizontal-alignment: center; vertical-alignment: center;
+                                            }
+                                            snz-t := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { root.notif-cmd("snooze-alarm:" + item.id + ":" + item.action-payload); }
+                                            }
+                                        }
+                                        if item.action-kind == "wa-open" || item.action-kind == "open-page" || item.action-kind == "ai-open" : Rectangle {
+                                            height: 21px; width: act-lbl.preferred-width + 16px;
+                                            horizontal-stretch: 0; border-radius: 5px;
+                                            background: item.source == "whatsapp"
+                                                ? (act-t.has-hover ? #237d6d : #195f53)
+                                                : (act-t.has-hover ? #222c2d : #161d1e);
+                                            border-width: item.source == "whatsapp" ? 0px : 1px;
+                                            border-color: #243031;
+                                            animate background { duration: 120ms; easing: ease-out; }
+                                            act-lbl := Text {
+                                                x: 0px; y: 0px; width: parent.width; height: parent.height;
+                                                text: item.source == "whatsapp" ? "Buka Chat →" : (item.action-kind == "ai-open" ? "Buka AI →" : "Buka →");
+                                                font-size: 9px; font-weight: 600;
+                                                color: item.source == "whatsapp" ? #f4fffc : #d4e0dc;
+                                                horizontal-alignment: center; vertical-alignment: center;
+                                            }
+                                            act-t := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { root.notif-cmd("open-item:" + item.id); }
+                                            }
+                                        }
+                                    }
+                                }
                             }
-                            Text {
-                                text: root.keylogger-status;
-                                font-size: 10px; font-weight: 600;
-                                color: root.keylogger-actively-typing ? #cdeee6 : (root.keylogger-enabled ? #b4bcba : #ee886f);
-                                vertical-alignment: center;
-                            }
                         }
-                        ks-tg := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.keylogger-toggle(); }
-                        }
-                    }
-                    Rectangle { width: 1px; height: 12px; background: #202628; }
-                    Rectangle {
-                        horizontal-stretch: 1; height: 22px; clip: true;
-                        Text {
-                            x: 0px; y: 0px; width: parent.width; height: parent.height;
-                            text: root.keylogger-recent;
-                            font-family: "Cascadia Mono"; font-size: 9.5px;
-                            color: root.keylogger-recent == "Belum ada ketikan" ? #889390 : (kl-open.has-hover ? #ffffff : #dce2e0);
-                            overflow: elide; vertical-alignment: center;
-                        }
-                        kl-open := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.open-main(12); }
-                        }
-                    }
-                    if root.keylogger-last-time != "" : Text {
-                        text: root.keylogger-last-time;
-                        font-family: "Cascadia Mono"; font-size: 9px;
-                        color: #8c9693; vertical-alignment: center;
-                    }
-                    if root.keylogger-last-time != "" : GhostIcon {
-                        width: 20px; height: 20px; icon-size: 10px;
-                        tint: #7b8380; hover-tint: #ffffff;
-                        glyph: @image-url("icons/reset.svg");
-                        clicked => { root.keylogger-clear(); }
                     }
                 }
             }

@@ -93,6 +93,22 @@ component IconAction inherits Rectangle {
     ia-t := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
+component PanelAction inherits Rectangle {
+    in property <image> glyph;
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> selected: false;
+    callback clicked();
+    width: 32px; height: 32px; horizontal-stretch: 0;
+    border-radius: 8px;
+    background: selected ? C.pale : (pa-t.has-hover ? C.hover : transparent);
+    opacity: enabled ? 1 : 0.45;
+    accessible-role: button; accessible-label: label;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    Image { width: 16px; height: 16px; source: root.glyph; colorize: root.selected || pa-t.has-hover ? C.teal : C.muted; }
+    pa-t := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
 component StatRow inherits HorizontalLayout {
     in property <string> label;
     in property <string> value;
@@ -126,6 +142,10 @@ component CapPill inherits Rectangle {
 }
 
 export component AiPanel inherits Rectangle {
+    background: C.paper;
+    border-width: 1px; border-color: C.line;
+    border-bottom-left-radius: 14px; border-bottom-right-radius: 14px;
+    clip: true;
     in-out property <int> active-session-id: 0;
     in-out property <int> agent-mode: 0; // 0=Agent, 1=Rencana, 2=Tanya
     in-out property <string> session-query: "";
@@ -226,37 +246,69 @@ export component AiPanel inherits Rectangle {
             return reject;
         }
     }
-    Panel {
-        x: 0px; y: 0px; width: parent.width; height: 44px;
+    Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: 54px;
+        background: C.surface;
+        Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: C.line; }
         HorizontalLayout {
-            padding-left: 8px; padding-right: 8px; spacing: 4px; cross-axis-alignment: center;
-            Btn {
-                label: root.history-open || root.inspector-open ? "Kembali" : "Riwayat";
-                quiet: true; height: 28px;
-                clicked => {
-                    if (root.inspector-open) { root.inspector-open = false; }
-                    else { root.history-open = !root.history-open; }
+            x: 14px; y: 0px; width: parent.width - 28px; height: parent.height;
+            spacing: 6px; cross-axis-alignment: center;
+            Rectangle {
+                width: 32px; height: 32px; horizontal-stretch: 0; border-radius: 9px;
+                background: C.pale; border-width: 1px; border-color: C.line;
+                Image { width: 17px; height: 17px; source: @image-url("icons/spark.svg"); colorize: C.teal; }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1; min-width: 0px; spacing: 1px; alignment: center;
+                T {
+                    text: root.history-open ? "Riwayat obrolan" : (root.inspector-open ? "Konteks obrolan" : "Sorela AI");
+                    font-size: 14px; font-weight: 700; color: C.ink; overflow: elide;
+                }
+                T {
+                    text: root.history-open ? "Pilih percakapan" : (root.inspector-open ? root.ctx-short-label : root.session-title);
+                    font-size: 11px; color: C.muted; overflow: elide;
                 }
             }
-            T {
-                horizontal-stretch: 1; font-weight: 650; overflow: elide;
-                text: root.history-open ? "Riwayat obrolan" : (root.inspector-open ? "Konteks" : root.session-title);
+            if root.width >= 560px && !root.history-open && !root.inspector-open : Rectangle {
+                width: 48px; height: 22px; horizontal-stretch: 0; border-radius: 5px;
+                background: C.soft;
+                Mono { text: "Alt+Q"; font-size: 10px; color: C.muted; horizontal-alignment: center; }
             }
-            Btn {
-                label: "Baru"; height: 28px; enabled: !root.busy;
+            if root.width >= 480px && (root.history-open || root.inspector-open) : Btn {
+                glyph: @image-url("icons/chevron-left.svg"); label: "Kembali"; quiet: true; height: 30px;
+                clicked => { root.history-open = false; root.inspector-open = false; }
+            }
+            if root.width < 480px && (root.history-open || root.inspector-open) : PanelAction {
+                glyph: @image-url("icons/chevron-left.svg"); label: "Kembali ke chat";
+                clicked => { root.history-open = false; root.inspector-open = false; }
+            }
+            if !root.history-open && !root.inspector-open && root.width >= 480px : Btn {
+                glyph: @image-url("icons/history.svg"); label: "Riwayat"; quiet: true; height: 30px;
+                clicked => { root.history-open = true; }
+            }
+            if !root.history-open && !root.inspector-open && root.width < 480px : PanelAction {
+                glyph: @image-url("icons/history.svg"); label: "Riwayat obrolan";
+                clicked => { root.history-open = true; }
+            }
+            if root.width >= 480px : Btn {
+                glyph: @image-url("icons/plus.svg"); label: "Baru"; height: 30px; enabled: !root.busy;
                 clicked => { root.new-session(); root.history-open = false; root.inspector-open = false; }
             }
-            Btn {
-                label: root.wide ? "Kecilkan" : "Perlebar"; quiet: true; height: 28px;
-                clicked => { root.resize-panel(); }
+            if root.width < 480px : PanelAction {
+                glyph: @image-url("icons/plus.svg"); label: "Obrolan baru"; enabled: !root.busy;
+                clicked => { root.new-session(); root.history-open = false; root.inspector-open = false; }
             }
-            IconAction { glyph: @image-url("icons/close.svg"); clicked => { root.dismiss(); } }
+            if root.width >= 480px : PanelAction {
+                glyph: root.wide ? @image-url("icons/collapse.svg") : @image-url("icons/expand.svg"); label: root.wide ? "Kecilkan panel" : "Perlebar panel";
+                selected: root.wide; clicked => { root.resize-panel(); }
+            }
+            PanelAction { glyph: @image-url("icons/close.svg"); label: "Tutup chat"; clicked => { root.dismiss(); } }
         }
     }
 
     // ─── LEFT RAIL: Searchable, pinnable, renamable session history ───
     if root.history-open : Panel {
-        x: 0px; y: 44px; width: parent.width; height: parent.height - 44px; clip: true;
+        x: 0px; y: 54px; width: parent.width; height: parent.height - 54px; clip: true;
         VerticalLayout {
             padding: 10px; spacing: 8px;
 
@@ -421,11 +473,11 @@ export component AiPanel inherits Rectangle {
     // ─── CENTER WORKSPACE: Full deterministic width, editorial thread & unified composer ───
     Panel {
         visible: !root.history-open && !root.inspector-open;
-        x: 0px; y: 44px; width: parent.width; height: parent.height - 44px; clip: true;
+        x: 0px; y: 54px; width: parent.width; height: parent.height - 54px; clip: true;
 
         VerticalLayout {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
-            padding: 14px; spacing: 10px;
+            padding: 18px; spacing: 12px;
 
             // Setup reminder banner (hidden for localhost / Ollama!)
             if root.needs-key : Rectangle {
@@ -466,7 +518,7 @@ export component AiPanel inherits Rectangle {
                 VerticalLayout {
                     x: (parent.width - self.width) / 2;
                     y: 0px;
-                    width: min(620px, parent.width - 24px);
+                    width: min(620px, parent.width - 8px);
                     height: parent.height;
                     alignment: center;
                     spacing: 10px;
@@ -488,7 +540,7 @@ export component AiPanel inherits Rectangle {
                             color: C.ink; horizontal-alignment: center;
                         }
                         T {
-                            text: "Asisten agent desktop yang bisa membaca data live, menjalankan tool Sorela, melacak konteks & token, serta merencanakan tugas Anda.";
+                            text: "Tanyakan status Sorela, susun rencana, atau jalankan tugas dengan persetujuan Anda.";
                             font-size: 12px; color: C.muted; horizontal-alignment: center; wrap: word-wrap;
                         }
                         HorizontalLayout {
@@ -583,10 +635,10 @@ export component AiPanel inherits Rectangle {
                             usr-col := VerticalLayout {
                                 x: 0px; y: 0px; width: parent.width;
                                 padding-left: 12px; padding-right: 12px;
-                                padding-top: 8px; padding-bottom: 7px;
+                                padding-top: 10px; padding-bottom: 9px;
                                 spacing: 4px; alignment: start;
                                 T {
-                                    text: m.text; font-size: 12.5px; color: C.ink;
+                                    text: m.text; font-size: 13px; color: C.ink;
                                     wrap: word-wrap;
                                 }
                                 HorizontalLayout {
@@ -688,7 +740,7 @@ export component AiPanel inherits Rectangle {
                                 // Main editorial answer body
                                 T {
                                     text: m.text;
-                                    font-size: 12.5px; color: C.ink;
+                                    font-size: 13px; color: C.ink;
                                     wrap: word-wrap;
                                 }
 
@@ -794,28 +846,28 @@ export component AiPanel inherits Rectangle {
 
             // ── UNIFIED CODEX / ANTIGRAVITY COMPOSER CARD ──
             Rectangle {
-                height: 99px;
+                height: 104px;
                 border-radius: 11px;
                 background: C.subtle;
                 border-width: 1px;
                 border-color: root.busy ? C.teal : (comp-in.has-focus ? C.teal : C.line);
                 VerticalLayout {
                     x: 0px; y: 0px; width: parent.width; height: parent.height;
-                    padding-left: 12px; padding-right: 10px;
-                    padding-top: 8px; padding-bottom: 7px;
+                    padding-left: 13px; padding-right: 12px;
+                    padding-top: 10px; padding-bottom: 9px;
                     spacing: 6px;
 
                     Rectangle {
                         height: 47px; clip: true;
                         if root.draft-prompt == "" : T {
                             x: 0px; y: 0px; width: parent.width; height: parent.height;
-                            text: "Tulis pesan, perintah, atau ketik / untuk shortcut…";
-                            font-size: 12.5px; color: C.muted; vertical-alignment: center;
+                            text: "Tulis pesan atau ketik / untuk perintah…";
+                            font-size: 13px; color: C.muted; vertical-alignment: top;
                         }
                         comp-in := TextInput {
                             x: 0px; y: 0px; width: parent.width; height: parent.height;
                             text <=> root.draft-prompt;
-                            font-size: 12.5px; color: C.ink;
+                            font-size: 13px; color: C.ink;
                             wrap: word-wrap; single-line: false;
                             edited => { root.draft-changed(self.text); }
                             key-pressed(event) => {
@@ -881,7 +933,7 @@ export component AiPanel inherits Rectangle {
 
                         // Live Context Window Meter Pill
                         Rectangle {
-                            height: 24px; width: ctx-row.preferred-width + 20px;
+                            height: 24px; width: ctx-row.preferred-width + 32px;
                             border-radius: 6px;
                             background: ctx-pill-t.has-hover ? C.hover : C.surface;
                             border-width: 1px;
@@ -891,7 +943,11 @@ export component AiPanel inherits Rectangle {
                                 clicked => { root.inspector-open = !root.inspector-open; }
                             }
                             ctx-row := HorizontalLayout {
-                                x: 10px; y: 0px; height: parent.height; spacing: 7px; cross-axis-alignment: center;
+                                x: 10px; y: 0px; width: parent.width - 20px; height: parent.height; spacing: 7px; cross-axis-alignment: center;
+                                if root.width >= 540px : Text {
+                                    text: "Konteks"; font-size: 10px; font-weight: 600; color: C.muted;
+                                    vertical-alignment: center;
+                                }
                                 if root.width >= 540px : Rectangle {
                                     width: 36px; height: 4px; border-radius: 2px; background: C.track; clip: true;
                                     Rectangle {
@@ -913,7 +969,7 @@ export component AiPanel inherits Rectangle {
                             primary: !root.busy;
                             danger: root.busy;
                             enabled: root.busy || (!root.needs-key && root.draft-prompt != "");
-                            glyph: root.busy ? @image-url("icons/close.svg") : @image-url("icons/spark.svg");
+                            glyph: root.busy ? @image-url("icons/close.svg") : @image-url("icons/send.svg");
                             label: root.busy ? "Stop" : "Kirim";
                             clicked => {
                                 if (root.busy) {
@@ -931,7 +987,7 @@ export component AiPanel inherits Rectangle {
 
     // Overlay backdrop when narrow viewport turns inspector into a floating drawer
     if root.inspector-open : Panel {
-        x: 0px; y: 44px; width: parent.width; height: parent.height - 44px; clip: true;
+        x: 0px; y: 54px; width: parent.width; height: parent.height - 54px; clip: true;
         VerticalLayout {
             padding: 12px; spacing: 8px;
             HorizontalLayout {

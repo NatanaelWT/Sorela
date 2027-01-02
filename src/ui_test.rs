@@ -42,6 +42,103 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
     let island_ui = island_ui.clone_strong();
     let state = state.clone();
     state.borrow_mut().prefs.ai.endpoint = "http://localhost:11434/v1/chat/completions".into();
+    if std::env::args_os().any(|arg| arg == "--island-polish-check") {
+        let step = std::cell::Cell::new(0);
+        timer.start(TimerMode::Repeated, Duration::from_millis(550), move || {
+            let tick = step.get();
+            step.set(tick + 1);
+            match tick {
+                0 => {
+                    ui.invoke_set_theme_mode(1);
+                    let mut app = state.borrow_mut();
+                    app.prefs.island_enabled = true;
+                    app.prefs.quiet_hours = false;
+                    app.prefs.island_hide_fullscreen = false;
+                    app.db.clear_notifications().unwrap();
+                    app.reload_notifications(&ui).unwrap();
+                    app.push_notification(&ui, "whatsapp", "wa:uji", "Budi", "Laporan sudah siap untuk diperiksa.", "wa-open", "", false).unwrap();
+                    app.push_notification(&ui, "reminder", "alarm:99", "Pengingat", "Rapat pukul 14.00", "snooze-alarm", "99", false).unwrap();
+                    app.sync_island(&ui, true);
+                    island_ui.window().set_size(slint::LogicalSize::new(1280., 28.));
+                }
+                1 => {
+                    assert_eq!(island_ui.get_clock_text().len(), 8);
+                    assert!(!island_ui.get_date_text().is_empty());
+                    snapshot_win(island_ui.window(), "polish-bar-1280");
+                    click_window(island_ui.window(), island_ui.get_resource_hit_x(), 14.0);
+                    assert_eq!(island_ui.get_mode(), 0);
+                    click_window(island_ui.window(), island_ui.get_ai_button_hit_x(), 14.0);
+                    assert!(island_ui.get_ai_quick_open());
+                    island_ui.window().set_size(slint::LogicalSize::new(1280., 610.));
+                }
+                2 => {
+                    snapshot_win(island_ui.window(), "polish-ai-empty");
+                    island_ui.invoke_ai_new_session();
+                    island_ui.invoke_ai_send("Ringkas kondisi aplikasi.".into());
+                }
+                3..=12 if ui.get_ai_busy() => {}
+                3..=12 if island_ui.get_ai_messages().row_count() > 0 && !island_ui.get_ai_history_open() && !island_ui.get_ai_inspector_open() => {
+                    snapshot_win(island_ui.window(), "polish-ai-chat");
+                    island_ui.set_ai_history_open(true);
+                }
+                3..=12 if island_ui.get_ai_history_open() => {
+                    snapshot_win(island_ui.window(), "polish-ai-history");
+                    island_ui.set_ai_history_open(false);
+                    island_ui.set_ai_inspector_open(true);
+                }
+                3..=12 if island_ui.get_ai_inspector_open() => {
+                    snapshot_win(island_ui.window(), "polish-ai-context");
+                    island_ui.set_ai_inspector_open(false);
+                    click_window(island_ui.window(), island_ui.get_bell_button_hit_x(), 14.0);
+                    assert_eq!(island_ui.get_mode(), 3);
+                    assert!(!island_ui.get_ai_quick_open());
+                    island_ui.window().set_size(slint::LogicalSize::new(1280., 412.));
+                    step.set(13);
+                }
+                13 => {
+                    snapshot_win(island_ui.window(), "polish-notifications");
+                    island_ui.invoke_set_notif_filter(1);
+                }
+                14 => {
+                    snapshot_win(island_ui.window(), "polish-notifications-wa");
+                    island_ui.set_mode(0);
+                    ui.invoke_set_theme_mode(0);
+                    island::set_test_monitor_width(1024);
+                    state.borrow_mut().sync_island(&ui, true);
+                    island_ui.window().set_size(slint::LogicalSize::new(1024., 28.));
+                }
+                15 => {
+                    snapshot_win(island_ui.window(), "polish-bar-1024-light");
+                    ui.invoke_open_ai();
+                    island_ui.window().set_size(slint::LogicalSize::new(1024., 610.));
+                }
+                16 => {
+                    snapshot_win(island_ui.window(), "polish-ai-light");
+                    state.borrow_mut().close_island_chat(&ui, false);
+                    island::set_test_monitor_width(1440);
+                    state.borrow_mut().sync_island(&ui, true);
+                    island_ui.window().set_size(slint::LogicalSize::new(1440., 28.));
+                }
+                17 => {
+                    assert_eq!(island_ui.get_edge_w(), 1440.0);
+                    snapshot_win(island_ui.window(), "polish-bar-1440");
+                    island::set_test_monitor_width(1920);
+                    state.borrow_mut().sync_island(&ui, true);
+                    island_ui.window().set_size(slint::LogicalSize::new(1920., 28.));
+                }
+                18 => {
+                    assert_eq!(island_ui.get_edge_w(), 1920.0);
+                    snapshot_win(island_ui.window(), "polish-bar-1920");
+                    island::set_test_monitor_width(1280);
+                    let out = std::path::PathBuf::from(std::env::var_os("RK_SHOTS").unwrap()).join("polish-result.txt");
+                    std::fs::write(out, "Island polish UI OK").unwrap();
+                    slint::quit_event_loop().unwrap();
+                }
+                _ => panic!("Island polish check timed out"),
+            }
+        });
+        return timer;
+    }
     if std::env::args_os().any(|arg| arg == "--ai-island-check") {
         let step = std::cell::Cell::new(0);
         let phase = std::cell::Cell::new(0);
@@ -60,10 +157,10 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                     assert_eq!(island_ui.get_ai_mode(), ai::MODE_ASK);
                     snapshot_win(island_ui.window(), "island-ai-empty");
                     let left = (island_ui.get_edge_w() - island_ui.get_ai_width()) / 2.0;
-                    click_window(island_ui.window(), left + 44.0, 20.0);
+                    click_window(island_ui.window(), left + island_ui.get_ai_width() - 228.0, 27.0);
                     assert!(island_ui.get_ai_history_open());
                     snapshot_win(island_ui.window(), "island-ai-history");
-                    click_window(island_ui.window(), left + 44.0, 20.0);
+                    click_window(island_ui.window(), left + island_ui.get_ai_width() - 144.0, 27.0);
                     assert!(!island_ui.get_ai_history_open());
                     island_ui.invoke_ai_draft_changed("Draf sesi pertama".into());
                 }
@@ -911,70 +1008,100 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                 app.prefs.island_enabled = true;
                 app.prefs.quiet_hours = false;
                 app.prefs.island_hide_fullscreen = false;
-                app.clear_island_alert();
+                let _ = app.db.clear_notifications();
+                app.reload_notifications(&ui).unwrap();
                 island_ui.set_mode(0);
-                app.whatsapp.set_simulated_unread(3);
-                for id in 1..=3 {
-                    app.whatsapp.queue.push(whatsapp_queue::Card {
-                        id,
-                        title: format!("Pengirim {id}"),
-                        body: if id == 3 {
-                            "Halo! Ini pesan uji yang cukup panjang dan punya dua baris.\nTolong cek revisi laporan sebelum jam 15:00 ya, terima kasih banyak.".into()
-                        } else {
-                            "Pesan uji yang cukup panjang untuk memeriksa pemotongan satu baris di samping GPU.".into()
-                        },
-                        received: Instant::now(),
-                        received_label: "12:20".into(),
-                    });
-                }
+                app.whatsapp.set_simulated_unread(4);
+                app.whatsapp.queue.push(whatsapp_queue::Card {
+                    id: 1,
+                    title: "Budi".into(),
+                    body: "Halo, file revisi sudah saya kirim.".into(),
+                    received: Instant::now(),
+                    received_label: "12:20:01".into(),
+                });
                 app.sync_whatsapp(&ui).unwrap();
-                assert_eq!(app.whatsapp.queue.active.as_ref().unwrap().id, 1);
-                assert_eq!(app.whatsapp.queue.active2.as_ref().unwrap().id, 2);
-                assert!(app.island_alerts[0].until.is_none());
-                assert!(app.island_alerts[1].until.is_none());
             }
             85 => {
+                // Verify privacy mode stores sanitized text and permanent date + seconds clock render during media playback.
                 assert_eq!(island_ui.get_alert_kind(), 4);
                 assert_eq!(island_ui.get_alert_text().as_str(), "WhatsApp");
-                assert_eq!(island_ui.get_alert_detail().as_str(), "Pesan baru");
-                assert_eq!(island_ui.get_alert2_kind(), 4);
-                assert_eq!(island_ui.get_alert2_text().as_str(), "WhatsApp");
-                assert_eq!(island_ui.get_alert2_detail().as_str(), "Pesan baru");
-                let hit_x = island_ui.get_alert_hit_x();
+                assert_eq!(island_ui.get_clock_text().len(), 8); // HH:MM:SS
+                assert!(!island_ui.get_date_text().is_empty());
+                assert!(island_ui.get_media_has_session());
                 snapshot_win(island_ui.window(), "whatsapp-island-private");
-                click_window(island_ui.window(), hit_x, 14.0);
-            }
-            86 => {
-                assert_eq!(state.borrow().whatsapp.pending_click, Some(1));
-                state.borrow_mut().whatsapp.pending_click = None;
-                assert_eq!(state.borrow().whatsapp.queue.active.as_ref().unwrap().id, 3);
-                assert_eq!(state.borrow().whatsapp.queue.active2.as_ref().unwrap().id, 2);
                 ui.invoke_command("wa-preview-full".into());
                 {
                     let mut a = state.borrow_mut();
+                    let _ = a.db.clear_notifications();
+                    a.whatsapp.queue.push(whatsapp_queue::Card {
+                        id: 2,
+                        title: "Budi".into(),
+                        body: "Halo! Ini pesan pertama dari Budi.".into(),
+                        received: Instant::now(),
+                        received_label: "12:20:05".into(),
+                    });
+                    a.whatsapp.queue.push(whatsapp_queue::Card {
+                        id: 3,
+                        title: "Budi".into(),
+                        body: "Tolong cek revisi laporan sebelum jam 15:00 ya, terima kasih.".into(),
+                        received: Instant::now(),
+                        received_label: "12:20:19".into(),
+                    });
+                    a.sync_whatsapp(&ui).unwrap();
+                    let _ = a.push_notification(
+                        &ui,
+                        "reminder",
+                        "alarm:77",
+                        "Pengingat",
+                        "14:00 Kirim laporan revisi",
+                        "snooze-alarm",
+                        "77",
+                        false,
+                    );
+                    let _ = a.push_notification(
+                        &ui,
+                        "window",
+                        "window:notice",
+                        "Jendela",
+                        "Sematan jendela aktif",
+                        "open-page",
+                        "9",
+                        true,
+                    );
                     a.keylogger.push_sample(&[
                         b'H' as u16, b'A' as u16, b'L' as u16, b'O' as u16, 0x20, b'S' as u16, b'O' as u16,
                     ]);
                     a.sync_island(&ui, true);
                 }
             }
-            87 => {
-                assert_eq!(island_ui.get_alert_text().as_str(), "Pengirim 3");
-                assert_eq!(island_ui.get_alert2_text().as_str(), "Pengirim 2");
-                assert_eq!(island_ui.get_wa_unread(), 3);
+            86 => {
+                // Latest 2 threads sit inline: Window notice (slot 0), Reminder (slot 1); WA Budi stays in history!
+                assert_eq!(island_ui.get_alert_source().as_str(), "window");
+                assert_eq!(island_ui.get_alert2_source().as_str(), "reminder");
+                assert_eq!(island_ui.get_notif_total_count(), 4);
+                assert_eq!(island_ui.get_clock_text().len(), 8);
+                assert!(!island_ui.get_date_text().is_empty());
                 snapshot_win(island_ui.window(), "whatsapp-island-full");
+                // Add one newer WA message so Budi jumps back to slot 0 with (3) bubbles!
                 {
                     let mut a = state.borrow_mut();
+                    a.whatsapp.queue.push(whatsapp_queue::Card {
+                        id: 4,
+                        title: "Budi".into(),
+                        body: "Update terakhir: lampiran PDF juga sudah siap.".into(),
+                        received: Instant::now(),
+                        received_label: "12:20:42".into(),
+                    });
+                    a.sync_whatsapp(&ui).unwrap();
                     assert!(a.open_wa_hover_slot(0));
                     a.sync_island(&ui, true);
                 }
                 let h = 28.0 + island_ui.get_wa_hover_h();
                 island_ui.window().set_size(slint::LogicalSize::new(1280., h));
             }
-            88 => {
+            87 => {
                 assert!(island_ui.get_wa_hover_open());
-                assert_eq!(island_ui.get_wa_hover_sender().as_str(), "Pengirim 3");
-                assert!(island_ui.get_wa_hover_body().contains("Tolong cek revisi laporan"));
+                assert_eq!(island_ui.get_wa_hover_waiting(), 3);
                 snapshot_win(island_ui.window(), "whatsapp-island-hover-card");
                 {
                     let mut a = state.borrow_mut();
@@ -984,29 +1111,61 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                 let h = 28.0 + island_ui.get_wa_hover_h();
                 island_ui.window().set_size(slint::LogicalSize::new(1280., h));
             }
-            89 => {
+            88 => {
                 assert!(island_ui.get_wa_hover_open());
                 assert_eq!(island_ui.get_wa_hover_slot(), 1);
-                assert_eq!(island_ui.get_wa_hover_sender().as_str(), "Pengirim 2");
                 snapshot_win(island_ui.window(), "whatsapp-island-hover-card-slot2");
-                let close2_x = island_ui.get_alert2_close_x();
-                click_window(island_ui.window(), close2_x, 14.0);
+                // Open Mode 3 Notification Center drawer with Budi's thread expanded!
+                {
+                    let mut a = state.borrow_mut();
+                    a.notif_expanded.insert("whatsapp|wa:budi".into());
+                    a.close_wa_hover_state();
+                }
+                island_ui.set_mode(3);
+                state.borrow_mut().sync_notif_ui();
+                state.borrow_mut().sync_island(&ui, true);
+                island_ui.window().set_size(slint::LogicalSize::new(1280., 28. + 384.));
+            }
+            89 => {
+                assert_eq!(island_ui.get_mode(), 3);
+                // 3 unified group cards (Budi with 3 messages inside 1 card, Window, Reminder)
+                assert_eq!(island_ui.get_notif_items().row_count(), 3);
+                snapshot_win(island_ui.window(), "island-notif-center-drawer");
+                // Filter WhatsApp only -> 1 unified Budi card containing 3 messages
+                island_ui.invoke_set_notif_filter(1);
+                assert_eq!(island_ui.get_notif_items().row_count(), 1);
+                // Collapsed preview snapshot (showing last messages + Lihat semua)
+                state.borrow_mut().notif_expanded.clear();
+                state.borrow_mut().sync_notif_ui();
+                snapshot_win(island_ui.window(), "island-notif-center-collapsed");
+                // Clear slot 0 via real X button and verify count drops cleanly
+                island_ui.set_mode(0);
                 island_ui.window().set_size(slint::LogicalSize::new(1280., 28.));
+                state.borrow_mut().sync_notif_ui();
+                state.borrow_mut().sync_island(&ui, true);
+                let close1_x = island_ui.get_alert_close_x();
+                click_window(island_ui.window(), close1_x, 14.0);
             }
             90 => {
-                assert_eq!(state.borrow().whatsapp.queue.active.as_ref().unwrap().id, 3);
-                assert!(state.borrow().whatsapp.queue.active2.is_none());
-                assert!(!island_ui.get_wa_hover_open());
-                island_ui.invoke_alert_action("wa-close:3".into());
-                let mut app = state.borrow_mut();
-                app.set_island_alert(1, "14:00 Kirim laporan revisi", None, 10);
-                app.set_island_alert(3, "Sematan jendela dilepas", None, 10);
+                // Deleting Budi's thread leaves Window & Reminder promoted cleanly to the 2 slots!
+                assert_eq!(island_ui.get_alert_source().as_str(), "window");
+                assert_eq!(island_ui.get_alert2_source().as_str(), "reminder");
+                assert_eq!(island_ui.get_notif_total_count(), 2);
+                snapshot_win(island_ui.window(), "island-alert-inline-reminder");
+                island_ui.invoke_notif_cmd("clear-all".into());
+                assert_eq!(island_ui.get_notif_total_count(), 0);
+                // Verify polished empty state on Pengingat tab with unified date+year+time button
+                island_ui.invoke_set_notif_filter(2);
+                island_ui.set_mode(3);
+                island_ui.window().set_size(slint::LogicalSize::new(1280., 28. + 384.));
+                state.borrow_mut().sync_notif_ui();
+                state.borrow_mut().sync_island(&ui, true);
             }
             91 => {
-                assert_eq!(island_ui.get_alert_kind(), 1);
-                assert_eq!(island_ui.get_alert2_kind(), 3);
-                snapshot_win(island_ui.window(), "island-alert-inline-reminder");
-                state.borrow_mut().clear_island_alert();
+                assert_eq!(island_ui.get_notif_items().row_count(), 0);
+                snapshot_win(island_ui.window(), "island-notif-center-empty");
+                island_ui.set_mode(0);
+                island_ui.window().set_size(slint::LogicalSize::new(1280., 28.));
                 state.borrow_mut().whatsapp.set_simulated_unread(0);
                 ui.set_wa_unread(0);
                 island_ui.set_wa_unread(0);

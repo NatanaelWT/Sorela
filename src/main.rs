@@ -14,6 +14,7 @@ mod keylogger;
 mod layout;
 mod media;
 mod native;
+mod notif;
 mod store;
 mod sysmon;
 mod updater;
@@ -436,6 +437,10 @@ struct App {
     island_ui: slint::Weak<IslandWindow>,
     island_leave_at: Option<Instant>,
     island_alerts: [IslandAlertSlot; 2],
+    notif_threads: Vec<notif::NotifThread>,
+    notif_slot_threads: [Option<(String, String)>; 2],
+    notif_expanded: BTreeSet<String>,
+    notif_filter: i32,
     island_eq_step: u32,
     keylogger: keylogger::Keylogger,
     whatsapp: whatsapp_ui::WhatsAppUi,
@@ -462,6 +467,7 @@ struct App {
     last_media_gen: u64,
     last_keylog_gen: u64,
     last_clock_min: u32,
+    last_clock_sec: u32,
     last_hour_refresh: (u32, u32),
     last_keylog_ui_sync: Instant,
     autostart_cached: bool,
@@ -602,6 +608,7 @@ impl App {
         slot: usize,
         active: bool,
         kind: i32,
+        source: &str,
         text: &str,
         detail: &str,
         id: &str,
@@ -610,6 +617,7 @@ impl App {
         if slot == 0 {
             isl.set_alert_active(active);
             isl.set_alert_kind(kind);
+            isl.set_alert_source(source.into());
             isl.set_alert_text(text.into());
             isl.set_alert_detail(detail.into());
             isl.set_alert_id(id.into());
@@ -617,52 +625,360 @@ impl App {
         } else {
             isl.set_alert2_active(active);
             isl.set_alert2_kind(kind);
+            isl.set_alert2_source(source.into());
             isl.set_alert2_text(text.into());
             isl.set_alert2_detail(detail.into());
             isl.set_alert2_id(id.into());
             isl.set_alert2_progress(progress);
         }
     }
-    fn pick_island_alert_slot(&self, kind: i32) -> usize {
-        if let Some(idx) = self.island_alerts.iter().position(|s| s.kind == 0) {
-            return idx;
+    fn source_to_kind(source: &str) -> i32 {
+        match source {
+            "whatsapp" => 4,
+            "reminder" => 1,
+            "update" | "disk" => 2,
+            _ => 3,
         }
-        // Prefer replacing slot 1 when both slots hold WhatsApp cards so slot 0 stays stable.
-        for idx in [1, 0] {
-            if self.island_alerts[idx].kind == 4 {
-                return idx;
+    }
+    fn finish_live_wa_notice(&mut self, payload: &str, click: bool) {
+        if let Ok(wa_id) = payload.trim().parse::<u64>() {
+            let mut host = self.whatsapp.host.borrow_mut();
+            if host.contains(wa_id) {
+                host.remove(wa_id, click, !click);
             }
         }
-        if matches!(kind, 1 | 2)
-            && let Some(idx) = self.island_alerts.iter().position(|s| s.kind == 3)
-        {
-            return idx;
-        }
-        let rem = |idx: usize| self.island_alerts[idx].until.unwrap_or_else(Instant::now);
-        if rem(0) <= rem(1) { 0 } else { 1 }
     }
-    fn set_island_alert(&mut self, kind: i32, text: &str, alarm_id: Option<i32>, secs: u64) {
-        let slot = self.pick_island_alert_slot(kind);
-        if self.island_alerts[slot].kind == 4 && kind != 4 {
-            self.whatsapp.queue.pause_slot(slot);
-        }
-        let now = Instant::now();
-        self.island_alerts[slot] = IslandAlertSlot {
-            kind,
-            alarm_id,
-            wa_id: None,
-            until: Some(now + Duration::from_secs(secs)),
-            total_secs: secs.max(1) as f32,
+    #[allow(clippy::too_many_arguments)]
+    fn push_notification(
+        &mut self,
+        ui: &MainWindow,
+        source: &str,
+        thread_key: &str,
+        title: &str,
+        body: &str,
+        action_kind: &str,
+        action_payload: &str,
+        dedup: bool,
+    ) -> Result<i32> {
+        let now = Local::now();
+        let time_label = now.format("%H:%M:%S").to_string();
+        let id = self.db.insert_notification(
+            source,
+            thread_key,
+            title,
+            body,
+            now.timestamp(),
+            &time_label,
+            action_kind,
+            action_payload,
+            dedup,
+        )?;
+        self.reload_notifications(ui)?;
+        Ok(id)
+    }
+    fn reload_notifications(&mut self, ui: &MainWindow) -> Result<()> {
+        let rows = self.db.active_notifications(250)?;
+        self.notif_threads = notif::group_threads(&rows);
+        self.sync_notif_ui();
+        self.sync_island(ui, false);
+        Ok(())
+    }
+    fn sync_notif_ui(&mut self) {
+        let Some(isl) = self.island_ui.upgrade() else {
+            return;
         };
-        if let Some(isl) = self.island_ui.upgrade() {
-            Self::write_island_slot_ui(&isl, slot, true, kind, text, "", "", 1.0);
+        let quiet_or_locked = self.is_quiet_now() || !whatsapp_ui::interactive_desktop();
+        let focus_muted = self.prefs.whatsapp.mute_during_focus && self.focus.running();
+        let visible_threads: Vec<&notif::NotifThread> = if quiet_or_locked {
+            Vec::new()
+        } else {
+            self.notif_threads
+                .iter()
+                .filter(|t| !(focus_muted && t.source == "whatsapp"))
+                .collect()
+        };
+        let mut close_hover = false;
+        for slot in 0..2 {
+            if let Some(t) = visible_threads.get(slot) {
+                let kind = Self::source_to_kind(&t.source);
+                let (title, detail) = notif::thread_inline_text(t);
+                let wa_id = if t.source == "whatsapp" {
+                    t.action_payload.parse::<u64>().ok()
+                } else {
+                    None
+                };
+                let alarm_id = if t.action_kind == "snooze-alarm" {
+                    t.action_payload.parse::<i32>().ok()
+                } else {
+                    None
+                };
+                self.island_alerts[slot] = IslandAlertSlot {
+                    kind,
+                    alarm_id,
+                    wa_id,
+                    until: None,
+                    total_secs: 1.0,
+                };
+                self.notif_slot_threads[slot] = Some((t.source.clone(), t.thread_key.clone()));
+                Self::write_island_slot_ui(
+                    &isl,
+                    slot,
+                    true,
+                    kind,
+                    &t.source,
+                    &title,
+                    &detail,
+                    &t.latest_id.to_string(),
+                    1.0,
+                );
+            } else {
+                self.island_alerts[slot] = IslandAlertSlot::default();
+                self.notif_slot_threads[slot] = None;
+                self.island_slot_hover[slot] = false;
+                if self.island_hover_pending.is_some_and(|(s, _)| s == slot) {
+                    self.island_hover_pending = None;
+                }
+                if self.island_hover_slot == Some(slot) {
+                    close_hover = true;
+                }
+                Self::write_island_slot_ui(&isl, slot, false, 0, "", "", "", "", 0.0);
+            }
         }
+        drop(visible_threads);
+        if close_hover {
+            self.close_wa_hover_state();
+        }
+        let wa_unread = self.whatsapp.unread();
+        let (badge_count, badge_kind) = notif::badge_state(&self.notif_threads, wa_unread);
+        let mut c_wa = 0i32;
+        let mut c_rem = 0i32;
+        let mut c_sys = 0i32;
+        for t in &self.notif_threads {
+            let n = t.count as i32;
+            match t.source.as_str() {
+                "whatsapp" => c_wa += n,
+                "reminder" | "focus" => c_rem += n,
+                _ => c_sys += n,
+            }
+        }
+        isl.set_wa_unread(wa_unread);
+        isl.set_notif_badge_count(badge_count);
+        isl.set_notif_badge_kind(badge_kind);
+        isl.set_notif_count_wa(c_wa);
+        isl.set_notif_count_rem(c_rem);
+        isl.set_notif_count_sys(c_sys);
+        isl.set_notif_total_count(c_wa + c_rem + c_sys);
+        isl.set_notif_filter(self.notif_filter);
+        let filtered = notif::filter_threads(&self.notif_threads, self.notif_filter);
+        let mut items = Vec::new();
+        for t in filtered {
+            let tid = notif::thread_key_id(&t.source, &t.thread_key);
+            let expanded = t.count > 1 && self.notif_expanded.contains(&tid);
+            let (msgs, hidden_count) = if t.count > 1 {
+                let slice = if expanded {
+                    &t.messages[..]
+                } else {
+                    let skip = t.messages.len().saturating_sub(3);
+                    &t.messages[skip..]
+                };
+                let hidden = t.messages.len().saturating_sub(slice.len()) as i32;
+                let list: Vec<IslandHoverMsg> = slice
+                    .iter()
+                    .map(|m| IslandHoverMsg {
+                        id: m.id,
+                        text: m.body.as_str().into(),
+                        time_label: m.time_label.as_str().into(),
+                    })
+                    .collect();
+                (list, hidden)
+            } else {
+                (Vec::new(), 0)
+            };
+            items.push(IslandNotifItem {
+                id: t.latest_id,
+                source: t.source.as_str().into(),
+                thread_key: t.thread_key.as_str().into(),
+                title: t.title.as_str().into(),
+                body: t.latest_body.as_str().into(),
+                time_label: t.latest_time.as_str().into(),
+                count: t.count as i32,
+                hidden_count,
+                expanded,
+                action_kind: t.action_kind.as_str().into(),
+                action_payload: t.action_payload.as_str().into(),
+                messages: model(msgs),
+            });
+        }
+        isl.set_notif_items(model(items));
+        if let Some(slot) = self.island_hover_slot
+            && !self.sync_wa_hover_content(slot)
+        {
+            self.close_wa_hover_state();
+        }
+    }
+    fn open_notif_target(
+        &mut self,
+        ui: &MainWindow,
+        source: &str,
+        action_kind: &str,
+        action_payload: &str,
+    ) -> Result<()> {
+        if let Some(isl) = self.island_ui.upgrade() {
+            isl.set_mode(0);
+        }
+        self.close_wa_hover_state();
+        if source == "whatsapp" || action_kind == "wa-open" {
+            if !action_payload.trim().is_empty() {
+                self.finish_live_wa_notice(action_payload, true);
+                let _ = self
+                    .db
+                    .clear_notification_action_by_payload("whatsapp", action_payload);
+                let _ = self.reload_notifications(ui);
+            }
+            ui.invoke_navigate(whatsapp_ui::PAGE);
+            ui.show()?;
+            ui.window().set_minimized(false);
+            native::front();
+        } else if action_kind == "ai-open" {
+            if let Ok(sid) = action_payload.parse::<i32>() {
+                self.ai_notice_session = sid;
+            }
+            self.open_island_chat(ui)?;
+        } else if action_kind == "snooze-alarm" {
+            ui.invoke_navigate(1);
+            ui.show()?;
+            ui.window().set_minimized(false);
+            native::front();
+        } else if action_kind == "open-page"
+            && let Ok(page) = action_payload.trim().parse::<i32>()
+        {
+            ui.invoke_navigate(page);
+            ui.show()?;
+            ui.window().set_minimized(false);
+            native::front();
+        }
+        self.sync_island(ui, true);
+        Ok(())
+    }
+    fn handle_notif_cmd(&mut self, ui: &MainWindow, cmd: &str) -> Result<()> {
+        if let Some(slot_s) = cmd.strip_prefix("open-slot:")
+            && let Ok(slot) = slot_s.parse::<usize>()
+        {
+            if let Some((src, tkey)) = self.notif_slot_threads.get(slot).and_then(|x| x.clone())
+                && let Some(t) = self
+                    .notif_threads
+                    .iter()
+                    .find(|t| t.source == src && t.thread_key == tkey)
+                    .cloned()
+            {
+                self.open_notif_target(ui, &t.source, &t.action_kind, &t.action_payload)?;
+            }
+            return Ok(());
+        }
+        if let Some(slot_s) = cmd.strip_prefix("close-slot:")
+            && let Ok(slot) = slot_s.parse::<usize>()
+        {
+            if let Some((src, tkey)) = self.notif_slot_threads.get(slot).and_then(|x| x.clone()) {
+                let payloads = self.db.dismiss_notification_thread(&src, &tkey)?;
+                if src == "whatsapp" {
+                    for p in payloads {
+                        self.finish_live_wa_notice(&p, false);
+                    }
+                }
+                self.notif_expanded
+                    .remove(&notif::thread_key_id(&src, &tkey));
+                self.reload_notifications(ui)?;
+                self.sync_island(ui, true);
+            }
+            return Ok(());
+        }
+        if let Some(id_s) = cmd.strip_prefix("open-item:")
+            && let Ok(id) = id_s.parse::<i32>()
+        {
+            if let Some(t) = self
+                .notif_threads
+                .iter()
+                .find(|t| t.latest_id == id || t.messages.iter().any(|m| m.id == id))
+                .cloned()
+            {
+                let payload = t
+                    .messages
+                    .iter()
+                    .find(|m| m.id == id)
+                    .map(|m| m.action_payload.clone())
+                    .unwrap_or(t.action_payload.clone());
+                self.open_notif_target(ui, &t.source, &t.action_kind, &payload)?;
+            }
+            return Ok(());
+        }
+        if let Some(id_s) = cmd.strip_prefix("del-item:")
+            && let Ok(id) = id_s.parse::<i32>()
+        {
+            if let Some((src, payload)) = self.db.dismiss_notification(id)?
+                && src == "whatsapp"
+            {
+                self.finish_live_wa_notice(&payload, false);
+            }
+            self.reload_notifications(ui)?;
+            self.sync_island(ui, true);
+            return Ok(());
+        }
+        if let Some(rest) = cmd.strip_prefix("del-thread:")
+            && let Some((src, tkey)) = rest.split_once('|')
+        {
+            let payloads = self.db.dismiss_notification_thread(src, tkey)?;
+            if src == "whatsapp" {
+                for p in payloads {
+                    self.finish_live_wa_notice(&p, false);
+                }
+            }
+            self.notif_expanded.remove(rest);
+            self.reload_notifications(ui)?;
+            self.sync_island(ui, true);
+            return Ok(());
+        }
+        if let Some(rest) = cmd.strip_prefix("toggle-thread:") {
+            if !self.notif_expanded.remove(rest) {
+                self.notif_expanded.insert(rest.to_string());
+            }
+            self.sync_notif_ui();
+            return Ok(());
+        }
+        if let Some(rest) = cmd.strip_prefix("snooze-alarm:") {
+            let mut parts = rest.split(':');
+            let notif_id = parts.next().and_then(|s| s.parse::<i32>().ok());
+            let alarm_id = parts.next().and_then(|s| s.parse::<i32>().ok());
+            if let Some(aid) = alarm_id {
+                self.db.snooze_alarm(aid, 15, Local::now().timestamp())?;
+                self.refresh(ui)?;
+            }
+            if let Some(nid) = notif_id {
+                let _ = self.db.dismiss_notification(nid);
+            }
+            self.reload_notifications(ui)?;
+            self.sync_island(ui, true);
+            return Ok(());
+        }
+        if cmd == "clear-all" {
+            let rows = self.db.clear_notifications()?;
+            for (src, payload) in rows {
+                if src == "whatsapp" {
+                    self.finish_live_wa_notice(&payload, false);
+                }
+            }
+            self.notif_expanded.clear();
+            self.close_wa_hover_state();
+            self.reload_notifications(ui)?;
+            self.sync_island(ui, true);
+        }
+        Ok(())
     }
     fn reset_island_slot_only(&mut self, slot: usize) {
         if slot >= self.island_alerts.len() {
             return;
         }
         self.island_alerts[slot] = IslandAlertSlot::default();
+        self.notif_slot_threads[slot] = None;
         self.island_slot_hover[slot] = false;
         if self.island_hover_pending.is_some_and(|(s, _)| s == slot) {
             self.island_hover_pending = None;
@@ -671,32 +987,23 @@ impl App {
             self.close_wa_hover_state();
         }
         if let Some(isl) = self.island_ui.upgrade() {
-            Self::write_island_slot_ui(&isl, slot, false, 0, "", "", "", 0.0);
-            if !isl.get_alert_active()
-                && !isl.get_alert2_active()
-                && isl.get_mode() == 1
-                && !island::is_cursor_inside_island(
-                    0,
-                    1,
-                    false,
-                    island::bar_height_for_mode(self.prefs.island_bar_mode),
-                )
-            {
-                isl.set_mode(0);
-            }
+            Self::write_island_slot_ui(&isl, slot, false, 0, "", "", "", "", 0.0);
         }
     }
     fn clear_island_alert_slot(&mut self, slot: usize) {
-        if slot >= self.island_alerts.len() {
-            return;
-        }
-        let prev = self.island_alerts[slot].clone();
-        if prev.kind == 4
-            && let Some(id) = prev
-                .wa_id
-                .or_else(|| self.whatsapp.queue.slot(slot).map(|c| c.id))
+        if let Some((src, tkey)) = self.notif_slot_threads.get(slot).and_then(|x| x.clone())
+            && let Ok(payloads) = self.db.dismiss_notification_thread(&src, &tkey)
         {
-            self.whatsapp.finish(id, false);
+            if src == "whatsapp" {
+                for p in payloads {
+                    self.finish_live_wa_notice(&p, false);
+                }
+            }
+            if let Ok(rows) = self.db.active_notifications(250) {
+                self.notif_threads = notif::group_threads(&rows);
+            }
+            self.sync_notif_ui();
+            return;
         }
         self.reset_island_slot_only(slot);
     }
@@ -731,44 +1038,72 @@ impl App {
         }
     }
     fn sync_wa_hover_content(&mut self, slot: usize) -> bool {
-        if slot >= self.island_alerts.len() || self.island_alerts[slot].kind != 4 {
+        let Some((src, tkey)) = self.notif_slot_threads.get(slot).and_then(|x| x.clone()) else {
             return false;
-        }
-        let Some(card) = self.whatsapp.queue.slot(slot) else {
+        };
+        let Some(thread) = self
+            .notif_threads
+            .iter()
+            .find(|t| t.source == src && t.thread_key == tkey)
+        else {
             return false;
         };
         let Some(isl) = self.island_ui.upgrade() else {
             return false;
         };
-        let mode = self.prefs.whatsapp.preview.as_str();
-        let (sender, body) = whatsapp_queue::preview_full(card, mode);
-        let id_str = card.id.to_string();
-        let waiting = self.whatsapp.queue.waiting_count() as i32;
         let edge_w = island::monitor_logical_width(0);
         let pop_w = island::notif_hover_width(edge_w);
         let (pop_x, pop_w) = island::compute_notif_hover_rect(edge_w, slot, pop_w);
-        let (pop_h, scrollable) = island::estimate_preview_height(&body, pop_w);
-        let hint = match mode {
-            "full" => "Klik untuk buka di WhatsApp",
-            "sender" => "Pratinjau isi disembunyikan",
-            _ => "Pratinjau privasi aktif",
+        let recent_msgs: Vec<&notif::NotifMsg> = if thread.source == "whatsapp" && thread.messages.len() > 1 {
+            let skip = thread.messages.len().saturating_sub(6);
+            thread.messages.iter().skip(skip).collect()
+        } else {
+            Vec::new()
         };
-        let mut meta = String::new();
-        if !card.received_label.is_empty() {
-            meta.push_str(&card.received_label);
-            meta.push_str(" · ");
-        }
-        meta.push_str(hint);
+        let bubble_texts: Vec<String> = if recent_msgs.is_empty() {
+            vec![thread.latest_body.clone()]
+        } else {
+            recent_msgs.iter().map(|m| m.body.clone()).collect()
+        };
+        let (pop_h, scrollable) = notif::estimate_hover_height(&bubble_texts, pop_w);
+        let hidden_msgs = if recent_msgs.is_empty() {
+            0
+        } else {
+            thread.messages.len().saturating_sub(recent_msgs.len())
+        };
+        let hover_msgs: Vec<IslandHoverMsg> = recent_msgs
+            .into_iter()
+            .map(|m| IslandHoverMsg {
+                id: m.id,
+                text: m.body.as_str().into(),
+                time_label: m.time_label.as_str().into(),
+            })
+            .collect();
+        let meta = if thread.source == "whatsapp" {
+            match self.prefs.whatsapp.preview.as_str() {
+                "full" if hidden_msgs > 0 => format!("+{hidden_msgs} sebelumnya · WhatsApp"),
+                "full" => format!("{} · WhatsApp", thread.latest_time),
+                "sender" => format!("{} · Isi disembunyikan", thread.latest_time),
+                _ => format!("{} · Pratinjau privasi", thread.latest_time),
+            }
+        } else {
+            format!("{} · {}", thread.latest_time, notif::source_display_name(&thread.source))
+        };
         isl.set_wa_hover_slot(slot as i32);
         isl.set_wa_hover_x(pop_x);
         isl.set_wa_hover_w(pop_w);
         isl.set_wa_hover_h(pop_h);
-        isl.set_wa_hover_id(id_str.into());
-        isl.set_wa_hover_sender(sender.into());
-        isl.set_wa_hover_body(body.into());
+        isl.set_wa_hover_source(thread.source.as_str().into());
+        isl.set_wa_hover_id(thread.latest_id.to_string().into());
+        isl.set_wa_hover_thread_key(thread.thread_key.as_str().into());
+        isl.set_wa_hover_action_kind(thread.action_kind.as_str().into());
+        isl.set_wa_hover_action_payload(thread.action_payload.as_str().into());
+        isl.set_wa_hover_sender(thread.title.as_str().into());
+        isl.set_wa_hover_body(thread.latest_body.as_str().into());
         isl.set_wa_hover_meta(meta.into());
-        isl.set_wa_hover_waiting(waiting);
+        isl.set_wa_hover_waiting(thread.count as i32);
         isl.set_wa_hover_scrollable(scrollable);
+        isl.set_wa_hover_messages(model(hover_msgs));
         isl.set_wa_hover_open(true);
         true
     }
@@ -803,7 +1138,7 @@ impl App {
         let now = Instant::now();
         let edge_w = island::monitor_logical_width(0);
         if let Some(slot) = self.island_hover_slot {
-            if self.island_alerts[slot].kind != 4 {
+            if self.notif_slot_threads.get(slot).and_then(|x| x.as_ref()).is_none() {
                 self.close_wa_hover_state();
                 self.sync_island(ui, true);
                 return false;
@@ -828,7 +1163,9 @@ impl App {
             return true;
         }
         if let Some((slot, started)) = self.island_hover_pending {
-            if self.island_alerts[slot].kind != 4 || !self.island_slot_hover[slot] {
+            if self.notif_slot_threads.get(slot).and_then(|x| x.as_ref()).is_none()
+                || !self.island_slot_hover[slot]
+            {
                 self.island_hover_pending = None;
                 return false;
             }
@@ -891,100 +1228,32 @@ impl App {
             && isl.get_wa_unread() != unread
         {
             isl.set_wa_unread(unread);
+            self.sync_notif_ui();
         }
-        if self.whatsapp.queue.is_empty() && !self.has_wa_alert_slot() {
-            return Ok(());
+        // Drain newly delivered WhatsApp notifications directly into the persistent NotificationHub.
+        let mut ingested = false;
+        while let Some(card) = self.whatsapp.queue.next_into(0).cloned() {
+            let _ = self.whatsapp.queue.finish(card.id);
+            let (title, body) = whatsapp_queue::preview_full(&card, &self.prefs.whatsapp.preview);
+            let tkey = notif::wa_thread_key(&self.prefs.whatsapp.preview, &title);
+            let now = Local::now();
+            let time_label = now.format("%H:%M:%S").to_string();
+            let _ = self.db.insert_notification(
+                "whatsapp",
+                &tkey,
+                &title,
+                &body,
+                now.timestamp(),
+                &time_label,
+                "wa-open",
+                &card.id.to_string(),
+                false,
+            )?;
+            self.whatsapp.host.borrow_mut().shown(card.id);
+            ingested = true;
         }
-        let quiet_or_locked = self.is_quiet_now() || !whatsapp_ui::interactive_desktop();
-        if !self.prefs.island_enabled || quiet_or_locked {
-            self.whatsapp.clear_cards();
-            self.clear_wa_alert_slots();
-            return Ok(());
-        }
-        let fullscreen = self.prefs.island_hide_fullscreen
-            && island::is_monitor_fullscreen(self.prefs.island_monitor);
-        let island_busy = self.island_ui.upgrade().is_none_or(|i| i.get_mode() == 2);
-        let focus_muted = self.prefs.whatsapp.mute_during_focus && self.focus.running();
-        for slot in 0..self.island_alerts.len() {
-            if self.island_alerts[slot].kind == 4 && self.whatsapp.queue.slot(slot).is_none() {
-                self.clear_island_alert_slot(slot);
-            }
-        }
-        if fullscreen || island_busy || focus_muted {
-            self.pause_wa_alert_slots();
-            return Ok(());
-        }
-        let mut shown_ids = Vec::new();
-        for slot in 0..self.island_alerts.len() {
-            if self.island_alerts[slot].kind == 0 {
-                if let Some(card) = self.whatsapp.queue.next_into(slot) {
-                    let id = card.id;
-                    let (title, detail) =
-                        whatsapp_queue::preview(card, &self.prefs.whatsapp.preview);
-                    // Keep WhatsApp notifications sticky until dismissed via X, opened, or closed by WA Web.
-                    self.island_alerts[slot] = IslandAlertSlot {
-                        kind: 4,
-                        alarm_id: None,
-                        wa_id: Some(id),
-                        until: None,
-                        total_secs: 1.0,
-                    };
-                    if let Some(isl) = self.island_ui.upgrade() {
-                        Self::write_island_slot_ui(
-                            &isl,
-                            slot,
-                            true,
-                            4,
-                            &title,
-                            &detail,
-                            &id.to_string(),
-                            1.0,
-                        );
-                    }
-                    shown_ids.push((slot, id));
-                }
-            } else if self.island_alerts[slot].kind == 4
-                && let Some(card) = self.whatsapp.queue.slot(slot)
-                && let Some(isl) = self.island_ui.upgrade()
-            {
-                let (title, detail) = whatsapp_queue::preview(card, &self.prefs.whatsapp.preview);
-                if slot == 0 {
-                    if isl.get_alert_text().as_str() != title {
-                        isl.set_alert_text(title.into());
-                    }
-                    if isl.get_alert_detail().as_str() != detail {
-                        isl.set_alert_detail(detail.into());
-                    }
-                } else {
-                    if isl.get_alert2_text().as_str() != title {
-                        isl.set_alert2_text(title.into());
-                    }
-                    if isl.get_alert2_detail().as_str() != detail {
-                        isl.set_alert2_detail(detail.into());
-                    }
-                }
-                if self.island_hover_slot == Some(slot) {
-                    let waiting = self.whatsapp.queue.waiting_count() as i32;
-                    if isl.get_wa_hover_waiting() != waiting {
-                        isl.set_wa_hover_waiting(waiting);
-                    }
-                }
-            }
-        }
-        if !shown_ids.is_empty() {
-            self.sync_island(ui, true);
-            if let Some(isl) = self.island_ui.upgrade() {
-                for (slot, id) in shown_ids {
-                    let active = if slot == 0 {
-                        isl.get_alert_active()
-                    } else {
-                        isl.get_alert2_active()
-                    };
-                    if active {
-                        self.whatsapp.host.borrow_mut().shown(id);
-                    }
-                }
-            }
+        if ingested {
+            self.reload_notifications(ui)?;
         }
         Ok(())
     }
@@ -1045,7 +1314,6 @@ impl App {
         let Some(isl) = self.island_ui.upgrade() else { return Ok(()); };
         if !isl.get_ai_quick_open() {
             self.island_open_fg = island::foreground_hwnd();
-            self.pause_wa_alert_slots();
             self.close_wa_hover_state();
             self.island_leave_at = None;
             self.island_ai_had_focus = false;
@@ -1215,9 +1483,13 @@ impl App {
         let lt = chrono::Local::now();
         let date_label = {
             use chrono::{Datelike, TimeZone, Timelike};
+            if force_geom || lt.second() != self.last_clock_sec {
+                self.last_clock_sec = lt.second();
+                isl.set_clock_text(lt.format("%H:%M:%S").to_string().into());
+            }
             if force_geom || lt.minute() != self.last_clock_min {
                 self.last_clock_min = lt.minute();
-                isl.set_clock_text(lt.format("%H:%M").to_string().into());
+                self.sync_notif_ui();
             }
             if force_geom
                 || self.island_pulse_step == 1
@@ -1239,8 +1511,15 @@ impl App {
                         });
                 self.island_pinned_count = windows::status().pinned.max(0) as usize;
             }
-            island::format_id_short_date(lt.weekday().num_days_from_monday(), lt.day(), lt.month())
+            island::format_id_short_date_year(
+                lt.weekday().num_days_from_monday(),
+                lt.day(),
+                lt.month(),
+                lt.year(),
+            )
         };
+        // Day & date always remain visible in their dedicated fixed slot, even when media plays.
+        isl.set_date_text(date_label.into());
         let slot = island::resolve_right_slot(
             self.island_next_reminder.as_deref(),
             self.prefs.audio.enabled,
@@ -1249,7 +1528,7 @@ impl App {
             audio_main_vol,
             self.prefs.ambient_mode,
             self.island_pinned_count,
-            &date_label,
+            "",
         );
         isl.set_right_slot_kind(slot.kind);
         isl.set_right_slot_text(slot.text.into());
@@ -1277,17 +1556,20 @@ impl App {
             self.island_ai_opened_at = Some(now);
         }
         self.island_allow_focus = allow_focus;
-        let chat_width = (if isl.get_ai_wide() { 820.0_f32 } else { 590.0_f32 }).min(edge_w);
-        let chat_height = (if isl.get_ai_wide() { 690.0_f32 } else { 548.0_f32 })
+        let chat_width = (if isl.get_ai_wide() { 860.0_f32 } else { 660.0_f32 }).min((edge_w - 16.0).max(280.0));
+        let chat_height = (if isl.get_ai_wide() { 700.0_f32 } else { 610.0_f32 })
             .min(island::monitor_logical_height(island_mon));
         isl.set_ai_width(chat_width);
         isl.set_ai_height(chat_height);
         isl.set_ai_standalone(chat_open && !island_on);
         #[cfg(not(feature = "ui-test"))]
-        if visible && (chat_open || !alert_active) {
+        if visible && (chat_open || isl.get_mode() >= 2 || !alert_active) {
             let cur_mode = isl.get_mode();
             let inside = if allow_focus {
                 island::is_cursor_in_logical_rect(island_mon, (edge_w - chat_width) / 2.0, 0.0, chat_width, chat_height)
+                    || (island_on && island::is_cursor_in_logical_rect(island_mon, 0.0, 0.0, edge_w, bar_h))
+            } else if cur_mode == 3 {
+                island::is_cursor_in_logical_rect(island_mon, island::notif_center_x(edge_w) - 4.0, 0.0, island::NOTIF_CENTER_W + 8.0, bar_h + island::NOTIF_CENTER_H + 8.0)
             } else {
                 island::is_cursor_inside_island(island_mon, cur_mode, alert_active, bar_h)
             };
@@ -1298,16 +1580,15 @@ impl App {
             let fg_changed = if allow_focus {
                 self.island_ai_had_focus && !island::is_island_foreground()
             } else {
-                cur_mode == 2 && self.island_open_fg != 0 && fg_now != self.island_open_fg
+                cur_mode >= 2 && self.island_open_fg != 0 && fg_now != self.island_open_fg
             };
             let just_opened = allow_focus
                 && self
                     .island_ai_opened_at
                     .is_some_and(|t| now.duration_since(t) < Duration::from_millis(250));
             let clicked_outside =
-                (allow_focus || cur_mode == 2) && !inside && !just_opened && island::is_mouse_button_down();
-            // Keep Quick AI chat open even when the mouse cursor isn't hovering over the Island.
-            let keep_open = inside || allow_focus;
+                (allow_focus || cur_mode >= 2) && !inside && !just_opened && island::is_mouse_button_down();
+            let keep_open = inside || allow_focus || cur_mode == 3;
             if keep_open {
                 self.island_leave_at = None;
             }
@@ -1319,13 +1600,14 @@ impl App {
             };
             if island::should_collapse_island(
                 cur_mode,
-                alert_active && !allow_focus,
+                if cur_mode >= 2 { false } else { alert_active },
                 keep_open,
                 clicked_outside,
                 fg_changed,
                 self.island_anim_start.is_some(),
                 leave_ms,
-            ) {
+            ) || (cur_mode == 3 && (clicked_outside || fg_changed))
+            {
                 self.island_leave_at = None;
                 self.island_open_fg = 0;
                 self.island_ai_had_focus = false;
@@ -1334,6 +1616,7 @@ impl App {
                 isl.set_mode(0);
                 allow_focus = false;
                 self.island_allow_focus = false;
+                self.sync_notif_ui();
             }
         }
 
@@ -1343,7 +1626,7 @@ impl App {
         }
         let hover_slot = if mode < 2 {
             self.island_hover_slot
-                .filter(|&s| s < self.island_alerts.len() && self.island_alerts[s].kind == 4)
+                .filter(|&s| self.notif_slot_threads.get(s).and_then(|x| x.as_ref()).is_some())
         } else {
             None
         };
@@ -1352,14 +1635,14 @@ impl App {
             self.island_last_geom = (0, 0, -1, -1, false, false);
             return;
         }
-        let (lw, lh, pill_x) = if isl.get_ai_quick_open() {
+        let (lw, lh, pill_x) = if chat_open {
             (chat_width, chat_height, None)
-        } else if mode == 2 {
-            (island::EXPANDED_W, island::EXPANDED_H, None)
+        } else if mode == 3 {
+            (island::NOTIF_CENTER_W, bar_h + island::NOTIF_CENTER_H, Some(island::notif_center_x(edge_w)))
         } else if let Some(slot) = hover_slot {
             let pop_w = island::notif_hover_width(edge_w);
             let (pop_x, pop_w) = island::compute_notif_hover_rect(edge_w, slot, pop_w);
-            let pop_h = isl.get_wa_hover_h().max(98.0);
+            let pop_h = isl.get_wa_hover_h().max(108.0);
             isl.set_wa_hover_x(pop_x);
             isl.set_wa_hover_w(pop_w);
             (pop_w, bar_h + pop_h, Some(pop_x))
@@ -1381,9 +1664,11 @@ impl App {
             let same_vis = visible && prev_visible;
             let hover_transition = pill_x.is_some() || self.island_last_geom.3 >= 0;
             let target = (lw, lh);
-            // Skip morph when allow_focus is true (Alt+Q Quick AI) or toggling the WA hover card.
+            // Switch surfaces directly to keep the native region and rendered content aligned.
             if !allow_focus
                 && !hover_transition
+                && !chat_open
+                && self.island_last_geom.0 != chat_width as i32
                 && same_vis
                 && !cfg!(feature = "ui-test")
                 && (self.island_anim_cur.0 - lw).abs() + (self.island_anim_cur.1 - lh).abs() > 1.5
@@ -1527,6 +1812,19 @@ impl App {
         self.update_rx = Some(updater::spawn_install(info, self.dir.clone()));
     }
     fn notice(&mut self, ui: &MainWindow, title: &str, msg: &str) {
+        if self.prefs.island_enabled {
+            let _ = self.push_notification(
+                ui,
+                "system",
+                &format!("notice:{title}"),
+                title,
+                msg,
+                "open-page",
+                "0",
+                true,
+            );
+            return;
+        }
         if !self.is_quiet_now() && !self.native.notify(title, msg) && !ui.window().is_visible() {
             let _ = ui.show();
             native::front();
@@ -3388,7 +3686,10 @@ impl App {
             }
             "wa-forget" => {
                 self.whatsapp.forget(&mut self.prefs, &self.dir)?;
-                self.clear_wa_alert_slots();
+                let _ = self.db.purge_whatsapp_notifications();
+                self.notif_expanded
+                    .retain(|k| !k.starts_with("whatsapp|"));
+                let _ = self.reload_notifications(ui);
             }
             "quick" => {
                 self.db
@@ -5032,6 +5333,8 @@ impl App {
             && !isl.get_ai_quick_open() {
             self.ai_notice_session = sid;
             isl.set_ai_notice(true);
+            let preview: String = reply.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(180).collect();
+            let _ = self.push_notification(ui, "ai", &format!("ai:{sid}"), "Balasan Sorela AI", &preview, "ai-open", &sid.to_string(), true);
         }
         self.sync_island(ui, false);
         Ok(())
@@ -5945,16 +6248,24 @@ impl App {
     fn tick(&mut self, ui: &MainWindow) -> Result<()> {
         self.sync_whatsapp(ui)?;
         if let Some(text) = windows::take_notice() {
-            if !ui.window().is_visible() {
-                self.native.notify("Sorela", &text);
-            }
-            if self.prefs.island_enabled
-                && !self.island_alerts.iter().all(|s| matches!(s.kind, 1 | 2))
-            {
-                self.set_island_alert(3, &text, None, 3);
+            if self.prefs.island_enabled {
+                let _ = self.push_notification(
+                    ui,
+                    "window",
+                    "window:notice",
+                    "Jendela",
+                    &text,
+                    "open-page",
+                    "9",
+                    true,
+                );
+            } else {
+                if !ui.window().is_visible() {
+                    self.native.notify("Sorela", &text);
+                }
+                self.info(ui, &text, false);
             }
             self.island_pinned_count = windows::status().pinned.max(0) as usize;
-            self.info(ui, &text, false);
             self.sync_windows(ui);
         }
         let flags = native::events();
@@ -6004,12 +6315,21 @@ impl App {
                     native::play_chime();
                 }
                 let lbl = focus::format_duration_short(target_m);
-                self.set_island_alert(3, &format!("Target {lbl} tercapai"), None, 8);
-                self.notice(
-                    ui,
-                    "Target kerja tercapai",
-                    &format!("Target {lbl} hari ini tercapai. Timer tetap berjalan jika lanjut."),
-                );
+                let msg = format!("Target {lbl} hari ini tercapai. Timer tetap berjalan jika lanjut.");
+                if self.prefs.island_enabled {
+                    let _ = self.push_notification(
+                        ui,
+                        "focus",
+                        "focus:target",
+                        &format!("Target {lbl} tercapai"),
+                        &msg,
+                        "open-page",
+                        "0",
+                        true,
+                    );
+                } else {
+                    self.notice(ui, "Target kerja tercapai", &msg);
+                }
                 self.refresh(ui)?;
             }
             self.render_clock(ui);
@@ -6079,6 +6399,19 @@ impl App {
             let _ = disk::trim_working_set();
             ui.set_disk_selected_path("".into());
             self.sync_disk_views(ui);
+            if self.prefs.island_enabled && (!ui.window().is_visible() || ui.get_page() != 11) {
+                let msg = ui.get_disk_scan_status().to_string();
+                let _ = self.push_notification(
+                    ui,
+                    "disk",
+                    "disk:scan",
+                    "Pindaian Disk selesai",
+                    &msg,
+                    "open-page",
+                    "11",
+                    true,
+                );
+            }
         } else {
             let prog = self.disk_scanner.progress();
             if prog.scanning {
@@ -6135,7 +6468,20 @@ impl App {
                     ui.set_update_available(true);
                     ui.set_update_installing(false);
                     ui.set_update_progress(0.0);
-                    ui.set_update_status(format!("Versi baru v{ver} tersedia.").into());
+                    let status = format!("Versi baru v{ver} tersedia.");
+                    ui.set_update_status(status.as_str().into());
+                    if self.prefs.island_enabled {
+                        let _ = self.push_notification(
+                            ui,
+                            "update",
+                            "update:available",
+                            "Pembaruan Sorela",
+                            &status,
+                            "open-page",
+                            "8",
+                            true,
+                        );
+                    }
                 }
                 updater::UpdateEvent::Progress { downloaded, total } => {
                     let (ratio, label) = updater::format_download_progress(downloaded, total);
@@ -6160,6 +6506,18 @@ impl App {
                     ui.set_update_installing(false);
                     ui.set_update_progress(0.0);
                     ui.set_update_status(msg.as_str().into());
+                    if self.prefs.island_enabled && (!ui.window().is_visible() || ui.get_page() != 8) {
+                        let _ = self.push_notification(
+                            ui,
+                            "update",
+                            "update:error",
+                            "Pembaruan gagal",
+                            &msg,
+                            "open-page",
+                            "8",
+                            true,
+                        );
+                    }
                 }
             }
         }
@@ -6232,21 +6590,32 @@ impl App {
                 for (id, _, _, _) in &due {
                     self.db.fire_alarm(*id, now_ts)?;
                 }
-                if !quiet && !self.native.notify("Pengingat", &message) && !ui.window().is_visible()
-                {
-                    let _ = ui.show();
-                    native::front();
-                }
                 if !quiet {
-                    self.set_island_alert(1, &message, Some(first_id), 25);
+                    if self.prefs.island_enabled {
+                        let _ = self.push_notification(
+                            ui,
+                            "reminder",
+                            &format!("alarm:{first_id}"),
+                            "Pengingat",
+                            &message,
+                            "snooze-alarm",
+                            &first_id.to_string(),
+                            false,
+                        );
+                    } else {
+                        if !self.native.notify("Pengingat", &message) && !ui.window().is_visible() {
+                            let _ = ui.show();
+                            native::front();
+                        }
+                        self.info_with_action(
+                            ui,
+                            &format!("Pengingat  •  {message}"),
+                            "Tunda 15m",
+                            ToastAction::SnoozeAlarm(first_id),
+                            25,
+                        );
+                    }
                 }
-                self.info_with_action(
-                    ui,
-                    &format!("Pengingat  •  {message}"),
-                    "Tunda 15m",
-                    ToastAction::SnoozeAlarm(first_id),
-                    25,
-                );
                 self.refresh(ui)?;
             }
         }
@@ -6343,6 +6712,10 @@ fn start() -> Result<()> {
         island_ui: island_ui.as_weak(),
         island_leave_at: None,
         island_alerts: [IslandAlertSlot::default(), IslandAlertSlot::default()],
+        notif_threads: Vec::new(),
+        notif_slot_threads: [None, None],
+        notif_expanded: BTreeSet::new(),
+        notif_filter: 0,
         island_eq_step: 0,
         island_pulse_step: 0,
         island_topmost_step: 0,
@@ -6367,6 +6740,7 @@ fn start() -> Result<()> {
         last_media_gen: 0,
         last_keylog_gen: 0,
         last_clock_min: u32::MAX,
+        last_clock_sec: u32::MAX,
         last_hour_refresh: (u32::MAX, u32::MAX),
         last_keylog_ui_sync: Instant::now(),
         autostart_cached: native::is_autostart(),
@@ -6436,6 +6810,7 @@ fn start() -> Result<()> {
     app.sync_ambient();
     app.refresh(&ui)?;
     app.render_clock(&ui);
+    let _ = app.reload_notifications(&ui);
     #[cfg(not(feature = "ui-test"))]
     if !app.prefs.autostart_asked && !native::is_autostart() {
         ui.set_popup(4);
@@ -8883,11 +9258,34 @@ fn start() -> Result<()> {
             if let (Some(ui), Some(isl), Ok(mut app)) =
                 (weak.upgrade(), isl_w.upgrade(), state.try_borrow_mut())
             {
-                let m = mode.clamp(0, 2);
+                let m = if mode == 3 { 3 } else { 0 };
+                if isl.get_ai_quick_open() {
+                    app.close_island_chat(&ui, false);
+                }
                 isl.set_mode(m);
+                if m >= 2 {
+                    app.close_wa_hover_state();
+                }
                 app.island_leave_at = None;
-                app.island_open_fg = if m == 2 { island::foreground_hwnd() } else { 0 };
+                app.island_open_fg = if m >= 2 { island::foreground_hwnd() } else { 0 };
+                app.sync_notif_ui();
                 app.sync_island(&ui, true);
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        island_ui.on_notif_cmd(move |cmd| {
+            with_app(&state, &weak, |app, ui| app.handle_notif_cmd(ui, cmd.as_str()))
+        });
+    }
+    {
+        let state = state.clone();
+        island_ui.on_set_notif_filter(move |f| {
+            if let Ok(mut app) = state.try_borrow_mut() {
+                app.notif_filter = f.clamp(0, 3);
+                app.sync_notif_ui();
             }
         });
     }
@@ -9034,7 +9432,16 @@ fn start() -> Result<()> {
         island_ui.on_launch_workspace(move |id, name| {
             with_app(&state, &weak, |app, ui| {
                 let nm = name.to_string();
-                app.set_island_alert(3, &format!("Membuka {nm}"), None, 3);
+                let _ = app.push_notification(
+                    ui,
+                    "window",
+                    "window:workspace",
+                    "Ruang Kerja",
+                    &format!("Membuka {nm}"),
+                    "open-page",
+                    "5",
+                    true,
+                );
                 app.launch_workspace_id(ui, id, &nm)?;
                 app.sync_island(ui, true);
                 Ok(())
@@ -9248,7 +9655,7 @@ fn start() -> Result<()> {
                     return Ok(());
                 }
                 app.island_slot_hover[idx] = inside;
-                if inside && app.island_alerts[idx].kind == 4 {
+                if inside && app.notif_slot_threads[idx].is_some() {
                     app.island_hover_leave_at = None;
                     if let Some(open_slot) = app.island_hover_slot {
                         if open_slot != idx {
