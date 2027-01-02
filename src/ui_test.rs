@@ -89,10 +89,14 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                 3..=12 if island_ui.get_ai_inspector_open() => {
                     snapshot_win(island_ui.window(), "polish-ai-context");
                     island_ui.set_ai_inspector_open(false);
-                    click_window(island_ui.window(), island_ui.get_bell_button_hit_x(), 14.0);
+                    click_window(island_ui.window(), island_ui.get_notif_pill_hit_x(), 14.0);
                     assert_eq!(island_ui.get_mode(), 3);
                     assert!(!island_ui.get_ai_quick_open());
                     island_ui.window().set_size(slint::LogicalSize::new(1280., 412.));
+                    click_window(island_ui.window(), island_ui.get_notif_pill_hit_x(), 14.0);
+                    assert_eq!(island_ui.get_mode(), 0);
+                    click_window(island_ui.window(), island_ui.get_notif_pill_hit_x(), 14.0);
+                    assert_eq!(island_ui.get_mode(), 3);
                     step.set(13);
                 }
                 13 => {

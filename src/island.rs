@@ -125,8 +125,8 @@ pub fn island_telemetry_width(edge_w: f32) -> f32 {
 }
 
 pub fn notif_zone_x(edge_w: f32) -> f32 {
-    // Padding, timer, divider, telemetry, assistant button and notification button.
-    229.0 + island_telemetry_width(edge_w)
+    // Padding, timer, divider, telemetry, assistant button and notification divider.
+    199.0 + island_telemetry_width(edge_w)
 }
 
 pub fn notif_slot_width(edge_w: f32) -> f32 {
@@ -144,8 +144,7 @@ pub fn notif_slot_bounds(edge_w: f32, slot: usize) -> (f32, f32) {
 }
 
 pub fn notif_center_x(edge_w: f32) -> f32 {
-    let bell_x = 193.0 + island_telemetry_width(edge_w);
-    (bell_x - 200.0).clamp(8.0, (edge_w - NOTIF_CENTER_W - 8.0).max(8.0))
+    (edge_w - NOTIF_CENTER_W - 8.0).max(8.0)
 }
 
 pub fn notif_hover_width(edge_w: f32) -> f32 {
@@ -1420,18 +1419,18 @@ mod tests {
         let mon = Area::new(0, 0, 1440, 900);
         let (x0, w0) = notif_slot_bounds(1440.0, 0);
         let (x1, w1) = notif_slot_bounds(1440.0, 1);
-        assert_eq!((x0, w0), (673.0, 170.5));
-        assert_eq!((x1, w1), (849.5, 170.5));
+        assert_eq!((x0, w0), (643.0, 185.5));
+        assert_eq!((x1, w1), (834.5, 185.5));
         assert_eq!(notif_slot_width(1280.0), 190.0);
-        assert_eq!(notif_slot_width(1600.0), 236.5);
-        assert_eq!(notif_center_x(1440.0), 437.0);
+        assert_eq!(notif_slot_width(1600.0), 251.5);
+        assert_eq!(notif_center_x(1440.0), 972.0);
         let (px0, pw0) = compute_notif_hover_rect(1440.0, 0, 344.0);
         let (px1, pw1) = compute_notif_hover_rect(1440.0, 1, 344.0);
-        assert_eq!((px0, pw0), (673.0, 344.0));
-        assert_eq!((px1, pw1), (849.5, 344.0));
+        assert_eq!((px0, pw0), (643.0, 344.0));
+        assert_eq!((px1, pw1), (834.5, 344.0));
         let (_, _, _, _, rel_x, rel_w, _) =
             compute_notch_geometry_at(mon, pw1, 140.0, 28.0, 1.0, 0, Some(px1));
-        assert_eq!((rel_x, rel_w), (850, 344));
+        assert_eq!((rel_x, rel_w), (835, 344));
         let (h_short, scroll_short) = estimate_preview_height("Halo", 344.0);
         assert!(!scroll_short && h_short >= 104.0);
         let (h_two, scroll_two) = estimate_preview_height(

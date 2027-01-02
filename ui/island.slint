@@ -299,18 +299,17 @@ export component IslandWindow inherits Window {
     property <length> datetime-slot-w: root.edge-w >= 1600px ? 192px : (root.edge-w >= 1440px ? 188px : 186px);
     property <length> notif-gap: 6px;
     property <length> notif-slot-w: root.edge-w < 1200px ? 0px : root.edge-w < 1400px ?
-        min(190px, max(0px, root.edge-w - 229px - root.tel-w - root.player-slot-w - root.datetime-slot-w - 36px)) :
-        min(264px, max(0px, (root.edge-w - 229px - root.tel-w - root.player-slot-w - root.datetime-slot-w - 42px) / 2));
+        min(190px, max(0px, root.edge-w - 199px - root.tel-w - root.player-slot-w - root.datetime-slot-w - 36px)) :
+        min(264px, max(0px, (root.edge-w - 199px - root.tel-w - root.player-slot-w - root.datetime-slot-w - 42px) / 2));
     out property <float> ai-button-hit-x: (ai-button.x + ai-button.width / 2) / 1px;
-    out property <float> bell-button-hit-x: (bell-button.x + bell-button.width / 2) / 1px;
     out property <float> resource-hit-x: (tel.x + tel.width / 2) / 1px;
-    property <length> notif-start: bell-button.x + bell-button.width + 11px;
+    property <length> notif-start: ai-button.x + ai-button.width + 11px;
     out property <float> alert-hit-x: (root.notif-start + root.notif-slot-w / 2) / 1px;
     out property <float> alert2-hit-x: (root.notif-start + root.notif-slot-w * 1.5 + root.notif-gap) / 1px;
     out property <float> alert-close-x: (root.notif-start + root.notif-slot-w - 11.5px) / 1px;
     out property <float> alert2-close-x: (root.notif-start + root.notif-slot-w * 2 + root.notif-gap - 11.5px) / 1px;
     out property <float> notif-pill-hit-x: (rw.x + rw.width - root.datetime-slot-w / 2) / 1px;
-    property <length> center-x: min(max(8px, 8px + 122px + 5px + 1px + 5px + root.tel-w + 5px + 42px + 5px - 200px), max(8px, root.edge-w - root.notif-center-w - 8px));
+    property <length> center-x: max(8px, root.edge-w - root.notif-center-w - 8px);
 
     in-out property <length> edge-w: 1280px;
     in-out property <int> bar-mode: 1;  // Always full 28px bar
@@ -598,21 +597,6 @@ export component IslandWindow inherits Window {
                 clicked => { if root.ai-quick-open { root.close-ai(); } else { root.open-ai(); } }
             }
         }
-        bell-button := Rectangle {
-            width: 25px; height: 22px; horizontal-stretch: 0; border-radius: 6px;
-            background: bell-t.has-hover || root.mode == 3 ? #192521 : transparent;
-            border-width: root.mode == 3 ? 1px : 0px; border-color: #315b4e;
-            accessible-role: button; accessible-label: "Pusat notifikasi";
-            Image { width: 13px; height: 13px; source: @image-url("icons/bell.svg"); colorize: #aab8b2; }
-            if root.notif-total-count > 0 : Rectangle {
-                x: parent.width - 6px; y: 2px; width: 5px; height: 5px; border-radius: 2.5px; background: #53d5b2;
-            }
-            bell-t := TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.set-mode(root.mode == 3 ? 0 : 3); }
-            }
-        }
-
         // Two fixed side-by-side inline notification slots beside GPU (never shift or resize neighbors)
         if root.notif-slot-w > 0px && (root.alert-active || root.alert2-active) : HorizontalLayout {
             width: (root.alert-active ? root.notif-slot-w : 0px) + (root.alert2-active && root.edge-w >= 1400px ? root.notif-slot-w : 0px) + (root.alert-active && root.alert2-active && root.edge-w >= 1400px ? root.notif-gap : 0px);
@@ -755,6 +739,7 @@ export component IslandWindow inherits Window {
             // Unified permanent day, date, year & seconds clock button — click opens Mode 3 Notification Center
             Rectangle {
                 width: root.datetime-slot-w; height: 22px; horizontal-stretch: 0;
+                accessible-role: button; accessible-label: "Tanggal dan pusat notifikasi";
                 border-radius: 5px;
                 background: root.mode == 3 ? #13231f : (dt-t.has-hover ? #141a1b : transparent);
                 border-width: root.mode == 3 ? 1px : 0px;
