@@ -1,0 +1,81 @@
+import { C, T, Mono, Btn } from "parts.slint";
+
+export component YouTubeMusicPage inherits VerticalLayout {
+    in property <string> status: "Belum dibuka";
+    in property <int> status-level: 0;
+    in property <bool> audio-playing: false;
+    in property <bool> muted: false;
+    in property <bool> can-back: false;
+    in property <bool> can-forward: false;
+    in property <bool> closed: false;
+    in property <bool> ready: false;
+    in property <bool> profile-forgotten: false;
+    in-out property <bool> menu-open: false;
+    in-out property <bool> forget-confirm: false;
+    in-out property <bool> hide-title: true;
+    callback command(string);
+
+    spacing: 0px;
+    padding: 0px;
+
+    Rectangle {
+        height: 38px;
+        background: C.paper;
+        Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: C.line; }
+        HorizontalLayout {
+            x: 0px; y: 0px; width: parent.width; height: parent.height - 1px;
+            padding-left: 12px; padding-right: 10px; spacing: 6px; cross-axis-alignment: center;
+            Image { width: 15px; height: 15px; source: @image-url("icons/music.svg"); colorize: root.audio-playing ? C.teal : C.muted; }
+            Rectangle { width: 6px; height: 6px; border-radius: 3px; background: root.status-level == 1 ? C.teal : root.status-level >= 2 ? C.amber : C.muted; }
+            T {
+                text: root.status;
+                font-size: 11px; font-weight: root.status-level == 1 ? 600 : 500;
+                color: root.status-level >= 2 ? C.amber-fg : C.ink;
+                overflow: elide; horizontal-stretch: 1;
+            }
+            Btn { label: "Kembali"; height: 26px; quiet: true; enabled: root.can-back; clicked => { root.command("back"); } }
+            Btn { label: "Maju"; height: 26px; quiet: true; enabled: root.can-forward; clicked => { root.command("forward"); } }
+            Btn { label: "Segarkan"; height: 26px; quiet: true; clicked => { root.command("reload"); } }
+            Btn { label: root.muted ? "Aktifkan suara" : "Bisukan"; height: 26px; active: root.muted; clicked => { root.command("mute"); } }
+            if root.width >= 760px : Btn { label: "Buka di browser"; height: 26px; quiet: true; clicked => { root.command("browser"); } }
+            Btn { label: "Menu"; height: 26px; active: root.menu-open; clicked => { root.menu-open = !root.menu-open; root.forget-confirm = false; } }
+        }
+    }
+
+    if root.menu-open : Rectangle {
+        height: root.forget-confirm ? 58px : 36px;
+        background: C.sidebar;
+        Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: C.line; }
+        if !root.forget-confirm : HorizontalLayout {
+            x: 10px; y: 0px; width: parent.width - 20px; height: parent.height - 1px;
+            spacing: 7px; cross-axis-alignment: center;
+            Btn { label: "Coba lagi"; height: 25px; quiet: true; clicked => { root.menu-open = false; root.command("retry"); } }
+            Btn { label: root.hide-title ? "Judul Island: tersembunyi" : "Judul Island: tampil"; height: 25px; active: !root.hide-title; clicked => { root.command("toggle-title"); } }
+            Btn { label: "Lupakan profil"; height: 25px; danger: true; clicked => { root.forget-confirm = true; } }
+            Rectangle { horizontal-stretch: 1; }
+            if root.width < 760px : Btn { label: "Buka di browser"; height: 25px; quiet: true; clicked => { root.command("browser"); } }
+            Btn { label: "Tutup pemutar"; height: 25px; quiet: true; clicked => { root.menu-open = false; root.command("close"); } }
+        }
+        if root.forget-confirm : HorizontalLayout {
+            x: 12px; y: 0px; width: parent.width - 24px; height: parent.height - 1px;
+            spacing: 8px; cross-axis-alignment: center;
+            T { text: "Hapus sesi login lokal YouTube Music dari Sorela?"; color: C.ink; font-size: 11px; horizontal-stretch: 1; }
+            Btn { label: "Batal"; height: 25px; quiet: true; clicked => { root.forget-confirm = false; } }
+            Btn { label: "Hapus profil"; height: 25px; danger: true; clicked => { root.forget-confirm = false; root.menu-open = false; root.command("forget"); } }
+        }
+    }
+
+    if root.closed || !root.ready : Rectangle {
+        vertical-stretch: 1;
+        background: C.paper;
+        VerticalLayout {
+            width: parent.width - 64px; max-width: 520px; alignment: center; spacing: 10px;
+            Image { width: 32px; height: 32px; source: @image-url("icons/music.svg"); colorize: C.teal; }
+            T { text: root.closed ? "Pemutar YouTube Music ditutup" : root.status-level >= 3 ? "Pemutar belum dapat dibuka" : "Menghubungkan ke YouTube Music…"; font-size: 17px; font-weight: 650; color: C.ink; horizontal-alignment: center; }
+            T { text: root.closed ? (root.profile-forgotten ? "Profil login lokal telah dihapus dari Sorela." : "Profil dan sesi login lokal tetap tersimpan. Buka pemutar untuk melanjutkan.") : root.status; font-size: 12px; color: C.muted; horizontal-alignment: center; wrap: word-wrap; }
+            if root.closed : Btn { label: "Buka pemutar"; primary: true; height: 32px; clicked => { root.command("open"); } }
+            if !root.closed && root.status-level >= 2 : Btn { label: "Coba lagi"; primary: true; height: 32px; clicked => { root.command("retry"); } }
+            Btn { label: "Buka YouTube Music di browser"; height: 29px; quiet: true; clicked => { root.command("browser"); } }
+        }
+    }
+}

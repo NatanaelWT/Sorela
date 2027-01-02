@@ -79,7 +79,10 @@ pub fn resolve_right_slot(
         let text = if audio_all_muted {
             "Audio bisu".to_string()
         } else {
-            format!("{audio_active_outputs} output · {}%", audio_main_vol.clamp(0, 100))
+            format!(
+                "{audio_active_outputs} output · {}%",
+                audio_main_vol.clamp(0, 100)
+            )
         };
         return RightSlotState { kind: 2, text };
     }
@@ -107,6 +110,91 @@ pub fn resolve_right_slot(
     }
 }
 
+/// Left fixed zone width in `ui/island.slint` (`8 + 122 + 5 + 1 + 5 + 468 + 5`).
+pub const NOTIF_ZONE_X: f32 = 614.0;
+pub const NOTIF_GAP: f32 = 6.0;
+
+pub fn notif_slot_width(edge_w: f32) -> f32 {
+    if edge_w >= 1600.0 {
+        264.0
+    } else if edge_w >= 1440.0 {
+        204.0
+    } else {
+        ((edge_w - 996.0).max(0.0)) / 2.0
+    }
+}
+
+pub fn notif_slot_bounds(edge_w: f32, slot: usize) -> (f32, f32) {
+    let w = notif_slot_width(edge_w);
+    let x = NOTIF_ZONE_X + if slot == 1 { w + NOTIF_GAP } else { 0.0 };
+    (x, w)
+}
+
+pub fn notif_hover_width(edge_w: f32) -> f32 {
+    if edge_w >= 1440.0 { 344.0 } else { 320.0 }
+}
+
+pub fn compute_notif_hover_rect(edge_w: f32, slot: usize, pop_w: f32) -> (f32, f32) {
+    let (slot_x, _) = notif_slot_bounds(edge_w, slot);
+    let max_x = (edge_w - pop_w - 8.0).max(8.0);
+    (slot_x.clamp(8.0, max_x), pop_w)
+}
+
+/// Estimate logical hover popover height `(height, scrollable)` from message lines.
+pub fn estimate_preview_height(body: &str, pop_w: f32) -> (f32, bool) {
+    // Account for proportional word-wrap slack so the last line never clips.
+    let chars_per_line = ((pop_w - 32.0) / 6.3).floor().max(22.0) as usize;
+    let mut lines = 0usize;
+    for raw in body.split('\n') {
+        let len = raw.chars().count();
+        if len == 0 {
+            lines += 1;
+        } else {
+            lines += len.div_ceil(chars_per_line);
+        }
+    }
+    let lines = lines.max(1);
+    // Actual layout chrome in ui/island.slint is 75px (16 pad + 22 hdr + 1 div + 18 ftr + 18 gaps).
+    let chrome = 82.0;
+    let raw_h = chrome + (lines as f32) * 17.5;
+    let max_h = 240.0;
+    let min_h = 104.0;
+    (raw_h.clamp(min_h, max_h), raw_h > max_h)
+}
+
+/// Keep the top AppBar strip full-monitor-width solid black while the dropdown notch drops below it.
+pub fn compute_notch_geometry_at(
+    full: Area,
+    pill_logical_w: f32,
+    logical_h: f32,
+    bar_h_logical: f32,
+    dpi_scale: f32,
+    top_offset_logical: i32,
+    pill_logical_x: Option<f32>,
+) -> (i32, i32, i32, i32, i32, i32, i32) {
+    let scale = dpi_scale.clamp(0.75, 4.0);
+    let win_w = full.w.max(80);
+    let win_h = (logical_h * scale).round().max(4.0) as i32;
+    let off = (top_offset_logical.clamp(0, 48) as f32 * scale).round() as i32;
+    let bar_h = (bar_h_logical * scale).round().max(4.0) as i32;
+    let pill_w = (pill_logical_w * scale).round().max(80.0).min(win_w as f32) as i32;
+    let pill_x_rel = match pill_logical_x {
+        Some(px) => (px * scale)
+            .round()
+            .clamp(0.0, (win_w - pill_w).max(0) as f32) as i32,
+        None => (win_w - pill_w) / 2,
+    };
+    (
+        full.x,
+        full.y + off,
+        win_w,
+        win_h,
+        pill_x_rel,
+        pill_w,
+        bar_h,
+    )
+}
+
 /// Keep the top AppBar strip (`6px` or `28px`) full-monitor-width solid black while the centered notch drops below it.
 pub fn compute_notch_geometry(
     full: Area,
@@ -116,14 +204,15 @@ pub fn compute_notch_geometry(
     dpi_scale: f32,
     top_offset_logical: i32,
 ) -> (i32, i32, i32, i32, i32, i32, i32) {
-    let scale = dpi_scale.clamp(0.75, 4.0);
-    let win_w = full.w.max(80);
-    let win_h = (logical_h * scale).round().max(4.0) as i32;
-    let off = (top_offset_logical.clamp(0, 48) as f32 * scale).round() as i32;
-    let bar_h = (bar_h_logical * scale).round().max(4.0) as i32;
-    let pill_w = (pill_logical_w * scale).round().max(80.0).min(win_w as f32) as i32;
-    let pill_x_rel = (win_w - pill_w) / 2;
-    (full.x, full.y + off, win_w, win_h, pill_x_rel, pill_w, bar_h)
+    compute_notch_geometry_at(
+        full,
+        pill_logical_w,
+        logical_h,
+        bar_h_logical,
+        dpi_scale,
+        top_offset_logical,
+        None,
+    )
 }
 
 pub fn is_rect_fullscreen(fg: Area, full_monitor: Area) -> bool {
@@ -160,7 +249,10 @@ pub fn is_cursor_in_center_edge(work: Area, px: i32, py: i32, dpi_scale: f32) ->
     let trigger_h = (8.0 * scale).round().max(8.0) as i32;
     let half = (150.0 * scale).round() as i32;
     let cx = work.x + work.w / 2;
-    py >= work.y && py <= work.y + trigger_h && px >= (cx - half).max(work.x) && px <= (cx + half).min(work.x + work.w)
+    py >= work.y
+        && py <= work.y + trigger_h
+        && px >= (cx - half).max(work.x)
+        && px <= (cx + half).min(work.x + work.w)
 }
 
 #[cfg(feature = "ui-test")]
@@ -189,6 +281,7 @@ pub fn sync_island_window(
     _visible: bool,
     _allow_focus: bool,
     _alert_active: bool,
+    _pill_logical_x: Option<f32>,
 ) -> bool {
     true
 }
@@ -202,7 +295,13 @@ pub fn verify_island_window(
     _top_offset: i32,
     _allow_focus: bool,
     _alert_active: bool,
+    _pill_logical_x: Option<f32>,
 ) -> bool {
+    false
+}
+
+#[cfg(feature = "ui-test")]
+pub fn is_cursor_in_logical_rect(_monitor_index: i32, _x: f32, _y: f32, _w: f32, _h: f32) -> bool {
     false
 }
 
@@ -279,7 +378,9 @@ pub fn is_island_foreground() -> bool {
 
 #[cfg(not(feature = "ui-test"))]
 mod win {
-    use super::{compute_island_rect, compute_notch_geometry, is_true_fullscreen};
+    use super::{
+        compute_island_rect, compute_notch_geometry, compute_notch_geometry_at, is_true_fullscreen,
+    };
     use crate::layout::Area;
     use std::{
         mem::{size_of, transmute},
@@ -292,8 +393,7 @@ mod win {
             Graphics::{
                 Dwm::{
                     DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
-                    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
-                    DwmSetWindowAttribute,
+                    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
                 },
                 Gdi::{
                     CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject,
@@ -309,16 +409,14 @@ mod win {
                     CallWindowProcW, EnumWindows, FindWindowW, GWL_EXSTYLE, GWL_STYLE,
                     GWLP_WNDPROC, GetClassNameW, GetCursorPos, GetForegroundWindow,
                     GetWindowLongPtrW, GetWindowLongW, GetWindowRect, GetWindowTextW,
-                    GetWindowThreadProcessId,
-                    HWND_TOPMOST, IsWindow, MONITORINFOF_PRIMARY, SW_HIDE,
-                    SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-                    SetForegroundWindow, SetWindowLongPtrW, SetWindowLongW, SetWindowPos,
-                    ShowWindow, WM_NCACTIVATE, WM_NCPAINT, WNDPROC, WS_BORDER, WS_CAPTION,
-                    WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME,
-                    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-                    WS_EX_WINDOWEDGE,
-                    WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
-                    WS_THICKFRAME,
+                    GetWindowThreadProcessId, HWND_TOPMOST, IsWindow, MONITORINFOF_PRIMARY,
+                    SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+                    SWP_NOSIZE, SetForegroundWindow, SetWindowLongPtrW, SetWindowLongW,
+                    SetWindowPos, ShowWindow, WM_NCACTIVATE, WM_NCPAINT, WNDPROC, WS_BORDER,
+                    WS_CAPTION, WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE,
+                    WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+                    WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE, WS_MAXIMIZE, WS_MAXIMIZEBOX,
+                    WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
                 },
             },
         },
@@ -333,8 +431,9 @@ mod win {
     static APPBAR_HEIGHT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
     static APPBAR_RECT: std::sync::Mutex<(i32, i32, i32, i32)> =
         std::sync::Mutex::new((0, 0, 0, 0));
-    static MON_CACHE: std::sync::Mutex<Option<(std::time::Instant, Vec<(usize, Area, Area, bool)>)>> =
-        std::sync::Mutex::new(None);
+    static MON_CACHE: std::sync::Mutex<
+        Option<(std::time::Instant, Vec<(usize, Area, Area, bool)>)>,
+    > = std::sync::Mutex::new(None);
     static LAST_RGN_SIG: std::sync::Mutex<(usize, i32, i32, i32, i32, i32, i32)> =
         std::sync::Mutex::new((0, 0, 0, 0, 0, 0, 0));
 
@@ -384,7 +483,9 @@ mod win {
         {
             return;
         }
-        if APPBAR_HWND.load(Ordering::Acquire) != 0 && APPBAR_HWND.load(Ordering::Acquire) != cur_hwnd {
+        if APPBAR_HWND.load(Ordering::Acquire) != 0
+            && APPBAR_HWND.load(Ordering::Acquire) != cur_hwnd
+        {
             remove_appbar();
         }
         let mut abd = AppBarData {
@@ -473,7 +574,11 @@ mod win {
         }
         let orig = ORIG_WNDPROC.load(Ordering::Acquire);
         if orig != 0 {
-            let proc: WNDPROC = Some(unsafe { transmute::<usize, unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT>(orig) });
+            let proc: WNDPROC = Some(unsafe {
+                transmute::<usize, unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT>(
+                    orig,
+                )
+            });
             unsafe { CallWindowProcW(proc, hwnd, msg, wparam, lparam) }
         } else {
             0
@@ -549,7 +654,8 @@ mod win {
             && !list.is_empty()
         {
             let picked = if monitor_index > 0 {
-                list.get((monitor_index - 1) as usize).or_else(|| list.first())
+                list.get((monitor_index - 1) as usize)
+                    .or_else(|| list.first())
             } else {
                 list.first()
             }?;
@@ -585,9 +691,13 @@ mod win {
         if raw.is_empty() {
             return None;
         }
-        raw.sort_by(|a, b| b.3.cmp(&a.3).then_with(|| (a.1.x, a.1.y).cmp(&(b.1.x, b.1.y))));
+        raw.sort_by(|a, b| {
+            b.3.cmp(&a.3)
+                .then_with(|| (a.1.x, a.1.y).cmp(&(b.1.x, b.1.y)))
+        });
         let picked = if monitor_index > 0 {
-            raw.get((monitor_index - 1) as usize).or_else(|| raw.first())
+            raw.get((monitor_index - 1) as usize)
+                .or_else(|| raw.first())
         } else {
             raw.first()
         }
@@ -696,6 +806,30 @@ mod win {
             };
             let (rx, ry, rw, rh) = compute_island_rect(full, pw, ph, scale, 0);
             p.x >= rx - 4 && p.x <= rx + rw + 4 && p.y >= ry - 4 && p.y <= ry + rh + 4
+        }
+    }
+
+    pub fn is_cursor_in_logical_rect(monitor_index: i32, x: f32, y: f32, w: f32, h: f32) -> bool {
+        let Some((_, _, full)) = monitor_info(monitor_index) else {
+            return false;
+        };
+        let hwnd = island_hwnd();
+        unsafe {
+            let mut p = POINT::default();
+            if GetCursorPos(&mut p) == 0 {
+                return false;
+            }
+            let dpi = if !hwnd.is_null() {
+                GetDpiForWindow(hwnd)
+            } else {
+                GetDpiForSystem()
+            };
+            let scale = (dpi.max(96) as f32 / 96.0).clamp(0.75, 4.0);
+            let rx = full.x + (x * scale).round() as i32;
+            let ry = full.y + (y * scale).round() as i32;
+            let rw = (w * scale).round().max(0.0) as i32;
+            let rh = (h * scale).round().max(0.0) as i32;
+            p.x >= rx && p.x <= rx + rw && p.y >= ry && p.y <= ry + rh
         }
     }
 
@@ -827,7 +961,14 @@ mod win {
             }
             let r_top = CreateRectRgn(0, 0, win_w, bar_h);
             // Start pill above y=0 so its top corners fuse square into the 6px black strip.
-            let r_pill = CreateRoundRectRgn(pill_x_rel, -rad, pill_x_rel + pill_w, win_h, rad * 2, rad * 2);
+            let r_pill = CreateRoundRectRgn(
+                pill_x_rel,
+                -rad,
+                pill_x_rel + pill_w,
+                win_h,
+                rad * 2,
+                rad * 2,
+            );
             let r_out = CreateRectRgn(0, 0, 0, 0);
             CombineRgn(r_out, r_top, r_pill, RGN_OR);
             DeleteObject(r_top as _);
@@ -872,6 +1013,7 @@ mod win {
         top_offset: i32,
         allow_focus: bool,
         alert_active: bool,
+        pill_logical_x: Option<f32>,
     ) -> bool {
         let hwnd = island_hwnd();
         if hwnd.is_null() {
@@ -886,8 +1028,15 @@ mod win {
             };
             let dpi = GetDpiForWindow(hwnd).max(96) as f32;
             let scale = dpi / 96.0;
-            let (x, y, w, h, pill_x_rel, pill_w, bar_h) =
-                compute_notch_geometry(full, logical_w, logical_h, bar_h_logical, scale, top_offset);
+            let (x, y, w, h, pill_x_rel, pill_w, bar_h) = compute_notch_geometry_at(
+                full,
+                logical_w,
+                logical_h,
+                bar_h_logical,
+                scale,
+                top_offset,
+                pill_logical_x,
+            );
             let rad_logical = if alert_active {
                 if logical_h <= 38.0 { 18.0 } else { 14.0 }
             } else {
@@ -949,6 +1098,7 @@ mod win {
         visible: bool,
         allow_focus: bool,
         alert_active: bool,
+        pill_logical_x: Option<f32>,
     ) -> bool {
         let hwnd = island_hwnd();
         if hwnd.is_null() {
@@ -968,8 +1118,15 @@ mod win {
             };
             let dpi = GetDpiForWindow(hwnd).max(96) as f32;
             let scale = dpi / 96.0;
-            let (x, y, w, h, pill_x_rel, pill_w, bar_h) =
-                compute_notch_geometry(full, logical_w, logical_h, bar_h_logical, scale, top_offset);
+            let (x, y, w, h, pill_x_rel, pill_w, bar_h) = compute_notch_geometry_at(
+                full,
+                logical_w,
+                logical_h,
+                bar_h_logical,
+                scale,
+                top_offset,
+                pill_logical_x,
+            );
             let rad_logical = if alert_active {
                 if logical_h <= 38.0 { 18.0 } else { 14.0 }
             } else {
@@ -993,9 +1150,10 @@ mod win {
 
 #[cfg(not(feature = "ui-test"))]
 pub use win::{
-    focus_island_window, foreground_hwnd, initial_island_pos, is_cursor_inside_island,
-    is_island_foreground, is_monitor_fullscreen, is_mouse_button_down, monitor_logical_width,
-    remove_appbar, reset_appbar_cache, sync_appbar, sync_island_window, verify_island_window,
+    focus_island_window, foreground_hwnd, initial_island_pos, is_cursor_in_logical_rect,
+    is_cursor_inside_island, is_island_foreground, is_monitor_fullscreen, is_mouse_button_down,
+    monitor_logical_width, remove_appbar, reset_appbar_cache, sync_appbar, sync_island_window,
+    verify_island_window,
 };
 
 #[cfg(test)]
@@ -1030,11 +1188,29 @@ mod tests {
         assert!(!is_rect_fullscreen(Area::new(0, 0, 1920, 1040), mon));
         assert!(!is_rect_fullscreen(Area::new(100, 100, 1280, 720), mon));
         // Maximized normal window with caption must NOT hide notch (auto-hide taskbar safe).
-        assert!(!is_true_fullscreen(Area::new(-8, -8, 1936, 1096), mon, true, true, true));
+        assert!(!is_true_fullscreen(
+            Area::new(-8, -8, 1936, 1096),
+            mon,
+            true,
+            true,
+            true
+        ));
         // True F11/game fullscreen without caption on same monitor DOES hide notch.
-        assert!(is_true_fullscreen(Area::new(0, 0, 1920, 1080), mon, true, false, false));
+        assert!(is_true_fullscreen(
+            Area::new(0, 0, 1920, 1080),
+            mon,
+            true,
+            false,
+            false
+        ));
         // Fullscreen on another monitor must NOT hide Monitor 1 notch.
-        assert!(!is_true_fullscreen(Area::new(0, 0, 1920, 1080), mon, false, false, false));
+        assert!(!is_true_fullscreen(
+            Area::new(0, 0, 1920, 1080),
+            mon,
+            false,
+            false,
+            false
+        ));
     }
 
     #[test]
@@ -1044,7 +1220,10 @@ mod tests {
         let mid = ease_out_cubic(0.5);
         assert!(mid > 0.8 && mid < 0.95);
         assert_eq!(lerp_size((396.0, 28.0), (396.0, 242.0), 0.0), (396.0, 28.0));
-        assert_eq!(lerp_size((396.0, 28.0), (396.0, 242.0), 1.0), (396.0, 242.0));
+        assert_eq!(
+            lerp_size((396.0, 28.0), (396.0, 242.0), 1.0),
+            (396.0, 242.0)
+        );
     }
 
     #[test]
@@ -1073,19 +1252,39 @@ mod tests {
 
     #[test]
     fn collapse_rules_cover_click_focus_and_hover() {
-        assert!(!should_collapse_island(0, false, false, true, true, false, 999));
-        assert!(!should_collapse_island(2, true, false, true, true, false, 999));
-        assert!(should_collapse_island(2, false, false, true, false, true, 0));
+        assert!(!should_collapse_island(
+            0, false, false, true, true, false, 999
+        ));
+        assert!(!should_collapse_island(
+            2, true, false, true, true, false, 999
+        ));
+        assert!(should_collapse_island(
+            2, false, false, true, false, true, 0
+        ));
         assert!(should_collapse_island(2, false, true, false, true, true, 0));
-        assert!(!should_collapse_island(2, false, false, false, false, false, 300));
-        assert!(should_collapse_island(2, false, false, false, false, false, 550));
-        assert!(!should_collapse_island(1, false, false, false, false, false, 300));
-        assert!(should_collapse_island(1, false, false, false, false, false, 420));
+        assert!(!should_collapse_island(
+            2, false, false, false, false, false, 300
+        ));
+        assert!(should_collapse_island(
+            2, false, false, false, false, false, 550
+        ));
+        assert!(!should_collapse_island(
+            1, false, false, false, false, false, 300
+        ));
+        assert!(should_collapse_island(
+            1, false, false, false, false, false, 420
+        ));
         // Quick AI chat pinned open (inside_or_pinned = true) never collapses on hover-leave alone.
-        assert!(!should_collapse_island(2, false, true, false, false, false, 99999));
+        assert!(!should_collapse_island(
+            2, false, true, false, false, false, 99999
+        ));
         // Clicking outside or switching focus away still closes Quick AI chat cleanly.
-        assert!(should_collapse_island(2, false, true, true, false, false, 0));
-        assert!(should_collapse_island(2, false, true, false, true, false, 0));
+        assert!(should_collapse_island(
+            2, false, true, true, false, false, 0
+        ));
+        assert!(should_collapse_island(
+            2, false, true, false, true, false, 0
+        ));
     }
 
     #[test]
@@ -1095,7 +1294,16 @@ mod tests {
 
         // 1. Reminder takes highest priority over audio, ambient, pinned, date
         assert_eq!(
-            resolve_right_slot(Some("10:30 Standup"), true, 2, false, 65, 1, 3, "Sel, 29 Des"),
+            resolve_right_slot(
+                Some("10:30 Standup"),
+                true,
+                2,
+                false,
+                65,
+                1,
+                3,
+                "Sel, 29 Des"
+            ),
             RightSlotState {
                 kind: 1,
                 text: "10:30 Standup".into(),
@@ -1147,6 +1355,31 @@ mod tests {
                 text: "Sel, 29 Des".into(),
             }
         );
+    }
+
+    #[test]
+    fn notif_hover_rect_aligns_and_clamps() {
+        let mon = Area::new(0, 0, 1440, 900);
+        let (x0, w0) = notif_slot_bounds(1440.0, 0);
+        let (x1, w1) = notif_slot_bounds(1440.0, 1);
+        assert_eq!((x0, w0), (614.0, 204.0));
+        assert_eq!((x1, w1), (824.0, 204.0));
+        let (px0, pw0) = compute_notif_hover_rect(1440.0, 0, 344.0);
+        let (px1, pw1) = compute_notif_hover_rect(1440.0, 1, 344.0);
+        assert_eq!((px0, pw0), (614.0, 344.0));
+        assert_eq!((px1, pw1), (824.0, 344.0));
+        let (_, _, _, _, rel_x, rel_w, _) =
+            compute_notch_geometry_at(mon, pw1, 140.0, 28.0, 1.0, 0, Some(px1));
+        assert_eq!((rel_x, rel_w), (824, 344));
+        let (h_short, scroll_short) = estimate_preview_height("Halo", 344.0);
+        assert!(!scroll_short && h_short >= 104.0);
+        let (h_two, scroll_two) = estimate_preview_height(
+            "Pesan uji yang cukup panjang untuk memeriksa pemotongan satu baris di samping GPU.",
+            320.0,
+        );
+        assert!(!scroll_two && h_two >= 112.0);
+        let (h_long, scroll_long) = estimate_preview_height(&"baris\n".repeat(25), 344.0);
+        assert!(scroll_long && h_long == 240.0);
     }
 
     #[cfg(not(feature = "ui-test"))]

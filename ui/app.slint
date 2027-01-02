@@ -7,6 +7,7 @@ import { AiPanel, AiChatSession, AiChatMessage, AiSlashCmd } from "ai.slint";
 import { ToolsHubPanel } from "tools_hub.slint";
 import { AboutPanel } from "about.slint";
 import { WhatsAppPage } from "whatsapp.slint";
+import { YouTubeMusicPage } from "youtube_music.slint";
 import { RichNoteModal, AttachmentPreviewModal, VaultPasswordModal, DocBlockItem } from "note_editor.slint";
 import { IslandWindow, IslandTask } from "island.slint";
 import { ComboBox, TextEdit, ListView, ScrollView, Palette } from "std-widgets.slint";
@@ -284,6 +285,26 @@ export component MainWindow inherits Window {
     callback whatsapp-page-active(bool);
     callback whatsapp-hide();
     changed wa-blocked => { if root.wa-blocked { root.whatsapp-hide(); } }
+    in-out property <string> ytm-status: "Belum dibuka";
+    in-out property <int> ytm-status-level: 0;
+    in-out property <bool> ytm-audio-playing: false;
+    in-out property <bool> ytm-muted: false;
+    in-out property <bool> ytm-can-back: false;
+    in-out property <bool> ytm-can-forward: false;
+    in-out property <bool> ytm-closed: false;
+    in-out property <bool> ytm-ready: false;
+    in-out property <bool> ytm-profile-forgotten: false;
+    in-out property <bool> ytm-menu-open: false;
+    in-out property <bool> ytm-forget-confirm: false;
+    in-out property <bool> ytm-hide-title: true;
+    out property <float> ytm-left: side-rail.width / 1px;
+    out property <float> ytm-top: 40 + 38 + (root.ytm-menu-open ? (root.ytm-forget-confirm ? 58 : 36) : 0);
+    out property <float> ytm-width: max(0px, root.width - side-rail.width) / 1px;
+    out property <float> ytm-height: max(0px, root.height - (40px + 38px + (root.ytm-menu-open ? (root.ytm-forget-confirm ? 58px : 36px) : 0px) + 24px + (root.toast != "" && !root.toast-blocked ? 36px : 0px))) / 1px;
+    out property <bool> ytm-blocked: root.popup != 0 || root.rich-note-open || root.att-preview-open || root.vault-modal-mode != 0 || root.ytm-forget-confirm;
+    callback youtube-music-page-active(bool);
+    callback youtube-music-hide();
+    changed ytm-blocked => { if root.ytm-blocked { root.youtube-music-hide(); } }
     in-out property <string> today;
     in-out property <string> clock: "00:00";
     in-out property <string> greeting;
@@ -773,14 +794,14 @@ export component MainWindow inherits Window {
     callback lock-vault();
     callback toggle-draft-vault();
 
-    property <[string]> names: ["Ringkasan", "Tugas", "Fokus", "Catatan", "Pengingat", "Ruang Kerja", "", "", "Pengaturan", "Ruang Kerja", "Audio", "Ruang Disk", "Ketikan", "Asisten AI", "Alat", "Tentang & Donasi", "WhatsApp"];
+    property <[string]> names: ["Ringkasan", "Tugas", "Fokus", "Catatan", "Pengingat", "Ruang Kerja", "", "", "Pengaturan", "Ruang Kerja", "Audio", "Ruang Disk", "Ketikan", "Asisten AI", "Alat", "Tentang & Donasi", "WhatsApp", "YouTube Music"];
     property <[image]> icons: [
         @image-url("icons/home.svg"), @image-url("icons/tasks.svg"), @image-url("icons/focus.svg"),
         @image-url("icons/note.svg"), @image-url("icons/bell.svg"), @image-url("icons/windows.svg"),
         @image-url("icons/settings.svg"), @image-url("icons/settings.svg"), @image-url("icons/settings.svg"),
         @image-url("icons/windows.svg"), @image-url("icons/audio.svg"), @image-url("icons/disk.svg"),
         @image-url("icons/keyboard.svg"), @image-url("icons/spark.svg"), @image-url("icons/windows.svg"),
-        @image-url("icons/star.svg"), @image-url("icons/whatsapp.svg")
+        @image-url("icons/star.svg"), @image-url("icons/whatsapp.svg"), @image-url("icons/youtube_music.svg")
     ];
     property <[string]> singular: ["", "tugas", "", "catatan", "pengingat", "pintasan"];
     property <[string]> hints: [
@@ -800,7 +821,8 @@ export component MainWindow inherits Window {
         "Kelola data, tugas, audio, jendela, dan pengaturan Sorela lewat chat.",
         "Ruang Kerja, Audio, Ruang Disk, dan Ketikan dalam satu tempat.",
         "Pembuat aplikasi dan dukungan sukarela via BCA atau QRIS.",
-        "WhatsApp Web dan notifikasi Sorela Island."
+        "WhatsApp Web dan notifikasi Sorela Island.",
+        "YouTube Music di Sorela dengan audio privat dan profil terpisah."
     ];
     property <bool> list-page: page == 1 || page == 3 || page == 4 || (page == 5 && ws-tab == 1);
     property <bool> agenda-page: page == 1 || page == 3 || page == 4;
@@ -809,12 +831,15 @@ export component MainWindow inherits Window {
     public function navigate(n: int) {
         let target = n == 2 ? 0 : (n == 3 || n == 4) ? 1 : n == 9 ? 5 : n;
         root.whatsapp-page-active(target == 16);
+        root.youtube-music-page-active(target == 17);
         if (target != 16) { root.wa-forget-confirm = false; root.wa-permission-edit = false; root.wa-menu-open = false; }
+        if (target != 17) { root.ytm-forget-confirm = false; root.ytm-menu-open = false; }
         if (n == 9) { root.ws-tab = 2; }
         root.query = ""; root.filter = 0; root.tag-filter = ""; root.page = target; root.refresh();
     }
     public function open-agenda(f: int) {
         root.whatsapp-page-active(false);
+        root.youtube-music-page-active(false);
         root.wa-forget-confirm = false; root.wa-permission-edit = false; root.wa-menu-open = false;
         root.query = ""; root.filter = f; root.tag-filter = ""; root.page = 1; root.refresh();
     }
@@ -997,6 +1022,11 @@ export component MainWindow inherits Window {
                         clicked(n) => { root.navigate(n); }
                     }
                     Nav {
+                        page: 17; label: "YouTube Music"; selected: root.page; glyph: root.icons[17];
+                        compact: root.height < 690px; collapsed: root.sidebar-collapsed;
+                        clicked(n) => { root.navigate(n); }
+                    }
+                    Nav {
                         page: 14; label: "Alat"; selected: root.tool-page ? 14 : root.page; glyph: root.icons[14];
                         compact: root.height < 690px; collapsed: root.sidebar-collapsed;
                         clicked(n) => { root.navigate(n); }
@@ -1022,8 +1052,8 @@ export component MainWindow inherits Window {
             // Right main edge-to-edge workspace canvas
             VerticalLayout {
                 horizontal-stretch: 1;
-                padding: (root.page == 0 || root.page == 16) ? 0px : 12px;
-                spacing: (root.page == 0 || root.page == 16) ? 0px : 8px;
+                padding: (root.page == 0 || root.page == 16 || root.page == 17) ? 0px : 12px;
+                spacing: (root.page == 0 || root.page == 16 || root.page == 17) ? 0px : 8px;
 
             // PAGE 0: NATIVE PRECISION SPLIT-PANE DASHBOARD
             if root.page == 0 : HorizontalLayout {
@@ -1702,6 +1732,23 @@ export component MainWindow inherits Window {
                 site-permission: root.wa-site-permission;
                 runtime-help: root.wa-runtime-help;
                 command(cmd) => { root.command(cmd); }
+            }
+
+            if root.page == 17 : YouTubeMusicPage {
+                vertical-stretch: 1;
+                status: root.ytm-status;
+                status-level: root.ytm-status-level;
+                audio-playing: root.ytm-audio-playing;
+                muted: root.ytm-muted;
+                can-back: root.ytm-can-back;
+                can-forward: root.ytm-can-forward;
+                closed: root.ytm-closed;
+                ready: root.ytm-ready;
+                profile-forgotten: root.ytm-profile-forgotten;
+                menu-open <=> root.ytm-menu-open;
+                forget-confirm <=> root.ytm-forget-confirm;
+                hide-title: root.ytm-hide-title;
+                command(cmd) => { root.command("ytm-" + cmd); }
             }
 
             // PAGE 8: PENGATURAN (Balanced 2-column grid — fits cleanly above the fold with no empty void)

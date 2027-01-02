@@ -52,6 +52,9 @@ pub enum MediaCmd {
     Toggle,
     Next,
     Prev,
+    ToggleSorela,
+    NextSorela,
+    PrevSorela,
     Shutdown,
 }
 
@@ -60,7 +63,9 @@ pub fn friendly_media_source(raw: &str) -> String {
     if lower.is_empty() {
         return String::new();
     }
-    if lower.contains("spotify") {
+    if lower.contains("sorela") {
+        "Sorela".into()
+    } else if lower.contains("spotify") {
         "Spotify".into()
     } else if lower.contains("chrome") {
         "Chrome".into()
@@ -125,12 +130,12 @@ impl MediaEngine {
     pub fn send(&self, cmd: MediaCmd) {
         if let Ok(mut s) = self.state.lock() {
             match cmd {
-                MediaCmd::Toggle => s.playing = !s.playing,
-                MediaCmd::Next => {
+                MediaCmd::Toggle | MediaCmd::ToggleSorela => s.playing = !s.playing,
+                MediaCmd::Next | MediaCmd::NextSorela => {
                     s.title = "Senja Tenang".into();
                     s.artist = "Sorela Studio".into();
                 }
-                MediaCmd::Prev => {
+                MediaCmd::Prev | MediaCmd::PrevSorela => {
                     s.title = "Lofi Sore".into();
                     s.artist = "Sorela Studio".into();
                 }
@@ -240,10 +245,17 @@ fn worker(
             Ok(MediaCmd::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Ok(cmd) => {
                 if let Some(session) = manager.as_ref().and_then(|m| m.GetCurrentSession().ok()) {
+                    let targeted_sorela = matches!(cmd, MediaCmd::ToggleSorela | MediaCmd::NextSorela | MediaCmd::PrevSorela);
+                    let source_is_sorela = session.SourceAppUserModelId()
+                        .is_ok_and(|s| s.to_string_lossy().to_ascii_lowercase().contains("sorela"));
+                    if targeted_sorela && !source_is_sorela { continue; }
                     let _ = match cmd {
                         MediaCmd::Toggle => session.TryTogglePlayPauseAsync().ok().and_then(|op| op.join().ok()),
                         MediaCmd::Next => session.TrySkipNextAsync().ok().and_then(|op| op.join().ok()),
                         MediaCmd::Prev => session.TrySkipPreviousAsync().ok().and_then(|op| op.join().ok()),
+                        MediaCmd::ToggleSorela => session.TryTogglePlayPauseAsync().ok().and_then(|op| op.join().ok()),
+                        MediaCmd::NextSorela => session.TrySkipNextAsync().ok().and_then(|op| op.join().ok()),
+                        MediaCmd::PrevSorela => session.TrySkipPreviousAsync().ok().and_then(|op| op.join().ok()),
                         MediaCmd::Shutdown => None,
                     };
                     std::thread::sleep(Duration::from_millis(140));
@@ -316,6 +328,7 @@ mod tests {
         assert_eq!(friendly_media_source("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"), "Spotify");
         assert_eq!(friendly_media_source("Chrome"), "Chrome");
         assert_eq!(friendly_media_source("Microsoft.MicrosoftEdge.Stable"), "Edge");
+        assert_eq!(friendly_media_source("Sorela"), "Sorela");
         assert_eq!(friendly_media_source(r"C:\Tools\vlc.exe"), "VLC");
         assert_eq!(friendly_media_source(""), "");
     }

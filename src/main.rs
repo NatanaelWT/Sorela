@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+mod ai;
 mod ambient;
 mod attach;
 mod audio;
@@ -9,6 +10,7 @@ mod disk_sys;
 mod doc;
 mod focus;
 mod island;
+mod keylogger;
 mod layout;
 mod media;
 mod native;
@@ -16,12 +18,12 @@ mod store;
 mod sysmon;
 mod updater;
 mod vault;
-mod windows;
-mod keylogger;
 mod whatsapp;
 mod whatsapp_queue;
 mod whatsapp_ui;
-mod ai;
+mod windows;
+mod youtube_music;
+mod youtube_music_ui;
 
 use chrono::{Datelike, Local, Timelike};
 use focus::Focus;
@@ -47,7 +49,10 @@ fn note_excerpt(body: &str) -> String {
         if t.is_empty() {
             continue;
         }
-        let clean = if let Some(rest) = t.strip_prefix("- [x] ").or_else(|| t.strip_prefix("- [X] ")) {
+        let clean = if let Some(rest) = t
+            .strip_prefix("- [x] ")
+            .or_else(|| t.strip_prefix("- [X] "))
+        {
             total += 1;
             done += 1;
             rest.trim()
@@ -82,7 +87,9 @@ fn line(s: &str) -> SharedString {
 }
 fn strip_md_prefix(line: &str) -> &str {
     let t = line.trim_start();
-    for p in ["- [x] ", "- [X] ", "- [ ] ", "### ", "## ", "# ", "- ", "* "] {
+    for p in [
+        "- [x] ", "- [X] ", "- [ ] ", "### ", "## ", "# ", "- ", "* ",
+    ] {
         if let Some(rest) = t.strip_prefix(p) {
             return rest;
         }
@@ -170,9 +177,7 @@ fn should_hide_on_close(tray: bool, tray_ok: bool, _island_enabled: bool) -> boo
 }
 fn rgba_to_slint_image(img: attach::DecodedImage) -> slint::Image {
     let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
-        &img.rgba,
-        img.width,
-        img.height,
+        &img.rgba, img.width, img.height,
     );
     slint::Image::from_rgba8(buf)
 }
@@ -181,7 +186,14 @@ fn split_due_for_editor(due_text: &str, remind: bool) -> (String, String) {
     if remind {
         if let Some((d, t)) = trimmed.split_once(' ') {
             let t_short: String = t.trim().chars().take(5).collect();
-            return (d.trim().to_string(), if t_short.is_empty() { "09:00".into() } else { t_short });
+            return (
+                d.trim().to_string(),
+                if t_short.is_empty() {
+                    "09:00".into()
+                } else {
+                    t_short
+                },
+            );
         }
         return (trimmed.to_string(), "09:00".to_string());
     }
@@ -203,7 +215,10 @@ fn note_checklist_counts(body: &str) -> (i32, i32) {
     let (mut done, mut total) = (0i32, 0i32);
     for raw in body.lines() {
         let t = raw.trim_start();
-        if let Some(rest) = t.strip_prefix("- [x] ").or_else(|| t.strip_prefix("- [X] ")) {
+        if let Some(rest) = t
+            .strip_prefix("- [x] ")
+            .or_else(|| t.strip_prefix("- [X] "))
+        {
             if !rest.trim().is_empty() {
                 done += 1;
                 total += 1;
@@ -288,7 +303,10 @@ fn item(e: Entry, today_iso: &str) -> Item {
                 "Utama".to_string()
             };
             if e.launch_zone > 0 {
-                parts.push(format!("{mon} · {}", store::launch_zone_label(e.launch_zone)));
+                parts.push(format!(
+                    "{mon} · {}",
+                    store::launch_zone_label(e.launch_zone)
+                ));
             } else {
                 parts.push(mon);
             }
@@ -365,6 +383,27 @@ enum AppsBgEvent {
     Icons(Vec<(String, Option<(u32, u32, Vec<u8>)>)>),
 }
 
+#[derive(Clone)]
+struct IslandAlertSlot {
+    kind: i32,
+    alarm_id: Option<i32>,
+    wa_id: Option<u64>,
+    until: Option<Instant>,
+    total_secs: f32,
+}
+
+impl Default for IslandAlertSlot {
+    fn default() -> Self {
+        Self {
+            kind: 0,
+            alarm_id: None,
+            wa_id: None,
+            until: None,
+            total_secs: 1.0,
+        }
+    }
+}
+
 struct App {
     db: Store,
     dir: PathBuf,
@@ -398,13 +437,13 @@ struct App {
     disk_active_ext: String,
     island_ui: slint::Weak<IslandWindow>,
     island_leave_at: Option<Instant>,
-    island_alert_until: Option<Instant>,
-    island_alert_total_secs: f32,
-    island_alert_alarm_id: Option<i32>,
-    island_alert_kind: i32,
+    island_alerts: [IslandAlertSlot; 2],
     island_eq_step: u32,
     keylogger: keylogger::Keylogger,
     whatsapp: whatsapp_ui::WhatsAppUi,
+    youtube_music: youtube_music_ui::YouTubeMusicUi,
+    last_ytm_island_audio: bool,
+    last_ytm_island_privacy: bool,
     island_pulse_step: u32,
     island_topmost_step: u32,
     island_open_fg: usize,
@@ -418,7 +457,12 @@ struct App {
     island_ai_had_focus: bool,
     island_ai_opened_at: Option<Instant>,
     island_morph_kick: Option<Rc<dyn Fn()>>,
-    island_last_geom: (i32, i32, i32, bool, bool),
+    island_hover_kick: Option<Rc<dyn Fn()>>,
+    island_hover_slot: Option<usize>,
+    island_hover_pending: Option<(usize, Instant)>,
+    island_hover_leave_at: Option<Instant>,
+    island_slot_hover: [bool; 2],
+    island_last_geom: (i32, i32, i32, i32, bool, bool),
     last_sys_gen: u64,
     last_media_gen: u64,
     last_keylog_gen: u64,
@@ -505,8 +549,11 @@ impl App {
         } else {
             self.prefs.ambient_mode > 0
         };
-        self.ambient
-            .update(self.prefs.ambient_mode, self.prefs.ambient_volume, should_play);
+        self.ambient.update(
+            self.prefs.ambient_mode,
+            self.prefs.ambient_volume,
+            should_play,
+        );
     }
     fn is_quiet_now(&self) -> bool {
         let now = Local::now();
@@ -553,40 +600,84 @@ impl App {
             ui.set_monitor_choices(model(mons));
         }
     }
-    fn set_island_alert(&mut self, kind: i32, text: &str, alarm_id: Option<i32>, secs: u64) {
-        if self.island_alert_kind == 4 && kind != 4 {
-            self.whatsapp.queue.pause();
-        }
-        let now = Instant::now();
-        self.island_alert_kind = kind;
-        self.island_alert_alarm_id = alarm_id;
-        self.island_alert_total_secs = secs.max(1) as f32;
-        self.island_alert_until = Some(now + Duration::from_secs(secs));
-        if let Some(isl) = self.island_ui.upgrade() {
-            isl.set_alert_active(true);
+    fn write_island_slot_ui(
+        isl: &IslandWindow,
+        slot: usize,
+        active: bool,
+        kind: i32,
+        text: &str,
+        detail: &str,
+        id: &str,
+        progress: f32,
+    ) {
+        if slot == 0 {
+            isl.set_alert_active(active);
             isl.set_alert_kind(kind);
             isl.set_alert_text(text.into());
-            isl.set_alert_progress(1.0);
+            isl.set_alert_detail(detail.into());
+            isl.set_alert_id(id.into());
+            isl.set_alert_progress(progress);
+        } else {
+            isl.set_alert2_active(active);
+            isl.set_alert2_kind(kind);
+            isl.set_alert2_text(text.into());
+            isl.set_alert2_detail(detail.into());
+            isl.set_alert2_id(id.into());
+            isl.set_alert2_progress(progress);
         }
     }
-    fn clear_island_alert(&mut self) {
-        if self.island_alert_kind == 4 {
-            if let Some(id) = self.whatsapp.queue.active.as_ref().map(|c| c.id) {
-                self.whatsapp.finish(id, false);
+    fn pick_island_alert_slot(&self, kind: i32) -> usize {
+        if let Some(idx) = self.island_alerts.iter().position(|s| s.kind == 0) {
+            return idx;
+        }
+        // Prefer replacing slot 1 when both slots hold WhatsApp cards so slot 0 stays stable.
+        for idx in [1, 0] {
+            if self.island_alerts[idx].kind == 4 {
+                return idx;
             }
         }
-        self.island_alert_kind = 0;
-        self.island_alert_alarm_id = None;
-        self.island_alert_total_secs = 1.0;
-        self.island_alert_until = None;
+        if matches!(kind, 1 | 2)
+            && let Some(idx) = self.island_alerts.iter().position(|s| s.kind == 3)
+        {
+            return idx;
+        }
+        let rem = |idx: usize| self.island_alerts[idx].until.unwrap_or_else(Instant::now);
+        if rem(0) <= rem(1) { 0 } else { 1 }
+    }
+    fn set_island_alert(&mut self, kind: i32, text: &str, alarm_id: Option<i32>, secs: u64) {
+        let slot = self.pick_island_alert_slot(kind);
+        if self.island_alerts[slot].kind == 4 && kind != 4 {
+            self.whatsapp.queue.pause_slot(slot);
+        }
+        let now = Instant::now();
+        self.island_alerts[slot] = IslandAlertSlot {
+            kind,
+            alarm_id,
+            wa_id: None,
+            until: Some(now + Duration::from_secs(secs)),
+            total_secs: secs.max(1) as f32,
+        };
         if let Some(isl) = self.island_ui.upgrade() {
-            isl.set_alert_active(false);
-            isl.set_alert_kind(0);
-            isl.set_alert_text("".into());
-            isl.set_alert_detail("".into());
-            isl.set_alert_id("".into());
-            isl.set_alert_progress(0.0);
-            if isl.get_mode() == 1
+            Self::write_island_slot_ui(&isl, slot, true, kind, text, "", "", 1.0);
+        }
+    }
+    fn reset_island_slot_only(&mut self, slot: usize) {
+        if slot >= self.island_alerts.len() {
+            return;
+        }
+        self.island_alerts[slot] = IslandAlertSlot::default();
+        self.island_slot_hover[slot] = false;
+        if self.island_hover_pending.is_some_and(|(s, _)| s == slot) {
+            self.island_hover_pending = None;
+        }
+        if self.island_hover_slot == Some(slot) {
+            self.close_wa_hover_state();
+        }
+        if let Some(isl) = self.island_ui.upgrade() {
+            Self::write_island_slot_ui(&isl, slot, false, 0, "", "", "", 0.0);
+            if !isl.get_alert_active()
+                && !isl.get_alert2_active()
+                && isl.get_mode() == 1
                 && !island::is_cursor_inside_island(
                     0,
                     1,
@@ -597,6 +688,171 @@ impl App {
                 isl.set_mode(0);
             }
         }
+    }
+    fn clear_island_alert_slot(&mut self, slot: usize) {
+        if slot >= self.island_alerts.len() {
+            return;
+        }
+        let prev = self.island_alerts[slot].clone();
+        if prev.kind == 4
+            && let Some(id) = prev
+                .wa_id
+                .or_else(|| self.whatsapp.queue.slot(slot).map(|c| c.id))
+        {
+            self.whatsapp.finish(id, false);
+        }
+        self.reset_island_slot_only(slot);
+    }
+    fn clear_island_alert(&mut self) {
+        self.clear_island_alert_slot(0);
+        self.clear_island_alert_slot(1);
+    }
+    fn clear_wa_alert_slots(&mut self) {
+        for slot in 0..self.island_alerts.len() {
+            if self.island_alerts[slot].kind == 4 {
+                self.clear_island_alert_slot(slot);
+            }
+        }
+    }
+    fn pause_wa_alert_slots(&mut self) {
+        if self.has_wa_alert_slot() {
+            self.whatsapp.queue.pause();
+            for slot in 0..self.island_alerts.len() {
+                if self.island_alerts[slot].kind == 4 {
+                    self.reset_island_slot_only(slot);
+                }
+            }
+        }
+    }
+    fn close_wa_hover_state(&mut self) {
+        self.island_hover_slot = None;
+        self.island_hover_pending = None;
+        self.island_hover_leave_at = None;
+        if let Some(isl) = self.island_ui.upgrade() {
+            isl.set_wa_hover_open(false);
+            isl.set_wa_hover_slot(-1);
+        }
+    }
+    fn sync_wa_hover_content(&mut self, slot: usize) -> bool {
+        if slot >= self.island_alerts.len() || self.island_alerts[slot].kind != 4 {
+            return false;
+        }
+        let Some(card) = self.whatsapp.queue.slot(slot) else {
+            return false;
+        };
+        let Some(isl) = self.island_ui.upgrade() else {
+            return false;
+        };
+        let mode = self.prefs.whatsapp.preview.as_str();
+        let (sender, body) = whatsapp_queue::preview_full(card, mode);
+        let id_str = card.id.to_string();
+        let waiting = self.whatsapp.queue.waiting_count() as i32;
+        let edge_w = island::monitor_logical_width(0);
+        let pop_w = island::notif_hover_width(edge_w);
+        let (pop_x, pop_w) = island::compute_notif_hover_rect(edge_w, slot, pop_w);
+        let (pop_h, scrollable) = island::estimate_preview_height(&body, pop_w);
+        let hint = match mode {
+            "full" => "Klik untuk buka di WhatsApp",
+            "sender" => "Pratinjau isi disembunyikan",
+            _ => "Pratinjau privasi aktif",
+        };
+        let mut meta = String::new();
+        if !card.received_label.is_empty() {
+            meta.push_str(&card.received_label);
+            meta.push_str(" · ");
+        }
+        meta.push_str(hint);
+        isl.set_wa_hover_slot(slot as i32);
+        isl.set_wa_hover_x(pop_x);
+        isl.set_wa_hover_w(pop_w);
+        isl.set_wa_hover_h(pop_h);
+        isl.set_wa_hover_id(id_str.into());
+        isl.set_wa_hover_sender(sender.into());
+        isl.set_wa_hover_body(body.into());
+        isl.set_wa_hover_meta(meta.into());
+        isl.set_wa_hover_waiting(waiting);
+        isl.set_wa_hover_scrollable(scrollable);
+        isl.set_wa_hover_open(true);
+        true
+    }
+    fn open_wa_hover_slot(&mut self, slot: usize) -> bool {
+        if self.sync_wa_hover_content(slot) {
+            self.island_hover_slot = Some(slot);
+            self.island_hover_pending = None;
+            self.island_hover_leave_at = None;
+            true
+        } else {
+            self.close_wa_hover_state();
+            false
+        }
+    }
+    fn step_island_hover(&mut self, ui: &MainWindow) -> bool {
+        let Some(isl) = self.island_ui.upgrade() else {
+            self.close_wa_hover_state();
+            return false;
+        };
+        let fullscreen = self.prefs.island_hide_fullscreen
+            && island::is_monitor_fullscreen(self.prefs.island_monitor);
+        if !self.prefs.island_enabled || fullscreen || isl.get_mode() >= 2 {
+            if self.island_hover_slot.is_some() {
+                self.close_wa_hover_state();
+                self.sync_island(ui, true);
+            } else {
+                self.island_hover_pending = None;
+                self.island_hover_leave_at = None;
+            }
+            return false;
+        }
+        let now = Instant::now();
+        let edge_w = island::monitor_logical_width(0);
+        if let Some(slot) = self.island_hover_slot {
+            if self.island_alerts[slot].kind != 4 {
+                self.close_wa_hover_state();
+                self.sync_island(ui, true);
+                return false;
+            }
+            let (sx, sw) = island::notif_slot_bounds(edge_w, slot);
+            let px = isl.get_wa_hover_x();
+            let pw = isl.get_wa_hover_w();
+            let ph = isl.get_wa_hover_h();
+            let on_slot = self.island_slot_hover[slot]
+                || island::is_cursor_in_logical_rect(0, sx - 2.0, 0.0, sw + 4.0, 30.0);
+            let on_card = island::is_cursor_in_logical_rect(0, px - 4.0, 24.0, pw + 8.0, ph + 8.0);
+            if on_slot || on_card {
+                self.island_hover_leave_at = None;
+            } else {
+                let leave = *self.island_hover_leave_at.get_or_insert(now);
+                if now.duration_since(leave) >= Duration::from_millis(260) {
+                    self.close_wa_hover_state();
+                    self.sync_island(ui, true);
+                    return false;
+                }
+            }
+            return true;
+        }
+        if let Some((slot, started)) = self.island_hover_pending {
+            if self.island_alerts[slot].kind != 4 || !self.island_slot_hover[slot] {
+                self.island_hover_pending = None;
+                return false;
+            }
+            if now.duration_since(started) >= Duration::from_millis(140) {
+                if self.open_wa_hover_slot(slot) {
+                    self.sync_island(ui, true);
+                    return true;
+                }
+                return false;
+            }
+            return true;
+        }
+        false
+    }
+    fn has_wa_alert_slot(&self) -> bool {
+        self.island_alerts.iter().any(|s| s.kind == 4)
+    }
+    fn find_wa_alert_slot(&self, id: u64) -> Option<usize> {
+        self.island_alerts
+            .iter()
+            .position(|s| s.kind == 4 && s.wa_id == Some(id))
     }
     fn open_wa_capture(&mut self, ui: &MainWindow, kind: whatsapp::CaptureKind, text: &str) {
         let entry_kind = match kind {
@@ -614,13 +870,14 @@ impl App {
             );
             return;
         }
-        let first_line = cleaned.lines().find(|l| !l.trim().is_empty()).unwrap_or(cleaned).trim();
+        let first_line = cleaned
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or(cleaned)
+            .trim();
         let title: String = first_line.chars().take(64).collect();
         ui.set_draft_title(title.into());
-        let blocks: Vec<doc::DocBlock> = cleaned
-            .lines()
-            .map(doc::DocBlock::paragraph)
-            .collect();
+        let blocks: Vec<doc::DocBlock> = cleaned.lines().map(doc::DocBlock::paragraph).collect();
         self.note_doc = doc::NoteDoc { blocks };
         self.note_doc.ensure_non_empty();
         self.note_active_block = 0;
@@ -638,63 +895,120 @@ impl App {
         {
             isl.set_wa_unread(unread);
         }
-        if self.whatsapp.queue.is_empty() && self.island_alert_kind != 4 { return Ok(()); }
+        if self.whatsapp.queue.is_empty() && !self.has_wa_alert_slot() {
+            return Ok(());
+        }
         let quiet_or_locked = self.is_quiet_now() || !whatsapp_ui::interactive_desktop();
         if !self.prefs.island_enabled || quiet_or_locked {
             self.whatsapp.clear_cards();
-            if self.island_alert_kind == 4 { self.clear_island_alert(); }
+            self.clear_wa_alert_slots();
             return Ok(());
         }
         let fullscreen = self.prefs.island_hide_fullscreen
             && island::is_monitor_fullscreen(self.prefs.island_monitor);
         let island_busy = self.island_ui.upgrade().is_none_or(|i| i.get_mode() == 2);
         let focus_muted = self.prefs.whatsapp.mute_during_focus && self.focus.running();
-        if self.island_alert_kind == 4 && self.whatsapp.queue.active.is_none() {
-            self.clear_island_alert();
+        for slot in 0..self.island_alerts.len() {
+            if self.island_alerts[slot].kind == 4 && self.whatsapp.queue.slot(slot).is_none() {
+                self.clear_island_alert_slot(slot);
+            }
         }
         if fullscreen || island_busy || focus_muted {
-            if self.island_alert_kind == 4 {
-                self.whatsapp.queue.pause();
-                self.clear_island_alert();
-            }
+            self.pause_wa_alert_slots();
             return Ok(());
         }
-        if self.island_alert_kind == 0 {
-            if let Some(card) = self.whatsapp.queue.next() {
-                let id = card.id;
+        let mut shown_ids = Vec::new();
+        for slot in 0..self.island_alerts.len() {
+            if self.island_alerts[slot].kind == 0 {
+                if let Some(card) = self.whatsapp.queue.next_into(slot) {
+                    let id = card.id;
+                    let (title, detail) =
+                        whatsapp_queue::preview(card, &self.prefs.whatsapp.preview);
+                    // Keep WhatsApp notifications sticky until dismissed via X, opened, or closed by WA Web.
+                    self.island_alerts[slot] = IslandAlertSlot {
+                        kind: 4,
+                        alarm_id: None,
+                        wa_id: Some(id),
+                        until: None,
+                        total_secs: 1.0,
+                    };
+                    if let Some(isl) = self.island_ui.upgrade() {
+                        Self::write_island_slot_ui(
+                            &isl,
+                            slot,
+                            true,
+                            4,
+                            &title,
+                            &detail,
+                            &id.to_string(),
+                            1.0,
+                        );
+                    }
+                    shown_ids.push((slot, id));
+                }
+            } else if self.island_alerts[slot].kind == 4
+                && let Some(card) = self.whatsapp.queue.slot(slot)
+                && let Some(isl) = self.island_ui.upgrade()
+            {
                 let (title, detail) = whatsapp_queue::preview(card, &self.prefs.whatsapp.preview);
-                self.set_island_alert(4, &title, None, 4);
-                if let Some(isl) = self.island_ui.upgrade() {
-                    isl.set_alert_id(id.to_string().into());
-                    isl.set_alert_detail(detail.into());
-                    self.sync_island(ui, true);
-                    if isl.get_alert_active() {
+                if slot == 0 {
+                    if isl.get_alert_text().as_str() != title {
+                        isl.set_alert_text(title.into());
+                    }
+                    if isl.get_alert_detail().as_str() != detail {
+                        isl.set_alert_detail(detail.into());
+                    }
+                } else {
+                    if isl.get_alert2_text().as_str() != title {
+                        isl.set_alert2_text(title.into());
+                    }
+                    if isl.get_alert2_detail().as_str() != detail {
+                        isl.set_alert2_detail(detail.into());
+                    }
+                }
+                if self.island_hover_slot == Some(slot) {
+                    let waiting = self.whatsapp.queue.waiting_count() as i32;
+                    if isl.get_wa_hover_waiting() != waiting {
+                        isl.set_wa_hover_waiting(waiting);
+                    }
+                }
+            }
+        }
+        if !shown_ids.is_empty() {
+            self.sync_island(ui, true);
+            if let Some(isl) = self.island_ui.upgrade() {
+                for (slot, id) in shown_ids {
+                    let active = if slot == 0 {
+                        isl.get_alert_active()
+                    } else {
+                        isl.get_alert2_active()
+                    };
+                    if active {
                         self.whatsapp.host.borrow_mut().shown(id);
                     }
                 }
             }
-        } else if self.island_alert_kind == 4 {
-            if let Some(card) = &self.whatsapp.queue.active
-                && let Some(isl) = self.island_ui.upgrade()
-            {
-                let (title, detail) = whatsapp_queue::preview(card, &self.prefs.whatsapp.preview);
-                if isl.get_alert_text().as_str() != title { isl.set_alert_text(title.into()); }
-                if isl.get_alert_detail().as_str() != detail { isl.set_alert_detail(detail.into()); }
-            }
         }
         Ok(())
     }
+    fn sync_youtube_music(&mut self, ui: &MainWindow) -> Result<()> {
+        self.youtube_music.sync(ui, &mut self.prefs, &self.dir)
+    }
     fn sync_island(&mut self, ui: &MainWindow, force_geom: bool) {
         let island_on = self.prefs.island_enabled;
-        self.media.set_enabled(island_on && self.prefs.island_show_media);
-        self.sysmon.set_active(island_on || ui.window().is_visible());
+        self.media
+            .set_enabled(island_on && self.prefs.island_show_media);
+        self.sysmon
+            .set_active(island_on || ui.window().is_visible());
         if !island_on {
             island::remove_appbar();
-            if self.island_last_geom.3 || force_geom {
-                self.island_last_geom = (0, 0, -1, false, false);
+            if self.island_last_geom.4 || force_geom {
+                self.close_wa_hover_state();
+                self.island_last_geom = (0, 0, -1, -1, false, false);
                 self.island_anim_start = None;
                 self.island_allow_focus = false;
-                let _ = island::sync_island_window(0, 468.0, 28.0, 28.0, 0, false, false, false);
+                let _ =
+                    island::sync_island_window(0, 468.0, 28.0, 28.0, 0, false, false, false, None);
             }
             return;
         }
@@ -702,25 +1016,62 @@ impl App {
             return;
         };
         let now = Instant::now();
-        if self.island_alert_until.is_some_and(|t| now >= t) {
-            self.clear_island_alert();
-        } else if let Some(until) = self.island_alert_until {
-            let rem = until.saturating_duration_since(now).as_secs_f32();
-            let total = self.island_alert_total_secs.max(1.0);
-            isl.set_alert_progress((rem / total).clamp(0.0, 1.0));
+        for slot in 0..self.island_alerts.len() {
+            if self.island_alerts[slot].until.is_some_and(|t| now >= t) {
+                self.clear_island_alert_slot(slot);
+            } else if let Some(until) = self.island_alerts[slot].until {
+                let rem = until.saturating_duration_since(now).as_secs_f32();
+                let total = self.island_alerts[slot].total_secs.max(1.0);
+                let progress = (rem / total).clamp(0.0, 1.0);
+                if slot == 0 {
+                    isl.set_alert_progress(progress);
+                } else {
+                    isl.set_alert2_progress(progress);
+                }
+            }
         }
-        let alert_active = isl.get_alert_active();
+        let alert_active = isl.get_alert_active() || isl.get_alert2_active();
         let focus_running = self.focus.running();
 
         let media_gen = self.media.generation();
-        if force_geom || media_gen != self.last_media_gen {
+        let media_snap = self.media.snapshot();
+        let ytm_island_audio =
+            self.youtube_music.is_audio_playing() && media_snap.source == "Sorela";
+        let ytm_hide_title = self.prefs.youtube_music.hide_title_in_island;
+        if force_geom
+            || media_gen != self.last_media_gen
+            || ytm_island_audio != self.last_ytm_island_audio
+            || ytm_hide_title != self.last_ytm_island_privacy
+        {
             self.last_media_gen = media_gen;
-            let media_snap = self.media.snapshot();
+            self.last_ytm_island_audio = ytm_island_audio;
+            self.last_ytm_island_privacy = ytm_hide_title;
             isl.set_media_has_session(media_snap.has_session);
             isl.set_media_playing(media_snap.playing);
-            isl.set_media_title(media_snap.title.as_str().into());
-            isl.set_media_artist(media_snap.artist.as_str().into());
-            isl.set_media_source(media_snap.source.as_str().into());
+            isl.set_media_title(
+                if ytm_island_audio && ytm_hide_title {
+                    "YouTube Music"
+                } else {
+                    media_snap.title.as_str()
+                }
+                .into(),
+            );
+            isl.set_media_artist(
+                if ytm_island_audio && ytm_hide_title {
+                    ""
+                } else {
+                    media_snap.artist.as_str()
+                }
+                .into(),
+            );
+            isl.set_media_source(
+                if ytm_island_audio {
+                    "YouTube Music"
+                } else {
+                    media_snap.source.as_str()
+                }
+                .into(),
+            );
             isl.set_media_has_timeline(media_snap.has_timeline);
             isl.set_media_progress(media_snap.progress);
             isl.set_media_elapsed(media_snap.elapsed.as_str().into());
@@ -807,24 +1158,29 @@ impl App {
                 self.last_clock_min = lt.minute();
                 isl.set_clock_text(lt.format("%H:%M").to_string().into());
             }
-            if force_geom || self.island_pulse_step == 1 || self.island_pulse_step.is_multiple_of(16) {
+            if force_geom
+                || self.island_pulse_step == 1
+                || self.island_pulse_step.is_multiple_of(16)
+            {
                 let end_ts = lt
                     .date_naive()
                     .and_hms_opt(23, 59, 59)
                     .and_then(|dt| chrono::Local.from_local_datetime(&dt).earliest())
                     .map(|dt| dt.timestamp())
                     .unwrap_or_else(|| lt.timestamp() + 86_400);
-                self.island_next_reminder = self
-                    .db
-                    .next_alarm_before(end_ts)
-                    .ok()
-                    .flatten()
-                    .map(|(title, due)| format!("{} {}", store::local_time(due, "%H:%M"), title.trim()));
+                self.island_next_reminder =
+                    self.db
+                        .next_alarm_before(end_ts)
+                        .ok()
+                        .flatten()
+                        .map(|(title, due)| {
+                            format!("{} {}", store::local_time(due, "%H:%M"), title.trim())
+                        });
                 self.island_pinned_count = windows::status().pinned.max(0) as usize;
             }
             island::format_id_short_date(lt.weekday().num_days_from_monday(), lt.day(), lt.month())
         };
-        let slot = island::resolve_right_slot(
+        let mut slot = island::resolve_right_slot(
             self.island_next_reminder.as_deref(),
             self.prefs.audio.enabled,
             active_outputs,
@@ -834,6 +1190,10 @@ impl App {
             self.island_pinned_count,
             &date_label,
         );
+        if slot.kind == 0 && self.youtube_music.is_audio_playing() && !media_snap.has_session {
+            slot.kind = 5;
+            slot.text = "YouTube Music".into();
+        }
         isl.set_right_slot_kind(slot.kind);
         isl.set_right_slot_text(slot.text.into());
         let island_mon = 0; // Locked to Monitor 1 (primary) Full-Width Edge Bar.
@@ -848,7 +1208,8 @@ impl App {
             self.last_keylog_gen = kl_gen;
             self.poll_keylogger(&isl);
         }
-        let visible = !(self.prefs.island_hide_fullscreen && island::is_monitor_fullscreen(island_mon));
+        let visible =
+            !(self.prefs.island_hide_fullscreen && island::is_monitor_fullscreen(island_mon));
         let mode_now = isl.get_mode();
         let mut allow_focus = mode_now == 2 && isl.get_ai_quick_open();
         if !allow_focus {
@@ -910,24 +1271,44 @@ impl App {
         }
 
         let mode = isl.get_mode();
-        let (lw, lh) = match mode {
-            2 => (island::EXPANDED_W, island::EXPANDED_H),
-            _ => (468.0, bar_h),
+        if mode >= 2 && self.island_hover_slot.is_some() {
+            self.close_wa_hover_state();
+        }
+        let hover_slot = if mode < 2 {
+            self.island_hover_slot
+                .filter(|&s| s < self.island_alerts.len() && self.island_alerts[s].kind == 4)
+        } else {
+            None
+        };
+        let (lw, lh, pill_x) = if mode == 2 {
+            (island::EXPANDED_W, island::EXPANDED_H, None)
+        } else if let Some(slot) = hover_slot {
+            let pop_w = island::notif_hover_width(edge_w);
+            let (pop_x, pop_w) = island::compute_notif_hover_rect(edge_w, slot, pop_w);
+            let pop_h = isl.get_wa_hover_h().max(98.0);
+            isl.set_wa_hover_x(pop_x);
+            isl.set_wa_hover_w(pop_w);
+            (pop_w, bar_h + pop_h, Some(pop_x))
+        } else {
+            (468.0, bar_h, None)
         };
         let notch_alert = false; // Alerts render inline inside the 28px bar beside GPU.
         let key = (
             lw as i32,
             lh as i32,
             island_mon + bar_mode * 16 + if allow_focus { 256 } else { 0 },
+            pill_x.map_or(-1, |x| x.round() as i32),
             visible,
             notch_alert,
         );
         if force_geom || self.island_last_geom != key {
-            let prev_visible = self.island_last_geom.3;
+            let prev_visible = self.island_last_geom.4;
             let same_vis = visible && prev_visible;
+            let hover_transition = pill_x.is_some() || self.island_last_geom.3 >= 0;
             let target = (lw, lh);
-            // Skip morph when allow_focus is true (e.g. Alt+Q Quick AI) so WS_EX_NOACTIVATE drops immediately.
+            // Skip morph when allow_focus is true (Alt+Q Quick AI) or toggling the WA hover card.
             if !allow_focus
+                && !hover_transition
                 && same_vis
                 && !cfg!(feature = "ui-test")
                 && (self.island_anim_cur.0 - lw).abs() + (self.island_anim_cur.1 - lh).abs() > 1.5
@@ -940,7 +1321,17 @@ impl App {
                 if let Some(kick) = &self.island_morph_kick {
                     kick();
                 }
-            } else if island::sync_island_window(island_mon, lw, lh, bar_h, 0, visible, allow_focus, notch_alert) {
+            } else if island::sync_island_window(
+                island_mon,
+                lw,
+                lh,
+                bar_h,
+                0,
+                visible,
+                allow_focus,
+                notch_alert,
+                pill_x,
+            ) {
                 self.island_anim_from = target;
                 self.island_anim_cur = target;
                 self.island_anim_target = target;
@@ -952,7 +1343,16 @@ impl App {
         } else if visible && self.island_anim_start.is_none() {
             self.island_topmost_step = self.island_topmost_step.wrapping_add(1);
             if (self.island_topmost_step <= 4 || self.island_topmost_step.is_multiple_of(8))
-                && island::verify_island_window(island_mon, lw, lh, bar_h, 0, allow_focus, alert_active)
+                && island::verify_island_window(
+                    island_mon,
+                    lw,
+                    lh,
+                    bar_h,
+                    0,
+                    allow_focus,
+                    notch_alert,
+                    pill_x,
+                )
             {
                 isl.window().request_redraw();
             }
@@ -969,9 +1369,18 @@ impl App {
         let t = (started.elapsed().as_secs_f32() / 0.22).clamp(0.0, 1.0);
         let (cw, ch) = island::lerp_size(self.island_anim_from, self.island_anim_target, t);
         self.island_anim_cur = (cw, ch);
-        let alert_active = isl.get_alert_active();
         let bar_h = island::bar_height_for_mode(1);
-        let _ = island::sync_island_window(0, cw, ch, bar_h, 0, true, self.island_allow_focus, alert_active);
+        let _ = island::sync_island_window(
+            0,
+            cw,
+            ch,
+            bar_h,
+            0,
+            true,
+            self.island_allow_focus,
+            false,
+            None,
+        );
         isl.window().request_redraw();
         if t >= 1.0 {
             self.island_anim_start = None;
@@ -1035,7 +1444,11 @@ impl App {
         ui.set_update_progress(0.0);
         let (_, label) = updater::format_download_progress(0, info.exe_size);
         ui.set_update_status(label.into());
-        self.info(ui, &format!("Mengunduh pembaruan v{}…", info.version), false);
+        self.info(
+            ui,
+            &format!("Mengunduh pembaruan v{}…", info.version),
+            false,
+        );
         self.update_rx = Some(updater::spawn_install(info, self.dir.clone()));
     }
     fn notice(&mut self, ui: &MainWindow, title: &str, msg: &str) {
@@ -1224,9 +1637,10 @@ impl App {
                     for (key, img) in batch {
                         self.pending_icon_keys.remove(&key);
                         let slint_img = img.map(|(w, h, rgba)| {
-                            let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
-                                &rgba, w, h,
-                            );
+                            let buf =
+                                slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                                    &rgba, w, h,
+                                );
                             slint::Image::from_rgba8(buf)
                         });
                         self.icon_cache.insert(key, slint_img);
@@ -1576,7 +1990,11 @@ impl App {
         if !src.exists() {
             return Ok(());
         }
-        let ext_s = if att.ext.is_empty() { "bin" } else { att.ext.as_str() };
+        let ext_s = if att.ext.is_empty() {
+            "bin"
+        } else {
+            att.ext.as_str()
+        };
         let new_name = if encrypt {
             format!("att-{}-{}.svf", att.id, Local::now().timestamp_millis())
         } else {
@@ -1588,7 +2006,8 @@ impl App {
         } else {
             vault::open_file_to_path(key, &src, &dst)?;
         }
-        self.db.set_attachment_encryption(att.id, &new_name, encrypt)?;
+        self.db
+            .set_attachment_encryption(att.id, &new_name, encrypt)?;
         attach::remove_stored_file(&self.dir, &att.stored_name);
         self.note_thumb_cache.remove(&att.id);
         Ok(())
@@ -1736,10 +2155,14 @@ impl App {
                     if !src.exists() {
                         continue;
                     }
-                    let new_name = format!("att-{}-{}.svf", att.id, Local::now().timestamp_millis());
+                    let new_name =
+                        format!("att-{}-{}.svf", att.id, Local::now().timestamp_millis());
                     let dst = dir.join(&new_name);
-                    let plain_tmp = attach::vault_temp_dir(&self.dir)
-                        .join(format!("rekey-{}-{}.tmp", std::process::id(), att.id));
+                    let plain_tmp = attach::vault_temp_dir(&self.dir).join(format!(
+                        "rekey-{}-{}.tmp",
+                        std::process::id(),
+                        att.id
+                    ));
                     if let Err(e) = vault::open_file_to_path(&old_key, &src, &plain_tmp)
                         .and_then(|_| vault::seal_file(&new_key, &plain_tmp, &dst))
                     {
@@ -1851,7 +2274,12 @@ impl App {
                 Some(key),
             )
         } else {
-            (title_raw.trim().to_string(), plain_body, doc_json, self.vault_key)
+            (
+                title_raw.trim().to_string(),
+                plain_body,
+                doc_json,
+                self.vault_key,
+            )
         };
         let effective_checkable = ui.get_draft_checkable();
         let saved_id = self.db.save_agenda_ex(
@@ -1914,11 +2342,7 @@ impl App {
         ui.set_att_preview_subtitle(prev.subtitle.into());
         ui.set_att_preview_badge(prev.badge.into());
         ui.set_att_preview_is_image(prev.is_image);
-        ui.set_att_preview_image(
-            prev.image
-                .map(rgba_to_slint_image)
-                .unwrap_or_default(),
-        );
+        ui.set_att_preview_image(prev.image.map(rgba_to_slint_image).unwrap_or_default());
         ui.set_att_preview_text(prev.text.into());
         ui.set_att_preview_open(true);
         Ok(())
@@ -1976,7 +2400,11 @@ impl App {
     }
     fn attach_local_file(&mut self, ui: &MainWindow, path: &str, as_image: bool) -> Result<()> {
         let vaulted = ui.get_draft_vaulted();
-        let key_opt = if vaulted { self.vault_key.as_ref() } else { None };
+        let key_opt = if vaulted {
+            self.vault_key.as_ref()
+        } else {
+            None
+        };
         if vaulted && key_opt.is_none() {
             ui.set_note_form_error("Buka atau atur password Vault terlebih dahulu sebelum melampirkan file terenkripsi.".into());
             return Err("Vault belum terbuka.".into());
@@ -2057,10 +2485,7 @@ impl App {
             .filter(|t| t.kind == TASK && t.done)
             .count() as i32;
         ui.set_done_task_count(done_count);
-        let agenda: Vec<_> = public_raw
-            .into_iter()
-            .map(|e| item(e, &self.day))
-            .collect();
+        let agenda: Vec<_> = public_raw.into_iter().map(|e| item(e, &self.day)).collect();
         let pending: Vec<_> = agenda
             .iter()
             .filter(|r| r.checkable && !r.done)
@@ -2103,10 +2528,7 @@ impl App {
                 .cloned()
                 .collect();
             ui.set_next_up(model(next_up));
-            let note_items: Vec<&Item> = agenda
-                .iter()
-                .filter(|n| !n.checkable)
-                .collect();
+            let note_items: Vec<&Item> = agenda.iter().filter(|n| !n.checkable).collect();
             ui.set_note_count(note_items.len() as i32);
             let pinned: Vec<Item> = agenda
                 .iter()
@@ -2309,7 +2731,10 @@ impl App {
                 res_label: format!("{}×{}", m.work.w.max(0), m.work.h.max(0)).into(),
                 portrait: m.work.h > m.work.w,
                 primary: m.primary,
-                slot_count: all_slots.iter().filter(|s| s.monitor_index == m.index).count() as i32,
+                slot_count: all_slots
+                    .iter()
+                    .filter(|s| s.monitor_index == m.index)
+                    .count() as i32,
                 active: m.index == active_mon,
             })
             .collect();
@@ -2618,7 +3043,8 @@ impl App {
             }
             "snooze5" | "snooze15" => {
                 let mins = if action == "snooze5" { 5 } else { 15 };
-                self.db.snooze_alarm(row.id, mins, Local::now().timestamp())?;
+                self.db
+                    .snooze_alarm(row.id, mins, Local::now().timestamp())?;
                 self.refresh(ui)?;
                 self.info(ui, &format!("Pengingat ditunda {mins} menit."), false);
             }
@@ -2642,7 +3068,11 @@ impl App {
                             },
                         )
                     } else {
-                        (entry.title.clone(), entry.body.clone(), entry.doc_json.clone())
+                        (
+                            entry.title.clone(),
+                            entry.body.clone(),
+                            entry.doc_json.clone(),
+                        )
                     };
                     self.cleanup_pending_atts();
                     self.note_thumb_cache.clear();
@@ -2735,7 +3165,10 @@ impl App {
                     launch_profile: row.launch_profile.to_string(),
                     ..Default::default()
                 };
-                if entry.launch_monitor == 0 && entry.launch_zone == 0 && entry.launch_profile.is_empty() {
+                if entry.launch_monitor == 0
+                    && entry.launch_zone == 0
+                    && entry.launch_profile.is_empty()
+                {
                     native::open(&entry.body)?;
                 } else {
                     self.launch_entries(ui, vec![entry.clone()], &entry.title);
@@ -2799,7 +3232,9 @@ impl App {
         match cmd {
             "wa-capture-task" => self.whatsapp.request_capture(whatsapp::CaptureKind::Task),
             "wa-capture-note" => self.whatsapp.request_capture(whatsapp::CaptureKind::Note),
-            "wa-capture-reminder" => self.whatsapp.request_capture(whatsapp::CaptureKind::Reminder),
+            "wa-capture-reminder" => self
+                .whatsapp
+                .request_capture(whatsapp::CaptureKind::Reminder),
             "wa-settings" => ui.invoke_navigate(8),
             "wa-toggle-focus-mute" => {
                 let mut prefs = self.prefs.clone();
@@ -2807,12 +3242,8 @@ impl App {
                 prefs.write(&self.dir)?;
                 self.prefs = prefs;
                 ui.set_wa_focus_mute(self.prefs.whatsapp.mute_during_focus);
-                if self.prefs.whatsapp.mute_during_focus
-                    && self.focus.running()
-                    && self.island_alert_kind == 4
-                {
-                    self.whatsapp.queue.pause();
-                    self.clear_island_alert();
+                if self.prefs.whatsapp.mute_during_focus && self.focus.running() {
+                    self.pause_wa_alert_slots();
                 }
             }
             "wa-memory-hemat" | "wa-memory-sleep" | "wa-memory-full" => {
@@ -2821,7 +3252,8 @@ impl App {
                     "wa-memory-sleep" => "sleep",
                     "wa-memory-full" => "full",
                     _ => "hemat",
-                }.into();
+                }
+                .into();
                 prefs.write(&self.dir)?;
                 self.prefs = prefs;
                 ui.set_wa_memory(match cmd {
@@ -2833,35 +3265,71 @@ impl App {
             "wa-preview-full" | "wa-preview-sender" | "wa-preview-private" => {
                 let mut prefs = self.prefs.clone();
                 prefs.whatsapp.preview = match cmd {
-                    "wa-preview-full" => "full", "wa-preview-sender" => "sender", _ => "private",
-                }.into();
+                    "wa-preview-full" => "full",
+                    "wa-preview-sender" => "sender",
+                    _ => "private",
+                }
+                .into();
                 prefs.write(&self.dir)?;
                 self.prefs = prefs;
-                ui.set_wa_preview(match cmd { "wa-preview-full" => 0, "wa-preview-sender" => 1, _ => 2 });
-                if self.island_alert_kind == 4
-                    && let Some(card) = &self.whatsapp.queue.active
-                    && let Some(isl) = self.island_ui.upgrade()
-                {
-                    let (title, detail) = whatsapp_queue::preview(card, &self.prefs.whatsapp.preview);
-                    isl.set_alert_text(title.into());
-                    isl.set_alert_detail(detail.into());
+                ui.set_wa_preview(match cmd {
+                    "wa-preview-full" => 0,
+                    "wa-preview-sender" => 1,
+                    _ => 2,
+                });
+                if let Some(isl) = self.island_ui.upgrade() {
+                    for slot in 0..self.island_alerts.len() {
+                        if self.island_alerts[slot].kind == 4
+                            && let Some(card) = self.whatsapp.queue.slot(slot)
+                        {
+                            let (title, detail) =
+                                whatsapp_queue::preview(card, &self.prefs.whatsapp.preview);
+                            if slot == 0 {
+                                isl.set_alert_text(title.into());
+                                isl.set_alert_detail(detail.into());
+                            } else {
+                                isl.set_alert2_text(title.into());
+                                isl.set_alert2_detail(detail.into());
+                            }
+                        }
+                    }
+                    if let Some(slot) = self.island_hover_slot {
+                        self.sync_wa_hover_content(slot);
+                        self.sync_island(ui, true);
+                    }
                 }
             }
             "wa-retry" => {
                 self.whatsapp.retry(&self.prefs);
-                if self.island_alert_kind == 4 { self.clear_island_alert(); }
+                self.clear_wa_alert_slots();
             }
             "wa-runtime-help" => {
                 native::open("https://developer.microsoft.com/en-us/microsoft-edge/webview2/")?;
             }
             "wa-allow" | "wa-deny" => self.whatsapp.answer_permission(cmd == "wa-allow"),
             "wa-site-allow" | "wa-site-deny" => {
-                self.whatsapp.set_permission(cmd == "wa-site-allow", &mut self.prefs, &self.dir)?;
-                if self.island_alert_kind == 4 && cmd == "wa-site-deny" { self.clear_island_alert(); }
+                self.whatsapp
+                    .set_permission(cmd == "wa-site-allow", &mut self.prefs, &self.dir)?;
+                if cmd == "wa-site-deny" {
+                    self.clear_wa_alert_slots();
+                }
             }
             "wa-forget" => {
                 self.whatsapp.forget(&mut self.prefs, &self.dir)?;
-                if self.island_alert_kind == 4 { self.clear_island_alert(); }
+                self.clear_wa_alert_slots();
+            }
+            "ytm-toggle-title" => {
+                let mut prefs = self.prefs.clone();
+                prefs.youtube_music.hide_title_in_island =
+                    !prefs.youtube_music.hide_title_in_island;
+                prefs.write(&self.dir)?;
+                self.prefs = prefs;
+                ui.set_ytm_hide_title(self.prefs.youtube_music.hide_title_in_island);
+            }
+            "ytm-back" | "ytm-forward" | "ytm-reload" | "ytm-mute" | "ytm-browser" | "ytm-open"
+            | "ytm-retry" | "ytm-close" | "ytm-forget" => {
+                let action = cmd.strip_prefix("ytm-").unwrap_or_default();
+                self.youtube_music.command(action, &self.dir)?;
             }
             "quick" => {
                 self.db
@@ -2954,7 +3422,8 @@ impl App {
             "play" => {
                 let now = Instant::now();
                 self.focus.toggle(now);
-                self.db.set_focus_seconds(&self.day, self.focus.elapsed_secs(now))?;
+                self.db
+                    .set_focus_seconds(&self.day, self.focus.elapsed_secs(now))?;
                 self.last_focus_save = now;
                 self.sync_awake();
                 self.sync_ambient();
@@ -2980,8 +3449,15 @@ impl App {
                 );
                 ui.set_popup(2);
             }
-            "tray" | "focus-sound" | "focus-awake" | "ambient-follow" | "quiet-hours"
-            | "autostart" | "auto-update" | "island-enabled" | "island-hide-fullscreen"
+            "tray"
+            | "focus-sound"
+            | "focus-awake"
+            | "ambient-follow"
+            | "quiet-hours"
+            | "autostart"
+            | "auto-update"
+            | "island-enabled"
+            | "island-hide-fullscreen"
             | "island-show-media" => self.change_setting(ui, cmd)?,
             "check-update" => self.start_update_check(ui, true),
             "install-update" => self.start_update_install(ui),
@@ -3049,7 +3525,11 @@ impl App {
                                 st_ref.expanded.retain(|&i| scan.is_valid(i));
                             }
                         }
-                        if ui.get_disk_selected_path().as_str().eq_ignore_ascii_case(&target) {
+                        if ui
+                            .get_disk_selected_path()
+                            .as_str()
+                            .eq_ignore_ascii_case(&target)
+                        {
                             ui.set_disk_selected_path("".into());
                             self.disk_selected_idx = None;
                         }
@@ -3327,7 +3807,11 @@ impl App {
                     .get(zoom_idx)
                     .is_some_and(|n| n.parent != disk::NONE_IDX);
             let secs = res.elapsed_ms as f64 / 1000.0;
-            let tag = if res.cancelled { "Dibatalkan" } else { "Selesai" };
+            let tag = if res.cancelled {
+                "Dibatalkan"
+            } else {
+                "Selesai"
+            };
             let status = format!(
                 "{tag} · {} (alok {}) · {} file · {} folder · {:.2} dtk",
                 disk::format_size_unit(res.root_size, st.opts.unit, st.opts.decimals),
@@ -3492,15 +3976,7 @@ impl App {
                 } else {
                     0
                 };
-                disk::render_treemap_rgba(
-                    res,
-                    z,
-                    w,
-                    h,
-                    &st.opts,
-                    &self.disk_active_ext,
-                    &sel_path,
-                )
+                disk::render_treemap_rgba(res, z, w, h, &st.opts, &self.disk_active_ext, &sel_path)
             })
         };
         let Some(mut buf) = buf_opt else {
@@ -3510,9 +3986,7 @@ impl App {
             return;
         };
         let pb = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
-            &buf.rgba,
-            buf.width,
-            buf.height,
+            &buf.rgba, buf.width, buf.height,
         );
         ui.set_disk_treemap_image(slint::Image::from_rgba8(pb));
         let labels: Vec<DiskTmLabel> = buf
@@ -3557,7 +4031,11 @@ impl App {
                 &gfilter,
                 self.disk_sort_file.0,
                 self.disk_sort_file.1,
-                if self.disk_dup_only || self.disk_sort_file.0 >= 7 { 0 } else { max_cap },
+                if self.disk_dup_only || self.disk_sort_file.0 >= 7 {
+                    0
+                } else {
+                    max_cap
+                },
                 &st.opts,
             );
             if self.disk_dup_only {
@@ -3570,7 +4048,11 @@ impl App {
                 idx.sort_unstable_by(|a, b| {
                     let da = dmap.get(a).copied().unwrap_or((0, 0));
                     let db = dmap.get(b).copied().unwrap_or((0, 0));
-                    let o = if col == 7 { da.0.cmp(&db.0).then_with(|| da.1.cmp(&db.1)) } else { da.1.cmp(&db.1).then_with(|| da.0.cmp(&db.0)) };
+                    let o = if col == 7 {
+                        da.0.cmp(&db.0).then_with(|| da.1.cmp(&db.1))
+                    } else {
+                        da.1.cmp(&db.1).then_with(|| da.0.cmp(&db.0))
+                    };
                     if desc { o.reverse() } else { o }
                 });
             }
@@ -3636,13 +4118,41 @@ impl App {
 
     fn ai_slash_catalog() -> &'static [(&'static str, &'static str, &'static str)] {
         &[
-            ("/compact", "Ringkas konteks", "Kompres riwayat lama ke memori ringkas"),
-            ("/ringkas", "Ringkas hari ini", "Tugas, pengingat & waktu kerja"),
-            ("/tugas", "Buat tugas baru", "Tambah tugas baru ke Agenda Sorela"),
-            ("/fokus", "Mode kerja fokus", "Mulai timer kerja & suara latar hujan"),
-            ("/audio", "Audit audio & app", "Cek Router Audio & volume aplikasi"),
-            ("/disk", "Performa & disk", "CPU/RAM/GPU & ringkasan Ruang Disk"),
-            ("/ketikan", "Statistik ketikan", "Ringkas catatan ketikan hari ini"),
+            (
+                "/compact",
+                "Ringkas konteks",
+                "Kompres riwayat lama ke memori ringkas",
+            ),
+            (
+                "/ringkas",
+                "Ringkas hari ini",
+                "Tugas, pengingat & waktu kerja",
+            ),
+            (
+                "/tugas",
+                "Buat tugas baru",
+                "Tambah tugas baru ke Agenda Sorela",
+            ),
+            (
+                "/fokus",
+                "Mode kerja fokus",
+                "Mulai timer kerja & suara latar hujan",
+            ),
+            (
+                "/audio",
+                "Audit audio & app",
+                "Cek Router Audio & volume aplikasi",
+            ),
+            (
+                "/disk",
+                "Performa & disk",
+                "CPU/RAM/GPU & ringkasan Ruang Disk",
+            ),
+            (
+                "/ketikan",
+                "Statistik ketikan",
+                "Ringkas catatan ketikan hari ini",
+            ),
             ("/baru", "Obrolan baru", "Buka sesi percakapan kosong"),
         ]
     }
@@ -3773,9 +4283,17 @@ impl App {
                     let ok_count = parsed_trace.iter().filter(|t| t.ok).count();
                     let total_ms: i64 = parsed_trace.iter().map(|t| t.ms).sum();
                     let sum = if ok_count == parsed_trace.len() {
-                        format!("{} langkah tool · {:.1}s", parsed_trace.len(), (total_ms as f64) / 1000.0)
+                        format!(
+                            "{} langkah tool · {:.1}s",
+                            parsed_trace.len(),
+                            (total_ms as f64) / 1000.0
+                        )
                     } else {
-                        format!("{ok_count}/{} langkah berhasil · {:.1}s", parsed_trace.len(), (total_ms as f64) / 1000.0)
+                        format!(
+                            "{ok_count}/{} langkah berhasil · {:.1}s",
+                            parsed_trace.len(),
+                            (total_ms as f64) / 1000.0
+                        )
                     };
                     let detail = parsed_trace
                         .iter()
@@ -3786,13 +4304,17 @@ impl App {
                             } else {
                                 format!(" {}", t.args)
                             };
-                            format!("{mark} {}{}  ({} ms)\n   ↳ {}", t.name, args_part, t.ms, t.result)
+                            format!(
+                                "{mark} {}{}  ({} ms)\n   ↳ {}",
+                                t.name, args_part, t.ms, t.result
+                            )
                         })
                         .collect::<Vec<_>>()
                         .join("\n");
                     (parsed_trace.len() as i32, sum, detail)
                 } else if !m.actions.trim().is_empty() {
-                    let lines: Vec<&str> = m.actions.lines().filter(|l| !l.trim().is_empty()).collect();
+                    let lines: Vec<&str> =
+                        m.actions.lines().filter(|l| !l.trim().is_empty()).collect();
                     let sum = if lines.len() == 1 {
                         lines[0].to_string()
                     } else {
@@ -3836,7 +4358,8 @@ impl App {
         // Real context window budget & breakdown
         let live_ctx = self.build_ai_context();
         let sys_plain = ai::build_system_instruction(&self.prefs.ai, self.ai_mode, &live_ctx, "");
-        let sys_tok = ai::estimate_tokens(&sys_plain) + ai::estimate_tool_schema_tokens(self.ai_mode);
+        let sys_tok =
+            ai::estimate_tokens(&sys_plain) + ai::estimate_tool_schema_tokens(self.ai_mode);
         let mem_tok = ai::estimate_tokens(&active_ses.summary);
         let est_total = sys_tok + mem_tok + active_msg_tokens;
         let limit = self.prefs.ai.effective_context_window() as i64;
@@ -3846,7 +4369,9 @@ impl App {
         } else {
             est_total
         };
-        let pct = ((used as f64 / limit.max(1) as f64) * 100.0).round().clamp(0.0, 100.0) as i32;
+        let pct = ((used as f64 / limit.max(1) as f64) * 100.0)
+            .round()
+            .clamp(0.0, 100.0) as i32;
         let scale = if est_total > 0 && use_exact {
             used as f64 / est_total as f64
         } else {
@@ -3854,7 +4379,8 @@ impl App {
         };
         let frac_sys = ((sys_tok as f64 * scale) / limit.max(1) as f64).clamp(0.0, 1.0) as f32;
         let frac_mem = ((mem_tok as f64 * scale) / limit.max(1) as f64).clamp(0.0, 1.0) as f32;
-        let frac_msg = ((active_msg_tokens as f64 * scale) / limit.max(1) as f64).clamp(0.0, 1.0) as f32;
+        let frac_msg =
+            ((active_msg_tokens as f64 * scale) / limit.max(1) as f64).clamp(0.0, 1.0) as f32;
         let prefix = if use_exact { "" } else { "~" };
         let used_lbl = format!(
             "{prefix}{} / {}",
@@ -3919,10 +4445,8 @@ impl App {
             match self.db.agenda_entries() {
                 Ok(list) => {
                     let list: Vec<_> = list.into_iter().filter(|e| !e.vaulted).collect();
-                    let pending_tasks: Vec<_> = list
-                        .iter()
-                        .filter(|e| e.kind != NOTE && !e.done)
-                        .collect();
+                    let pending_tasks: Vec<_> =
+                        list.iter().filter(|e| e.kind != NOTE && !e.done).collect();
                     let done_count = list.iter().filter(|e| e.kind != NOTE && e.done).count();
                     let note_titles: Vec<String> = list
                         .iter()
@@ -3978,7 +4502,11 @@ impl App {
                 if ws.is_empty() {
                     "belum ada".into()
                 } else {
-                    ws.iter().take(6).map(|w| w.name.as_str()).collect::<Vec<_>>().join(", ")
+                    ws.iter()
+                        .take(6)
+                        .map(|w| w.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 }
             })
             .unwrap_or_else(|_| "tidak tersedia".into());
@@ -3995,20 +4523,36 @@ impl App {
             now.format("%Y-%m-%d %H:%M (%A)"),
             h,
             m,
-            if self.focus.running() { "berjalan" } else { "dijeda" },
+            if self.focus.running() {
+                "berjalan"
+            } else {
+                "dijeda"
+            },
             self.prefs.focus_target_minutes,
             ambient,
             self.prefs.ambient_volume,
             theme,
-            if self.prefs.audio.enabled { "aktif" } else { "nonaktif" },
-            if self.prefs.audio.source_id.is_empty() { "Default Windows" } else { &self.prefs.audio.source_id },
+            if self.prefs.audio.enabled {
+                "aktif"
+            } else {
+                "nonaktif"
+            },
+            if self.prefs.audio.source_id.is_empty() {
+                "Default Windows"
+            } else {
+                &self.prefs.audio.source_id
+            },
             sys.cpu_pct,
             sys.ram_pct,
             sys.disk_pct,
             sys.gpu_pct,
             sys.net_label,
             sys.net_speed,
-            if self.prefs.keylogger_enabled { "aktif" } else { "dijeda" }
+            if self.prefs.keylogger_enabled {
+                "aktif"
+            } else {
+                "dijeda"
+            }
         )
     }
     fn start_ai_compact(&mut self, ui: &MainWindow) -> Result<()> {
@@ -4031,7 +4575,10 @@ impl App {
         }
         let keep = if active.len() > 4 { 4 } else { 1 };
         let to_compact = &active[..active.len() - keep];
-        let cutoff_id = to_compact.last().map(|m| m.id).unwrap_or(ses.compacted_before_id);
+        let cutoff_id = to_compact
+            .last()
+            .map(|m| m.id)
+            .unwrap_or(ses.compacted_before_id);
         let raw_transcript = to_compact
             .iter()
             .map(|m| {
@@ -4039,7 +4586,11 @@ impl App {
                 if m.actions.trim().is_empty() {
                     format!("{who}: {}", m.content)
                 } else {
-                    format!("{who}: {}\n  [Tool: {}]", m.content, m.actions.replace('\n', " | "))
+                    format!(
+                        "{who}: {}\n  [Tool: {}]",
+                        m.content,
+                        m.actions.replace('\n', " | ")
+                    )
                 }
             })
             .collect::<Vec<_>>()
@@ -4058,7 +4609,12 @@ impl App {
         ));
         Ok(())
     }
-    fn start_ai_turn(&mut self, ui: &MainWindow, raw_prompt: &str, from_island: bool) -> Result<()> {
+    fn start_ai_turn(
+        &mut self,
+        ui: &MainWindow,
+        raw_prompt: &str,
+        from_island: bool,
+    ) -> Result<()> {
         if self.ai_worker.is_some() || self.ai_compact_rx.is_some() {
             return Ok(());
         }
@@ -4159,7 +4715,12 @@ impl App {
         ui.set_ai_busy(true);
         ui.set_ai_busy_elapsed("0.0s".into());
         ui.set_ai_status(
-            format!("Menghubungi {} ({})…", self.prefs.ai.model, ai::mode_label(self.ai_mode)).into(),
+            format!(
+                "Menghubungi {} ({})…",
+                self.prefs.ai.model,
+                ai::mode_label(self.ai_mode)
+            )
+            .into(),
         );
 
         self.ai_worker = Some(ai::spawn_chat_turn(
@@ -4266,10 +4827,7 @@ impl App {
                         && let Some(warn) = ai::is_destructive_tool(&name, &args)
                     {
                         let _ = call_id;
-                        self.ai_pending_confirm = Some(PendingAiConfirm {
-                            name,
-                            args,
-                        });
+                        self.ai_pending_confirm = Some(PendingAiConfirm { name, args });
                         ui.set_ai_has_confirm(true);
                         ui.set_ai_confirm_text(warn.into());
                         if self.ai_from_island {
@@ -4437,7 +4995,8 @@ impl App {
             self.execute_ai_tool(ui, &pending.name, &pending.args)
         } else {
             (
-                serde_json::json!({ "cancelled": true, "message": "Ditolak oleh pengguna." }).to_string(),
+                serde_json::json!({ "cancelled": true, "message": "Ditolak oleh pengguna." })
+                    .to_string(),
                 Some(format!("✗ {} dibatalkan pengguna", pending.name)),
             )
         };
@@ -4602,7 +5161,11 @@ impl App {
                 let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("");
                 let body = args.get("body").and_then(|v| v.as_str()).unwrap_or("");
                 let star = args.get("star").and_then(|v| v.as_bool()).unwrap_or(false);
-                let due_raw = args.get("due").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let due_raw = args
+                    .get("due")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
                 let remind = args
                     .get("remind")
                     .and_then(|v| v.as_bool())
@@ -4617,12 +5180,16 @@ impl App {
                     ts
                 } else {
                     return (
-                        json!({ "error": "Format due harus YYYY-MM-DD HH:MM atau YYYY-MM-DD" }).to_string(),
+                        json!({ "error": "Format due harus YYYY-MM-DD HH:MM atau YYYY-MM-DD" })
+                            .to_string(),
                         None,
                     );
                 };
                 let is_task = kind_s != "note";
-                match self.db.save_agenda(id, is_task, title, body, star, due, remind, tag, repeat) {
+                match self
+                    .db
+                    .save_agenda(id, is_task, title, body, star, due, remind, tag, repeat)
+                {
                     Ok(saved_id) => {
                         let _ = self.refresh(ui);
                         let lbl = if id > 0 { "Ubah" } else { "Buat" };
@@ -4655,7 +5222,10 @@ impl App {
                 match self.db.toggle(id, &day) {
                     Ok(()) => {
                         let _ = self.refresh(ui);
-                        (json!({ "ok": true, "id": id }).to_string(), Some(format!("✓ Ubah status tugas #{id}")))
+                        (
+                            json!({ "ok": true, "id": id }).to_string(),
+                            Some(format!("✓ Ubah status tugas #{id}")),
+                        )
                     }
                     Err(e) => (json!({ "error": e.to_string() }).to_string(), None),
                 }
@@ -4682,7 +5252,10 @@ impl App {
                             Some(format!("✓ Hapus agenda: {}", old.title)),
                         )
                     }
-                    Ok(None) => (json!({ "error": "Item tidak ditemukan." }).to_string(), None),
+                    Ok(None) => (
+                        json!({ "error": "Item tidak ditemukan." }).to_string(),
+                        None,
+                    ),
                     Err(e) => (json!({ "error": e.to_string() }).to_string(), None),
                 }
             }
@@ -4708,11 +5281,13 @@ impl App {
                             notes.push("Timer fokus diubah");
                         }
                         "add15" => {
-                            self.focus.adjust_secs(now, 900, self.prefs.focus_target_minutes);
+                            self.focus
+                                .adjust_secs(now, 900, self.prefs.focus_target_minutes);
                             notes.push("+15 menit waktu kerja");
                         }
                         "sub15" => {
-                            self.focus.adjust_secs(now, -900, self.prefs.focus_target_minutes);
+                            self.focus
+                                .adjust_secs(now, -900, self.prefs.focus_target_minutes);
                             notes.push("-15 menit waktu kerja");
                         }
                         "reset" => {
@@ -4756,7 +5331,10 @@ impl App {
                 }
                 if save_prefs {
                     if let Err(e) = prefs.write(&self.dir) {
-                        return (json!({ "ok": false, "error": e.to_string() }).to_string(), None);
+                        return (
+                            json!({ "ok": false, "error": e.to_string() }).to_string(),
+                            None,
+                        );
                     }
                     self.prefs = prefs;
                 }
@@ -4834,16 +5412,26 @@ impl App {
                 let mut not_found = Vec::new();
                 if let Some(en) = args.get("enabled").and_then(|v| v.as_bool()) {
                     next.enabled = en;
-                    summary.push(if en { "Router Audio nyala".into() } else { "Router Audio mati".into() });
+                    summary.push(if en {
+                        "Router Audio nyala".into()
+                    } else {
+                        "Router Audio mati".into()
+                    });
                 }
                 if let Some(pn) = args.get("preset_name").and_then(|v| v.as_str()) {
                     let ql = pn.to_lowercase();
-                    if let Some(preset) = next.presets.iter().find(|p| p.name.to_lowercase().contains(&ql)).cloned() {
+                    if let Some(preset) = next
+                        .presets
+                        .iter()
+                        .find(|p| p.name.to_lowercase().contains(&ql))
+                        .cloned()
+                    {
                         for o in &mut next.outputs {
                             o.enabled = false;
                         }
                         for saved in preset.outputs {
-                            let row = App::audio_ensure_output(&mut next, &self.audio_devices, &saved.id);
+                            let row =
+                                App::audio_ensure_output(&mut next, &self.audio_devices, &saved.id);
                             row.enabled = true;
                             row.volume = saved.volume;
                             row.muted = saved.muted;
@@ -4889,12 +5477,19 @@ impl App {
                             o.muted = ma;
                         }
                     }
-                    summary.push(if ma { "Semua output bisu".into() } else { "Suara output dibuka".into() });
+                    summary.push(if ma {
+                        "Semua output bisu".into()
+                    } else {
+                        "Suara output dibuka".into()
+                    });
                 }
                 if !summary.is_empty()
                     && let Err(e) = self.save_audio(ui, next)
                 {
-                    return (json!({ "ok": false, "error": e.to_string() }).to_string(), None);
+                    return (
+                        json!({ "ok": false, "error": e.to_string() }).to_string(),
+                        None,
+                    );
                 }
 
                 if let Some(aq) = args.get("app_query").and_then(|v| v.as_str()) {
@@ -4935,7 +5530,10 @@ impl App {
             "list_workspaces_and_windows" => {
                 let ws = self.db.workspaces().unwrap_or_default();
                 let pins = windows::pinned_list();
-                let ws_json: Vec<_> = ws.into_iter().map(|w| json!({ "id": w.id, "name": w.name })).collect();
+                let ws_json: Vec<_> = ws
+                    .into_iter()
+                    .map(|w| json!({ "id": w.id, "name": w.name }))
+                    .collect();
                 let pin_json: Vec<_> = pins
                     .into_iter()
                     .map(|p| json!({ "hwnd": p.hwnd, "title": p.title }))
@@ -4962,7 +5560,9 @@ impl App {
                 if let Some(wname) = args.get("launch_workspace").and_then(|v| v.as_str()) {
                     let ql = wname.to_lowercase();
                     if let Ok(list) = self.db.workspaces()
-                        && let Some(ws) = list.into_iter().find(|w| w.name.to_lowercase().contains(&ql))
+                        && let Some(ws) = list
+                            .into_iter()
+                            .find(|w| w.name.to_lowercase().contains(&ql))
                     {
                         let _ = self.launch_workspace_id(ui, ws.id, &ws.name);
                         notes.push(format!("Buka Ruang Kerja '{}'", ws.name));
@@ -4992,7 +5592,10 @@ impl App {
                     prefs.windows.normalize();
                     windows::configure(prefs.windows);
                     if let Err(e) = prefs.write(&self.dir) {
-                        return (json!({ "ok": false, "error": e.to_string() }).to_string(), None);
+                        return (
+                            json!({ "ok": false, "error": e.to_string() }).to_string(),
+                            None,
+                        );
                     }
                     self.prefs = prefs;
                     notes.push("Opsi jendela diterapkan".into());
@@ -5031,11 +5634,17 @@ impl App {
                 )
             }
             "control_disk" => {
-                let act = args.get("action").and_then(|v| v.as_str()).unwrap_or("summary");
+                let act = args
+                    .get("action")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("summary");
                 match act {
                     "clear_ram" => {
                         self.clear_disk_memory(ui);
-                        (json!({ "ok": true, "ram_mb": disk::process_ram_mb() }).to_string(), Some("✓ Bersihkan RAM Sorela".into()))
+                        (
+                            json!({ "ok": true, "ram_mb": disk::process_ram_mb() }).to_string(),
+                            Some("✓ Bersihkan RAM Sorela".into()),
+                        )
                     }
                     "scan" => {
                         if self.disk_drives.is_empty() {
@@ -5059,7 +5668,11 @@ impl App {
                                 Some(format!("✓ Pindai disk: {p}")),
                             )
                         } else {
-                            (json!({ "error": "Drive atau folder tidak ditemukan." }).to_string(), None)
+                            (
+                                json!({ "error": "Drive atau folder tidak ditemukan." })
+                                    .to_string(),
+                                None,
+                            )
                         }
                     }
                     _ => {
@@ -5113,17 +5726,38 @@ impl App {
                     );
                 }
                 let _ = self.flush_keylogs(ui);
-                let mode = args.get("mode").and_then(|v| v.as_str()).unwrap_or("sessions");
-                let scope = args.get("scope").and_then(|v| v.as_str()).unwrap_or("today");
+                let mode = args
+                    .get("mode")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("sessions");
+                let scope = args
+                    .get("scope")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("today");
                 let q = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
-                let lim = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(15).clamp(1, 50) as usize;
-                let day_filter = if scope == "all" { None } else { Some(self.day.as_str()) };
+                let lim = args
+                    .get("limit")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(15)
+                    .clamp(1, 50) as usize;
+                let day_filter = if scope == "all" {
+                    None
+                } else {
+                    Some(self.day.as_str())
+                };
                 let stats = self.db.keylog_stats(&self.day).unwrap_or_default();
-                let rows = self.db.query_keylogs(day_filter, q, 600).unwrap_or_default();
+                let rows = self
+                    .db
+                    .query_keylogs(day_filter, q, 600)
+                    .unwrap_or_default();
                 let apps = store::build_keylog_apps(&rows);
                 let payload = match mode {
-                    "stats" => json!({ "stats": { "today": stats.today_count, "total": stats.total_count, "apps": stats.app_count }, "top_apps": apps.iter().take(6).map(|a| json!({"app": a.name, "count": a.count})).collect::<Vec<_>>() }),
-                    "raw" => json!({ "rows": rows.iter().take(lim).map(|r| json!({"time": store::local_time(r.ts_ms / 1000, "%H:%M:%S"), "app": store::format_app_display(&r.app), "title": r.title, "key": r.label})).collect::<Vec<_>>() }),
+                    "stats" => {
+                        json!({ "stats": { "today": stats.today_count, "total": stats.total_count, "apps": stats.app_count }, "top_apps": apps.iter().take(6).map(|a| json!({"app": a.name, "count": a.count})).collect::<Vec<_>>() })
+                    }
+                    "raw" => {
+                        json!({ "rows": rows.iter().take(lim).map(|r| json!({"time": store::local_time(r.ts_ms / 1000, "%H:%M:%S"), "app": store::format_app_display(&r.app), "title": r.title, "key": r.label})).collect::<Vec<_>>() })
+                    }
                     _ => {
                         let ses = store::build_keylog_sessions(&rows, 180_000);
                         json!({ "stats": { "today": stats.today_count, "total": stats.total_count }, "sessions": ses.into_iter().take(lim).map(|s| json!({"app": s.app, "title": s.title, "time": s.time_label, "text": s.text})).collect::<Vec<_>>() })
@@ -5132,7 +5766,10 @@ impl App {
                 (payload.to_string(), Some("✓ Baca data Ketikan".into()))
             }
             "control_keylogger" => {
-                let act = args.get("action").and_then(|v| v.as_str()).unwrap_or("enable");
+                let act = args
+                    .get("action")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("enable");
                 if act != "pause" && !self.prefs.ai.allow_keylogs {
                     return (
                         json!({ "blocked": true, "error": "Izin akses Ketikan sedang dimatikan di Pengaturan AI." }).to_string(),
@@ -5145,15 +5782,25 @@ impl App {
                         let mut p = self.prefs.clone();
                         p.keylogger_enabled = false;
                         if let Err(e) = p.write(&self.dir) {
-                            return (json!({ "ok": false, "error": e.to_string() }).to_string(), None);
+                            return (
+                                json!({ "ok": false, "error": e.to_string() }).to_string(),
+                                None,
+                            );
                         }
                         self.prefs = p;
                         ui.set_keylog_enabled(false);
                         let _ = self.sync_keylog_view(ui);
-                        (json!({ "ok": true, "enabled": false }).to_string(), Some("✓ Pencatatan ketikan dijeda".into()))
+                        (
+                            json!({ "ok": true, "enabled": false }).to_string(),
+                            Some("✓ Pencatatan ketikan dijeda".into()),
+                        )
                     }
                     "clear_today" | "clear_all" => {
-                        let df = if act == "clear_today" { Some(self.day.clone()) } else { None };
+                        let df = if act == "clear_today" {
+                            Some(self.day.clone())
+                        } else {
+                            None
+                        };
                         let n = self.db.clear_keylogs(df.as_deref()).unwrap_or(0);
                         if df.is_none() {
                             self.keylogger.clear_entries();
@@ -5161,19 +5808,28 @@ impl App {
                             self.keylogger.clear_ram_display();
                         }
                         let _ = self.sync_keylog_view(ui);
-                        (json!({ "ok": true, "deleted": n }).to_string(), Some(format!("✓ Hapus {n} log ketikan")))
+                        (
+                            json!({ "ok": true, "deleted": n }).to_string(),
+                            Some(format!("✓ Hapus {n} log ketikan")),
+                        )
                     }
                     _ => {
                         self.keylogger.set_enabled(true);
                         let mut p = self.prefs.clone();
                         p.keylogger_enabled = true;
                         if let Err(e) = p.write(&self.dir) {
-                            return (json!({ "ok": false, "error": e.to_string() }).to_string(), None);
+                            return (
+                                json!({ "ok": false, "error": e.to_string() }).to_string(),
+                                None,
+                            );
                         }
                         self.prefs = p;
                         ui.set_keylog_enabled(true);
                         let _ = self.sync_keylog_view(ui);
-                        (json!({ "ok": true, "enabled": true }).to_string(), Some("✓ Pencatatan ketikan diaktifkan".into()))
+                        (
+                            json!({ "ok": true, "enabled": true }).to_string(),
+                            Some("✓ Pencatatan ketikan diaktifkan".into()),
+                        )
                     }
                 }
             }
@@ -5227,16 +5883,22 @@ impl App {
                 };
                 (json!({ "ok": true, "notes": notes }).to_string(), pill)
             }
-            _ => (json!({ "error": format!("Tool '{name}' tidak dikenal.") }).to_string(), None),
+            _ => (
+                json!({ "error": format!("Tool '{name}' tidak dikenal.") }).to_string(),
+                None,
+            ),
         }
     }
     fn tick(&mut self, ui: &MainWindow) -> Result<()> {
         self.sync_whatsapp(ui)?;
+        self.sync_youtube_music(ui)?;
         if let Some(text) = windows::take_notice() {
             if !ui.window().is_visible() {
                 self.native.notify("Sorela", &text);
             }
-            if self.prefs.island_enabled && !matches!(self.island_alert_kind, 1 | 2) {
+            if self.prefs.island_enabled
+                && !self.island_alerts.iter().all(|s| matches!(s.kind, 1 | 2))
+            {
                 self.set_island_alert(3, &text, None, 3);
             }
             self.island_pinned_count = windows::status().pinned.max(0) as usize;
@@ -5272,7 +5934,13 @@ impl App {
                     self.island_ai_opened_at = None;
                     self.sync_island(ui, true);
                 } else if self.prefs.island_enabled {
-                    self.clear_island_alert();
+                    // Pause sticky WhatsApp notifications instead of discarding them when opening Quick AI.
+                    self.pause_wa_alert_slots();
+                    for slot in 0..self.island_alerts.len() {
+                        if self.island_alerts[slot].kind != 0 {
+                            self.clear_island_alert_slot(slot);
+                        }
+                    }
                     isl.set_ai_quick_open(true);
                     isl.set_mode(2);
                     self.island_leave_at = None;
@@ -5368,7 +6036,13 @@ impl App {
             ui.set_disk_watch_badge("".into());
             if self.disk_dup_method != 0 {
                 let m = disk_extra::DupMethod::from_i32(self.disk_dup_method);
-                let dm = self.disk_models.borrow().scan.as_ref().map(|r| disk_extra::compute_duplicates(r, m)).unwrap_or_default();
+                let dm = self
+                    .disk_models
+                    .borrow()
+                    .scan
+                    .as_ref()
+                    .map(|r| disk_extra::compute_duplicates(r, m))
+                    .unwrap_or_default();
                 self.disk_models.borrow_mut().dup_map = dm;
             }
             let _ = disk::trim_working_set();
@@ -5500,7 +6174,10 @@ impl App {
             self.render_clock(ui);
             self.refresh(ui)?;
         } else if local.minute() == 0 {
-            let hk = (chrono::Datelike::day(&local), chrono::Timelike::hour(&local));
+            let hk = (
+                chrono::Datelike::day(&local),
+                chrono::Timelike::hour(&local),
+            );
             if self.last_hour_refresh != hk {
                 self.last_hour_refresh = hk;
                 self.date(ui);
@@ -5524,7 +6201,8 @@ impl App {
                 for (id, _, _, _) in &due {
                     self.db.fire_alarm(*id, now_ts)?;
                 }
-                if !quiet && !self.native.notify("Pengingat", &message) && !ui.window().is_visible() {
+                if !quiet && !self.native.notify("Pengingat", &message) && !ui.window().is_visible()
+                {
                     let _ = ui.show();
                     native::front();
                 }
@@ -5566,7 +6244,8 @@ fn start() -> Result<()> {
     let dir = store::data_dir()?;
     #[cfg(all(feature = "whatsapp-lab", not(feature = "ui-test")))]
     let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA tidak tersedia")?)
-        .join("SorelaBuild").join("WhatsAppAppLab");
+        .join("SorelaBuild")
+        .join("WhatsAppAppLab");
     #[cfg(feature = "ui-test")]
     let dir =
         PathBuf::from(std::env::var_os("RK_SHOTS").ok_or("Tentukan RK_SHOTS untuk pengujian UI")?)
@@ -5611,6 +6290,9 @@ fn start() -> Result<()> {
         disk_drives: Vec::new(),
         keylogger: keylogger::Keylogger::new(),
         whatsapp: whatsapp_ui::WhatsAppUi::new(),
+        youtube_music: youtube_music_ui::YouTubeMusicUi::new(),
+        last_ytm_island_audio: false,
+        last_ytm_island_privacy: false,
         disk_custom_root: None,
         disk_models: disk_models_rc,
         disk_tree_model,
@@ -5632,10 +6314,7 @@ fn start() -> Result<()> {
         disk_active_ext: String::new(),
         island_ui: island_ui.as_weak(),
         island_leave_at: None,
-        island_alert_until: None,
-        island_alert_total_secs: 1.0,
-        island_alert_alarm_id: None,
-        island_alert_kind: 0,
+        island_alerts: [IslandAlertSlot::default(), IslandAlertSlot::default()],
         island_eq_step: 0,
         island_pulse_step: 0,
         island_topmost_step: 0,
@@ -5650,7 +6329,12 @@ fn start() -> Result<()> {
         island_ai_had_focus: false,
         island_ai_opened_at: None,
         island_morph_kick: None,
-        island_last_geom: (0, 0, -1, false, false),
+        island_hover_kick: None,
+        island_hover_slot: None,
+        island_hover_pending: None,
+        island_hover_leave_at: None,
+        island_slot_hover: [false, false],
+        island_last_geom: (0, 0, -1, -1, false, false),
         last_sys_gen: 0,
         last_media_gen: 0,
         last_keylog_gen: 0,
@@ -5731,13 +6415,34 @@ fn start() -> Result<()> {
         let host = state.borrow().whatsapp.host.clone();
         ui.on_whatsapp_page_active(move |active| {
             keylogger::set_whatsapp_visible(active);
-            if !active && let Ok(mut h) = host.try_borrow_mut() { h.hide(); }
+            if !active && let Ok(mut h) = host.try_borrow_mut() {
+                h.hide();
+            }
         });
     }
     {
         let host = state.borrow().whatsapp.host.clone();
         ui.on_whatsapp_hide(move || {
-            if let Ok(mut h) = host.try_borrow_mut() { h.hide(); }
+            if let Ok(mut h) = host.try_borrow_mut() {
+                h.hide();
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_youtube_music_page_active(move |active| {
+            keylogger::set_youtube_music_visible(active);
+            if !active && let Ok(mut app) = state.try_borrow_mut() {
+                app.youtube_music.hide();
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_youtube_music_hide(move || {
+            if let Ok(mut app) = state.try_borrow_mut() {
+                app.youtube_music.hide();
+            }
         });
     }
     macro_rules! bind {
@@ -6088,12 +6793,8 @@ fn start() -> Result<()> {
             raw_name.trim().to_string()
         };
         let mut next = app.prefs.audio.clone();
-        let snapshot: Vec<audio::AudioOutputConfig> = next
-            .outputs
-            .iter()
-            .filter(|o| o.enabled)
-            .cloned()
-            .collect();
+        let snapshot: Vec<audio::AudioOutputConfig> =
+            next.outputs.iter().filter(|o| o.enabled).cloned().collect();
         if snapshot.is_empty() {
             return Err("Aktifkan minimal 1 output sebelum menyimpan grup.".into());
         }
@@ -6266,7 +6967,8 @@ fn start() -> Result<()> {
         app.create(ui, kind);
         Ok(())
     });
-    bind!(on_set_focus_target, |m| |app, ui| app.set_focus_target(ui, m));
+    bind!(on_set_focus_target, |m| |app, ui| app
+        .set_focus_target(ui, m));
     bind!(on_disk_drive_changed, |idx| |app, ui| {
         app.sync_disk_drive_header(ui, idx);
         Ok(())
@@ -6350,7 +7052,12 @@ fn start() -> Result<()> {
         let idx = i.max(0) as usize;
         if idx < app.disk_multi_roots.len() {
             app.disk_multi_roots.remove(idx);
-            let m: Vec<SharedString> = app.disk_multi_roots.iter().cloned().map(Into::into).collect();
+            let m: Vec<SharedString> = app
+                .disk_multi_roots
+                .iter()
+                .cloned()
+                .map(Into::into)
+                .collect();
             ui.set_disk_multi_roots(model(m));
         }
         Ok(())
@@ -6443,7 +7150,11 @@ fn start() -> Result<()> {
         let default = format!("mft-drive-{letter}.mft");
         if let Some(dest) = native::pick_mft_save_path(&default)? {
             match disk_sys::dump_mft_file(&target, std::path::Path::new(&dest)) {
-                Ok(bytes) => app.info(ui, &format!("MFT di-dump ({}).", disk::format_bytes(bytes)), false),
+                Ok(bytes) => app.info(
+                    ui,
+                    &format!("MFT di-dump ({}).", disk::format_bytes(bytes)),
+                    false,
+                ),
                 Err(e) => app.info(ui, &e.to_string(), true),
             }
         }
@@ -6453,7 +7164,12 @@ fn start() -> Result<()> {
         let next = !app.disk_watcher.is_enabled();
         app.disk_watcher.set_enabled(next);
         if next {
-            let root = app.disk_models.borrow().scan.as_ref().map(|s| s.root_path.clone());
+            let root = app
+                .disk_models
+                .borrow()
+                .scan
+                .as_ref()
+                .map(|s| s.root_path.clone());
             if let Some(r) = root {
                 app.disk_watcher.watch(&r);
             }
@@ -6464,7 +7180,11 @@ fn start() -> Result<()> {
         ui.set_disk_watch_enabled(next);
         app.info(
             ui,
-            if next { "Pemantauan perubahan file aktif." } else { "Pemantauan file dimatikan." },
+            if next {
+                "Pemantauan perubahan file aktif."
+            } else {
+                "Pemantauan file dimatikan."
+            },
             false,
         );
         Ok(())
@@ -6519,8 +7239,14 @@ fn start() -> Result<()> {
     bind!(on_disk_export_csv_run, || |app, ui| {
         let default = {
             let st = app.disk_models.borrow();
-            let Some(ref res) = st.scan else { return Ok(()) };
-            let label = res.root_path.replace(['\\', ':', '/'], "_").trim_matches('_').to_string();
+            let Some(ref res) = st.scan else {
+                return Ok(());
+            };
+            let label = res
+                .root_path
+                .replace(['\\', ':', '/'], "_")
+                .trim_matches('_')
+                .to_string();
             format!("sorela-disk-{label}.csv")
         };
         if let Some(dest) = native::pick_csv_save_path(&default)? {
@@ -6549,14 +7275,24 @@ fn start() -> Result<()> {
     bind!(on_disk_export_ext_csv, || |app, ui| {
         let default = {
             let st = app.disk_models.borrow();
-            let Some(ref res) = st.scan else { return Ok(()) };
-            let label = res.root_path.replace(['\\', ':', '/'], "_").trim_matches('_').to_string();
+            let Some(ref res) = st.scan else {
+                return Ok(());
+            };
+            let label = res
+                .root_path
+                .replace(['\\', ':', '/'], "_")
+                .trim_matches('_')
+                .to_string();
             format!("sorela-tipe-file-{label}.csv")
         };
         if let Some(dest) = native::pick_csv_save_path(&default)? {
             let st = app.disk_models.borrow();
             if let Some(ref res) = st.scan {
-                disk_extra::export_ext_csv(res, std::path::Path::new(&dest), st.opts.use_allocated)?;
+                disk_extra::export_ext_csv(
+                    res,
+                    std::path::Path::new(&dest),
+                    st.opts.use_allocated,
+                )?;
             }
             drop(st);
             app.info(ui, "CSV Tipe File berhasil disimpan.", false);
@@ -6566,18 +7302,47 @@ fn start() -> Result<()> {
     bind!(on_disk_export_png_run, || |app, ui| {
         let default = {
             let st = app.disk_models.borrow();
-            let Some(ref res) = st.scan else { return Ok(()) };
-            let label = res.root_path.replace(['\\', ':', '/'], "_").trim_matches('_').to_string();
+            let Some(ref res) = st.scan else {
+                return Ok(());
+            };
+            let label = res
+                .root_path
+                .replace(['\\', ':', '/'], "_")
+                .trim_matches('_')
+                .to_string();
             format!("sorela-treemap-{label}.png")
         };
         if let Some(dest) = native::pick_png_save_path(&default)? {
-            let w: u32 = ui.get_disk_png_width().trim().parse().unwrap_or(1280).clamp(320, 4096);
-            let h: u32 = ui.get_disk_png_height().trim().parse().unwrap_or(720).clamp(240, 2560);
+            let w: u32 = ui
+                .get_disk_png_width()
+                .trim()
+                .parse()
+                .unwrap_or(1280)
+                .clamp(320, 4096);
+            let h: u32 = ui
+                .get_disk_png_height()
+                .trim()
+                .parse()
+                .unwrap_or(720)
+                .clamp(240, 2560);
             let gray = ui.get_disk_png_gray();
             let st = app.disk_models.borrow();
             if let Some(ref res) = st.scan {
-                let z = if res.is_valid(app.disk_zoom_idx) { app.disk_zoom_idx } else { 0 };
-                disk_extra::export_treemap_png(res, z, w, h, gray, &st.opts, &app.disk_active_ext, std::path::Path::new(&dest))?;
+                let z = if res.is_valid(app.disk_zoom_idx) {
+                    app.disk_zoom_idx
+                } else {
+                    0
+                };
+                disk_extra::export_treemap_png(
+                    res,
+                    z,
+                    w,
+                    h,
+                    gray,
+                    &st.opts,
+                    &app.disk_active_ext,
+                    std::path::Path::new(&dest),
+                )?;
             }
             drop(st);
             app.info(ui, "Gambar Treemap PNG berhasil disimpan.", false);
@@ -6590,7 +7355,12 @@ fn start() -> Result<()> {
             let st = app.disk_models.borrow();
             st.scan
                 .as_ref()
-                .map(|r| disk_extra::compute_duplicates(r, disk_extra::DupMethod::from_i32(app.disk_dup_method)))
+                .map(|r| {
+                    disk_extra::compute_duplicates(
+                        r,
+                        disk_extra::DupMethod::from_i32(app.disk_dup_method),
+                    )
+                })
                 .unwrap_or_default()
         };
         app.disk_models.borrow_mut().dup_map = dm;
@@ -6623,7 +7393,11 @@ fn start() -> Result<()> {
             let mut st = app.disk_models.borrow_mut();
             let mut to_add = Vec::new();
             if let Some(ref res) = st.scan {
-                let z = if res.is_valid(app.disk_zoom_idx) { app.disk_zoom_idx } else { 0 };
+                let z = if res.is_valid(app.disk_zoom_idx) {
+                    app.disk_zoom_idx
+                } else {
+                    0
+                };
                 let mut stack = vec![(z, 0u8)];
                 while let Some((cur, d)) = stack.pop() {
                     if d >= 3 || to_add.len() >= 1500 {
@@ -6759,7 +7533,11 @@ fn start() -> Result<()> {
     bind!(on_disk_pick_ext, |ext, jump| |app, ui| {
         let e = ext.to_string();
         if jump {
-            let pat = if e == "(tanpa ekstensi)" { String::new() } else { format!("*{e}") };
+            let pat = if e == "(tanpa ekstensi)" {
+                String::new()
+            } else {
+                format!("*{e}")
+            };
             ui.set_disk_file_filter(pat.as_str().into());
             ui.set_disk_tab(1);
             app.sync_disk_files(ui, &pat);
@@ -6813,23 +7591,32 @@ fn start() -> Result<()> {
         Ok(())
     });
     bind!(on_disk_treemap_hover, |nx, ny| |app, ui| {
-        let tip = app.disk_tm_buf.as_ref().and_then(|b| b.hit_test(nx, ny)).and_then(|h| {
-            let st = app.disk_models.borrow();
-            let res = st.scan.as_ref()?;
-            if h.is_free {
-                return Some(format!("Ruang Bebas · {}", disk::format_size_unit(res.drive_free, st.opts.unit, st.opts.decimals)));
-            }
-            let idx = h.node_idx as usize;
-            if !res.is_valid(idx) { return None; }
-            let n = res.nodes[idx];
-            Some(format!(
-                "{}  ·  {} (alok {})  ·  {}",
-                res.node_path(idx),
-                disk::format_size_unit(n.size, st.opts.unit, st.opts.decimals),
-                disk::format_size_unit(res.node_alloc(idx), st.opts.unit, st.opts.decimals),
-                disk::format_attrs(res.node_attrs(idx))
-            ))
-        });
+        let tip = app
+            .disk_tm_buf
+            .as_ref()
+            .and_then(|b| b.hit_test(nx, ny))
+            .and_then(|h| {
+                let st = app.disk_models.borrow();
+                let res = st.scan.as_ref()?;
+                if h.is_free {
+                    return Some(format!(
+                        "Ruang Bebas · {}",
+                        disk::format_size_unit(res.drive_free, st.opts.unit, st.opts.decimals)
+                    ));
+                }
+                let idx = h.node_idx as usize;
+                if !res.is_valid(idx) {
+                    return None;
+                }
+                let n = res.nodes[idx];
+                Some(format!(
+                    "{}  ·  {} (alok {})  ·  {}",
+                    res.node_path(idx),
+                    disk::format_size_unit(n.size, st.opts.unit, st.opts.decimals),
+                    disk::format_size_unit(res.node_alloc(idx), st.opts.unit, st.opts.decimals),
+                    disk::format_attrs(res.node_attrs(idx))
+                ))
+            });
         ui.set_disk_treemap_tooltip(tip.unwrap_or_default().into());
         Ok(())
     });
@@ -6844,10 +7631,18 @@ fn start() -> Result<()> {
                 let mut st = app.disk_models.borrow_mut();
                 let st_ref = &mut *st;
                 if let Some(ref res) = st_ref.scan {
-                    let mut cur = res.nodes.get(idx).map(|n| n.parent).unwrap_or(disk::NONE_IDX);
+                    let mut cur = res
+                        .nodes
+                        .get(idx)
+                        .map(|n| n.parent)
+                        .unwrap_or(disk::NONE_IDX);
                     while cur != disk::NONE_IDX && cur != 0 {
                         st_ref.expanded.insert(cur as usize);
-                        cur = res.nodes.get(cur as usize).map(|n| n.parent).unwrap_or(disk::NONE_IDX);
+                        cur = res
+                            .nodes
+                            .get(cur as usize)
+                            .map(|n| n.parent)
+                            .unwrap_or(disk::NONE_IDX);
                     }
                 }
             }
@@ -6931,7 +7726,8 @@ fn start() -> Result<()> {
         app.flush_keylogs(ui)?;
         app.sync_keylog_view(ui)
     });
-    bind!(on_keylog_filter_changed, |_s| |app, ui| app.sync_keylog_view(ui));
+    bind!(on_keylog_filter_changed, |_s| |app, ui| app
+        .sync_keylog_view(ui));
     bind!(on_keylog_pick_app, |picked| |app, ui| {
         ui.set_keylog_app_filter(picked);
         app.sync_keylog_view(ui)
@@ -6942,7 +7738,9 @@ fn start() -> Result<()> {
     bind!(on_ai_stop, || |app, ui| {
         let was_active = app.ai_worker.is_some();
         if let Some(ref handle) = app.ai_worker {
-            handle.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            handle
+                .cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
         }
         let stop_sid = if app.ai_turn_session > 0 {
             app.ai_turn_session
@@ -6991,12 +7789,17 @@ fn start() -> Result<()> {
     });
     bind!(on_ai_set_mode, |mode| |app, ui| {
         if app.ai_worker.is_some() {
-            app.info(ui, "Tunggu atau hentikan respons AI sebelum mengganti mode.", false);
+            app.info(
+                ui,
+                "Tunggu atau hentikan respons AI sebelum mengganti mode.",
+                false,
+            );
             return Ok(());
         }
         app.ai_mode = mode.clamp(0, 2);
         if app.ai_active_session > 0 {
-            app.db.set_ai_session_mode(app.ai_active_session, app.ai_mode)?;
+            app.db
+                .set_ai_session_mode(app.ai_active_session, app.ai_mode)?;
         }
         app.sync_ai_view(ui)
     });
@@ -7019,23 +7822,43 @@ fn start() -> Result<()> {
             }
             "/ringkas" => {
                 ui.set_ai_draft("".into());
-                app.start_ai_turn(ui, "Ringkas tugas, pengingat, dan waktu kerja saya hari ini.", false)
+                app.start_ai_turn(
+                    ui,
+                    "Ringkas tugas, pengingat, dan waktu kerja saya hari ini.",
+                    false,
+                )
             }
             "/fokus" => {
                 ui.set_ai_draft("".into());
-                app.start_ai_turn(ui, "Mulai waktu kerja fokus dan nyalakan suara latar hujan volume 40%.", false)
+                app.start_ai_turn(
+                    ui,
+                    "Mulai waktu kerja fokus dan nyalakan suara latar hujan volume 40%.",
+                    false,
+                )
             }
             "/audio" => {
                 ui.set_ai_draft("".into());
-                app.start_ai_turn(ui, "Cek status Router Audio, output aktif, dan aplikasi yang sedang bersuara.", false)
+                app.start_ai_turn(
+                    ui,
+                    "Cek status Router Audio, output aktif, dan aplikasi yang sedang bersuara.",
+                    false,
+                )
             }
             "/disk" => {
                 ui.set_ai_draft("".into());
-                app.start_ai_turn(ui, "Periksa performa PC saat ini dan ringkasan Ruang Disk terakhir.", false)
+                app.start_ai_turn(
+                    ui,
+                    "Periksa performa PC saat ini dan ringkasan Ruang Disk terakhir.",
+                    false,
+                )
             }
             "/ketikan" => {
                 ui.set_ai_draft("".into());
-                app.start_ai_turn(ui, "Tampilkan statistik ketikan hari ini dari SQLite.", false)
+                app.start_ai_turn(
+                    ui,
+                    "Tampilkan statistik ketikan hari ini dari SQLite.",
+                    false,
+                )
             }
             "/tugas" => {
                 ui.set_ai_draft("Buatkan tugas baru: ".into());
@@ -7095,7 +7918,8 @@ fn start() -> Result<()> {
     });
     bind!(on_ai_reset_summary, || |app, ui| {
         if app.ai_active_session > 0 {
-            app.db.set_ai_session_compaction(app.ai_active_session, "", 0)?;
+            app.db
+                .set_ai_session_compaction(app.ai_active_session, "", 0)?;
         }
         app.sync_ai_view(ui)?;
         app.info(ui, "Ringkasan memori direset.", false);
@@ -7106,18 +7930,46 @@ fn start() -> Result<()> {
     });
     bind!(on_ai_apply_preset, |preset| |app, ui| {
         let (prov, ep, model) = match preset.as_str() {
-            "gemini" => (ai::PROVIDER_GEMINI, ai::default_endpoint(ai::PROVIDER_GEMINI), ai::default_model(ai::PROVIDER_GEMINI)),
-            "anthropic" => (ai::PROVIDER_ANTHROPIC, ai::default_endpoint(ai::PROVIDER_ANTHROPIC), ai::default_model(ai::PROVIDER_ANTHROPIC)),
-            "openrouter" => (ai::PROVIDER_OPENAI, "https://openrouter.ai/api/v1/chat/completions", "openai/gpt-4o-mini"),
-            "groq" => (ai::PROVIDER_OPENAI, "https://api.groq.com/openai/v1/chat/completions", "llama-3.3-70b-versatile"),
-            "ollama" => (ai::PROVIDER_OPENAI, "http://localhost:11434/v1/chat/completions", "llama3.2"),
-            _ => (ai::PROVIDER_OPENAI, ai::default_endpoint(ai::PROVIDER_OPENAI), ai::default_model(ai::PROVIDER_OPENAI)),
+            "gemini" => (
+                ai::PROVIDER_GEMINI,
+                ai::default_endpoint(ai::PROVIDER_GEMINI),
+                ai::default_model(ai::PROVIDER_GEMINI),
+            ),
+            "anthropic" => (
+                ai::PROVIDER_ANTHROPIC,
+                ai::default_endpoint(ai::PROVIDER_ANTHROPIC),
+                ai::default_model(ai::PROVIDER_ANTHROPIC),
+            ),
+            "openrouter" => (
+                ai::PROVIDER_OPENAI,
+                "https://openrouter.ai/api/v1/chat/completions",
+                "openai/gpt-4o-mini",
+            ),
+            "groq" => (
+                ai::PROVIDER_OPENAI,
+                "https://api.groq.com/openai/v1/chat/completions",
+                "llama-3.3-70b-versatile",
+            ),
+            "ollama" => (
+                ai::PROVIDER_OPENAI,
+                "http://localhost:11434/v1/chat/completions",
+                "llama3.2",
+            ),
+            _ => (
+                ai::PROVIDER_OPENAI,
+                ai::default_endpoint(ai::PROVIDER_OPENAI),
+                ai::default_model(ai::PROVIDER_OPENAI),
+            ),
         };
         ui.set_ai_provider(prov);
         ui.set_ai_endpoint(ep.into());
         ui.set_ai_model(model.into());
         ui.set_ai_cfg_context_auto_label(
-            format!("Auto: {}", ai::format_tokens(ai::infer_context_window(model) as i64)).into(),
+            format!(
+                "Auto: {}",
+                ai::format_tokens(ai::infer_context_window(model) as i64)
+            )
+            .into(),
         );
         ui.set_ai_cfg_status("".into());
         let _ = app;
@@ -7133,9 +7985,21 @@ fn start() -> Result<()> {
             allow_notes: ui.get_ai_allow_notes(),
             allow_keylogs: ui.get_ai_allow_keylogs(),
             confirm_destructive: ui.get_ai_confirm_destructive(),
-            context_window: ui.get_ai_cfg_context_window().trim().parse::<u32>().unwrap_or(0),
-            temperature: ui.get_ai_cfg_temperature().trim().parse::<f32>().unwrap_or(0.4),
-            max_steps: ui.get_ai_cfg_max_steps().trim().parse::<u32>().unwrap_or(10),
+            context_window: ui
+                .get_ai_cfg_context_window()
+                .trim()
+                .parse::<u32>()
+                .unwrap_or(0),
+            temperature: ui
+                .get_ai_cfg_temperature()
+                .trim()
+                .parse::<f32>()
+                .unwrap_or(0.4),
+            max_steps: ui
+                .get_ai_cfg_max_steps()
+                .trim()
+                .parse::<u32>()
+                .unwrap_or(10),
         };
         next_ai.normalize();
         if let Err(e) = ai::validate_endpoint(&next_ai.endpoint) {
@@ -7163,9 +8027,21 @@ fn start() -> Result<()> {
             allow_notes: ui.get_ai_allow_notes(),
             allow_keylogs: ui.get_ai_allow_keylogs(),
             confirm_destructive: ui.get_ai_confirm_destructive(),
-            context_window: ui.get_ai_cfg_context_window().trim().parse::<u32>().unwrap_or(0),
-            temperature: ui.get_ai_cfg_temperature().trim().parse::<f32>().unwrap_or(0.4),
-            max_steps: ui.get_ai_cfg_max_steps().trim().parse::<u32>().unwrap_or(10),
+            context_window: ui
+                .get_ai_cfg_context_window()
+                .trim()
+                .parse::<u32>()
+                .unwrap_or(0),
+            temperature: ui
+                .get_ai_cfg_temperature()
+                .trim()
+                .parse::<f32>()
+                .unwrap_or(0.4),
+            max_steps: ui
+                .get_ai_cfg_max_steps()
+                .trim()
+                .parse::<u32>()
+                .unwrap_or(10),
         };
         opts.normalize();
         if let Err(e) = ai::validate_endpoint(&opts.endpoint) {
@@ -7222,7 +8098,11 @@ fn start() -> Result<()> {
         app.flush_keylogs(ui)?;
         let stats = app.db.keylog_stats(&app.day)?;
         let all_scope = ui.get_keylog_range() == 1;
-        let count = if all_scope { stats.total_count } else { stats.today_count };
+        let count = if all_scope {
+            stats.total_count
+        } else {
+            stats.today_count
+        };
         if count == 0 {
             app.info(ui, "Belum ada riwayat ketikan untuk dihapus.", false);
             return Ok(());
@@ -7238,7 +8118,11 @@ fn start() -> Result<()> {
         };
         ui.set_warning(msg.into());
         app.confirm = Some(ConfirmAction::ClearKeylogs {
-            day_filter: if all_scope { None } else { Some(app.day.clone()) },
+            day_filter: if all_scope {
+                None
+            } else {
+                Some(app.day.clone())
+            },
         });
         ui.set_popup(2);
         Ok(())
@@ -7269,7 +8153,11 @@ fn start() -> Result<()> {
     let weak = ui.as_weak();
     ui.on_reminder_shift(move |days, mins| {
         if let Some(ui) = weak.upgrade() {
-            let next = store::shift_alarm_str(ui.get_draft_due_text().as_str(), i64::from(days), i64::from(mins));
+            let next = store::shift_alarm_str(
+                ui.get_draft_due_text().as_str(),
+                i64::from(days),
+                i64::from(mins),
+            );
             ui.set_draft_due_text(next.into());
             ui.set_draft_dirty(true);
         }
@@ -7348,7 +8236,8 @@ fn start() -> Result<()> {
         let weak = ui.as_weak();
         ui.on_note_toggle_check(move |idx| {
             if let (Some(ui), Ok(app)) = (weak.upgrade(), state.try_borrow()) {
-                let updated = toggle_note_checkbox(ui.get_draft_body().as_str(), idx.max(0) as usize);
+                let updated =
+                    toggle_note_checkbox(ui.get_draft_body().as_str(), idx.max(0) as usize);
                 ui.set_draft_body(updated.into());
                 ui.set_draft_dirty(true);
                 app.sync_note_meta(&ui);
@@ -7525,7 +8414,11 @@ fn start() -> Result<()> {
     });
     bind!(on_doc_paste_image, || |app, ui| {
         let vaulted = ui.get_draft_vaulted();
-        let key_opt = if vaulted { app.vault_key.as_ref() } else { None };
+        let key_opt = if vaulted {
+            app.vault_key.as_ref()
+        } else {
+            None
+        };
         if vaulted && key_opt.is_none() {
             ui.set_note_form_error("Buka atau atur password Vault terlebih dahulu.".into());
             return Err("Vault belum terbuka.".into());
@@ -7538,7 +8431,9 @@ fn start() -> Result<()> {
         let att_id = app.db.add_attachment(0, &name, &ext, size, &stored, enc)?;
         app.note_pending_atts.push(att_id);
         let pos = (app.note_active_block + 1).min(app.note_doc.blocks.len());
-        app.note_doc.blocks.insert(pos, doc::DocBlock::image(att_id, &name));
+        app.note_doc
+            .blocks
+            .insert(pos, doc::DocBlock::image(att_id, &name));
         app.note_active_block = pos;
         ui.set_draft_dirty(true);
         ui.set_note_form_error("".into());
@@ -7552,10 +8447,14 @@ fn start() -> Result<()> {
         }
         Ok(())
     });
-    bind!(on_doc_preview_att, |att_id| |app, ui| app.open_attachment_preview(ui, att_id));
-    bind!(on_doc_open_att, |att_id| |app, _ui| app.open_attachment_external(att_id));
-    bind!(on_doc_copy_att_image, |att_id| |app, ui| app.copy_attachment_image(ui, att_id));
-    bind!(on_doc_save_att_as, |att_id| |app, ui| app.save_attachment_as(ui, att_id));
+    bind!(on_doc_preview_att, |att_id| |app, ui| app
+        .open_attachment_preview(ui, att_id));
+    bind!(on_doc_open_att, |att_id| |app, _ui| app
+        .open_attachment_external(att_id));
+    bind!(on_doc_copy_att_image, |att_id| |app, ui| app
+        .copy_attachment_image(ui, att_id));
+    bind!(on_doc_save_att_as, |att_id| |app, ui| app
+        .save_attachment_as(ui, att_id));
     bind!(on_att_preview_copy_image, || |app, ui| {
         if let Some(id) = app.att_preview_id {
             app.copy_attachment_image(ui, id)?;
@@ -7588,7 +8487,8 @@ fn start() -> Result<()> {
         app.open_vault_modal(ui, mode);
         Ok(())
     });
-    bind!(on_submit_vault_modal, || |app, ui| app.submit_vault_modal(ui));
+    bind!(on_submit_vault_modal, || |app, ui| app
+        .submit_vault_modal(ui));
     bind!(on_cancel_vault_modal, || |app, ui| {
         app.vault_pending_save = false;
         app.vault_pending_toggle = false;
@@ -7728,7 +8628,11 @@ fn start() -> Result<()> {
                 }
                 app.sync_workspace(ui)?;
                 app.sync_island_lists();
-                app.info(ui, &format!("{saved} jendela terbuka disimpan ke ruang ini."), false);
+                app.info(
+                    ui,
+                    &format!("{saved} jendela terbuka disimpan ke ruang ini."),
+                    false,
+                );
                 Ok(())
             })
         });
@@ -7764,23 +8668,23 @@ fn start() -> Result<()> {
     {
         let state = state.clone();
         let weak = ui.as_weak();
-        ui.on_ws_filter_rack(move || {
-            with_app(&state, &weak, |app, ui| app.sync_rack(ui))
-        });
+        ui.on_ws_filter_rack(move || with_app(&state, &weak, |app, ui| app.sync_rack(ui)));
     }
-    bind!(on_ws_assign_slot, |zone, title, target, profile| |app, ui| {
-        let ws_id = app.ensure_active_ws(ui)?;
-        let mon = ui.get_ws_active_monitor().max(1);
-        let prof = if native::is_chrome_target(target.as_str()) {
-            profile.as_str()
-        } else {
-            ""
-        };
-        app.db
-            .set_workspace_slot(ws_id, mon, zone, title.as_str(), target.as_str(), prof)?;
-        app.sync_workspace(ui)?;
-        app.sync_island_lists();
-        Ok(())
+    bind!(on_ws_assign_slot, |zone, title, target, profile| {
+        |app, ui| {
+            let ws_id = app.ensure_active_ws(ui)?;
+            let mon = ui.get_ws_active_monitor().max(1);
+            let prof = if native::is_chrome_target(target.as_str()) {
+                profile.as_str()
+            } else {
+                ""
+            };
+            app.db
+                .set_workspace_slot(ws_id, mon, zone, title.as_str(), target.as_str(), prof)?;
+            app.sync_workspace(ui)?;
+            app.sync_island_lists();
+            Ok(())
+        }
     });
     bind!(on_ws_swap_slots, |a, b| |app, ui| {
         let ws_id = app.ensure_active_ws(ui)?;
@@ -7968,11 +8872,7 @@ fn start() -> Result<()> {
                 let m = mode.clamp(0, 2);
                 isl.set_mode(m);
                 app.island_leave_at = None;
-                app.island_open_fg = if m == 2 {
-                    island::foreground_hwnd()
-                } else {
-                    0
-                };
+                app.island_open_fg = if m == 2 { island::foreground_hwnd() } else { 0 };
                 app.sync_island(&ui, true);
             }
         });
@@ -8007,12 +8907,26 @@ fn start() -> Result<()> {
     }
     {
         let state = state.clone();
+        let weak = ui.as_weak();
         island_ui.on_media_cmd(move |cmd| {
             if let Ok(app) = state.try_borrow() {
+                let ytm_session =
+                    app.youtube_music.is_audio_playing() && app.media.snapshot().source == "Sorela";
                 match cmd.as_str() {
+                    "toggle" if ytm_session => app.media.send(media::MediaCmd::ToggleSorela),
+                    "next" if ytm_session => app.media.send(media::MediaCmd::NextSorela),
+                    "prev" if ytm_session => app.media.send(media::MediaCmd::PrevSorela),
                     "toggle" => app.media.send(media::MediaCmd::Toggle),
                     "next" => app.media.send(media::MediaCmd::Next),
                     "prev" => app.media.send(media::MediaCmd::Prev),
+                    "open-youtube-music" => {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.invoke_navigate(youtube_music_ui::PAGE);
+                            let _ = ui.show();
+                            ui.window().set_minimized(false);
+                            native::front();
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -8022,15 +8936,27 @@ fn start() -> Result<()> {
         let state = state.clone();
         let weak = ui.as_weak();
         island_ui.on_alert_action(move |act| {
-            if let Some(id) = act.strip_prefix("wa-open:").and_then(|s| s.parse::<u64>().ok()) {
+            if let Some(id) = act
+                .strip_prefix("wa-open:")
+                .and_then(|s| s.parse::<u64>().ok())
+            {
                 whatsapp::trace("ui_open", id);
-            } else if let Some(id) = act.strip_prefix("wa-close:").and_then(|s| s.parse::<u64>().ok()) {
+            } else if let Some(id) = act
+                .strip_prefix("wa-close:")
+                .and_then(|s| s.parse::<u64>().ok())
+            {
                 whatsapp::trace("ui_close", id);
             }
             with_app(&state, &weak, |app, ui| {
-                if let Some(id) = act.strip_prefix("wa-open:").and_then(|s| s.parse::<u64>().ok()) {
-                    if app.island_alert_kind == 4 && app.whatsapp.finish(id, true) {
-                        app.clear_island_alert();
+                if let Some(id) = act
+                    .strip_prefix("wa-open:")
+                    .and_then(|s| s.parse::<u64>().ok())
+                {
+                    if let Some(slot) = app.find_wa_alert_slot(id)
+                        && app.whatsapp.finish(id, true)
+                    {
+                        app.clear_island_alert_slot(slot);
+                        app.sync_island(ui, true);
                         ui.invoke_navigate(whatsapp_ui::PAGE);
                         ui.show()?;
                         ui.window().set_minimized(false);
@@ -8038,20 +8964,50 @@ fn start() -> Result<()> {
                     }
                     return Ok(());
                 }
-                if let Some(id) = act.strip_prefix("wa-close:").and_then(|s| s.parse::<u64>().ok()) {
-                    if app.island_alert_kind == 4 && app.whatsapp.finish(id, false) {
-                        app.clear_island_alert();
+                if let Some(id) = act
+                    .strip_prefix("wa-close:")
+                    .and_then(|s| s.parse::<u64>().ok())
+                {
+                    if let Some(slot) = app.find_wa_alert_slot(id)
+                        && app.whatsapp.finish(id, false)
+                    {
+                        app.clear_island_alert_slot(slot);
                         app.sync_island(ui, true);
                     }
                     return Ok(());
                 }
+                if let Some(idx) = act
+                    .strip_prefix("dismiss:")
+                    .and_then(|s| s.parse::<usize>().ok())
+                {
+                    app.clear_island_alert_slot(idx);
+                    app.sync_island(ui, true);
+                    return Ok(());
+                }
+                if let Some(idx) = act
+                    .strip_prefix("snooze:")
+                    .and_then(|s| s.parse::<usize>().ok())
+                {
+                    if let Some(id) = app.island_alerts.get(idx).and_then(|s| s.alarm_id) {
+                        app.db.snooze_alarm(id, 5, Local::now().timestamp())?;
+                        app.refresh(ui)?;
+                    }
+                    app.clear_island_alert_slot(idx);
+                    app.sync_island(ui, true);
+                    return Ok(());
+                }
                 match act.as_str() {
                     "snooze" => {
-                        if let Some(id) = app.island_alert_alarm_id {
+                        if let Some(idx) =
+                            app.island_alerts.iter().position(|s| s.alarm_id.is_some())
+                            && let Some(id) = app.island_alerts[idx].alarm_id
+                        {
                             app.db.snooze_alarm(id, 5, Local::now().timestamp())?;
                             app.refresh(ui)?;
+                            app.clear_island_alert_slot(idx);
+                        } else {
+                            app.clear_island_alert();
                         }
-                        app.clear_island_alert();
                     }
                     _ => app.clear_island_alert(),
                 }
@@ -8148,6 +9104,13 @@ fn start() -> Result<()> {
                         native::front();
                         isl.set_mode(0);
                     }
+                    5 => {
+                        ui.invoke_navigate(youtube_music_ui::PAGE);
+                        let _ = ui.show();
+                        ui.window().set_minimized(false);
+                        native::front();
+                        isl.set_mode(0);
+                    }
                     _ => {
                         ui.invoke_navigate(0);
                         let _ = ui.show();
@@ -8209,6 +9172,46 @@ fn start() -> Result<()> {
     timer.start(TimerMode::Repeated, Duration::from_millis(250), move || {
         with_app(&tick_state, &weak, App::tick)
     });
+    {
+        let state = state.clone();
+        let weak = ui.as_weak();
+        island_ui.on_notif_hover(move |slot, inside| {
+            let Ok(idx) = usize::try_from(slot) else {
+                return;
+            };
+            with_app(&state, &weak, |app, ui| {
+                if idx >= app.island_slot_hover.len() {
+                    return Ok(());
+                }
+                app.island_slot_hover[idx] = inside;
+                if inside && app.island_alerts[idx].kind == 4 {
+                    app.island_hover_leave_at = None;
+                    if let Some(open_slot) = app.island_hover_slot {
+                        if open_slot != idx {
+                            app.open_wa_hover_slot(idx);
+                            app.sync_island(ui, true);
+                        }
+                    } else if app.island_hover_pending.is_none_or(|(s, _)| s != idx) {
+                        app.island_hover_pending = Some((idx, Instant::now()));
+                    }
+                    if let Some(kick) = &app.island_hover_kick {
+                        kick();
+                    }
+                } else if !inside {
+                    if app.island_hover_pending.is_some_and(|(s, _)| s == idx) {
+                        app.island_hover_pending = None;
+                    }
+                    if app.island_hover_slot == Some(idx) {
+                        app.island_hover_leave_at.get_or_insert_with(Instant::now);
+                        if let Some(kick) = &app.island_hover_kick {
+                            kick();
+                        }
+                    }
+                }
+                Ok(())
+            });
+        });
+    }
     let morph_timer = Rc::new(Timer::default());
     let kick_mt = Rc::clone(&morph_timer);
     let kick_state = state.clone();
@@ -8216,9 +9219,30 @@ fn start() -> Result<()> {
         let mt_stop = Rc::clone(&kick_mt);
         let st = kick_state.clone();
         kick_mt.start(TimerMode::Repeated, Duration::from_millis(16), move || {
-            let keep = st.try_borrow_mut().is_ok_and(|mut app| app.step_island_anim());
+            let keep = st
+                .try_borrow_mut()
+                .is_ok_and(|mut app| app.step_island_anim());
             if !keep {
                 mt_stop.stop();
+            }
+        });
+    }));
+    let hover_timer = Rc::new(Timer::default());
+    let kick_ht = Rc::clone(&hover_timer);
+    let hover_state = state.clone();
+    let hover_weak = ui.as_weak();
+    state.borrow_mut().island_hover_kick = Some(Rc::new(move || {
+        let ht_stop = Rc::clone(&kick_ht);
+        let st = hover_state.clone();
+        let wk = hover_weak.clone();
+        kick_ht.start(TimerMode::Repeated, Duration::from_millis(50), move || {
+            let keep = if let (Some(ui), Ok(mut app)) = (wk.upgrade(), st.try_borrow_mut()) {
+                app.step_island_hover(&ui)
+            } else {
+                false
+            };
+            if !keep {
+                ht_stop.stop();
             }
         });
     }));
@@ -8252,12 +9276,16 @@ fn start() -> Result<()> {
     let _max_timer = {
         let weak_max = ui.as_weak();
         let t = Timer::default();
-        t.start(TimerMode::SingleShot, Duration::from_millis(120), move || {
-            if let Some(u) = weak_max.upgrade() {
-                u.window().set_maximized(true);
-            }
-            native::maximize_main_window();
-        });
+        t.start(
+            TimerMode::SingleShot,
+            Duration::from_millis(120),
+            move || {
+                if let Some(u) = weak_max.upgrade() {
+                    u.window().set_maximized(true);
+                }
+                native::maximize_main_window();
+            },
+        );
         t
     };
     state.borrow().sync_suasana(&ui);
@@ -8267,9 +9295,9 @@ fn start() -> Result<()> {
         if let Some((ix, iy)) = island::initial_island_pos(0, ew, bh, bh, 0) {
             island_ui
                 .window()
-                .set_position(slint::WindowPosition::Physical(slint::PhysicalPosition::new(
-                    ix, iy,
-                )));
+                .set_position(slint::WindowPosition::Physical(
+                    slint::PhysicalPosition::new(ix, iy),
+                ));
         }
         let _ = island_ui.show();
     }
@@ -8333,7 +9361,10 @@ mod tests {
         let b = insert_note_snippet(&format!("{b}Satu\n- [x] Dua"), "heading");
         assert_eq!(b, "Catatan awal\n- [ ] Satu\n- [x] Dua\n# ");
         assert_eq!(note_checklist_counts(&b), (1, 2));
-        assert_eq!(count_words("# Agenda\n- [ ] Satu dua\n- [x] Tiga\n- [ ] "), 4);
+        assert_eq!(
+            count_words("# Agenda\n- [ ] Satu dua\n- [x] Tiga\n- [ ] "),
+            4
+        );
         assert_eq!(insert_note_snippet("ok\n", "bullet"), "ok\n- ");
     }
 

@@ -30,6 +30,7 @@ pub struct Settings {
     pub keylogger_enabled: bool,
     pub sidebar_collapsed: bool,
     pub whatsapp: WhatsAppOptions,
+    pub youtube_music: YouTubeMusicOptions,
     pub ai: crate::ai::AiOptions,
     pub windows: crate::layout::Options,
     pub layout_presets: Vec<crate::layout::LayoutPreset>,
@@ -54,6 +55,14 @@ impl Default for WhatsAppOptions {
             notifications_allowed: true,
         }
     }
+}
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct YouTubeMusicOptions {
+    pub hide_title_in_island: bool,
+}
+impl Default for YouTubeMusicOptions {
+    fn default() -> Self { Self { hide_title_in_island: true } }
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -81,6 +90,7 @@ impl Default for Settings {
             keylogger_enabled: true,
             sidebar_collapsed: false,
             whatsapp: WhatsAppOptions::default(),
+            youtube_music: YouTubeMusicOptions::default(),
             ai: Default::default(),
             windows: Default::default(),
             layout_presets: Vec::new(),
@@ -2202,6 +2212,7 @@ mod tests {
             assert_eq!(db.entries(LINK)?[0].body, "https://example.com");
             let p = Settings::read(&dir)?;
             assert_eq!(p.focus_target_minutes, 360);
+            assert!(p.youtube_music.hide_title_in_island);
         }
         fs::remove_file(file)?;
         fs::remove_file(dir.join("pengaturan.toml"))?;
@@ -2222,6 +2233,7 @@ mod tests {
         }
         let d = Settings::default();
         assert!(d.focus_sound && d.focus_target_minutes == 480 && d.island_enabled);
+        assert!(d.youtube_music.hide_title_in_island);
     }
     #[test]
     fn links_layout_presets_and_cleanup_migration() -> Result<()> {

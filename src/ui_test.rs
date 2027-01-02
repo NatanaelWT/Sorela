@@ -836,17 +836,30 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                 app.whatsapp.set_simulated_unread(3);
                 for id in 1..=3 {
                     app.whatsapp.queue.push(whatsapp_queue::Card {
-                        id, title: format!("Pengirim {id}"), body: "Pesan uji yang cukup panjang untuk memeriksa pemotongan satu baris di samping GPU.".into(),
+                        id,
+                        title: format!("Pengirim {id}"),
+                        body: if id == 3 {
+                            "Halo! Ini pesan uji yang cukup panjang dan punya dua baris.\nTolong cek revisi laporan sebelum jam 15:00 ya, terima kasih banyak.".into()
+                        } else {
+                            "Pesan uji yang cukup panjang untuk memeriksa pemotongan satu baris di samping GPU.".into()
+                        },
                         received: Instant::now(),
+                        received_label: "12:20".into(),
                     });
                 }
                 app.sync_whatsapp(&ui).unwrap();
                 assert_eq!(app.whatsapp.queue.active.as_ref().unwrap().id, 1);
+                assert_eq!(app.whatsapp.queue.active2.as_ref().unwrap().id, 2);
+                assert!(app.island_alerts[0].until.is_none());
+                assert!(app.island_alerts[1].until.is_none());
             }
             85 => {
                 assert_eq!(island_ui.get_alert_kind(), 4);
                 assert_eq!(island_ui.get_alert_text().as_str(), "WhatsApp");
                 assert_eq!(island_ui.get_alert_detail().as_str(), "Pesan baru");
+                assert_eq!(island_ui.get_alert2_kind(), 4);
+                assert_eq!(island_ui.get_alert2_text().as_str(), "WhatsApp");
+                assert_eq!(island_ui.get_alert2_detail().as_str(), "Pesan baru");
                 let hit_x = island_ui.get_alert_hit_x();
                 snapshot_win(island_ui.window(), "whatsapp-island-private");
                 click_window(island_ui.window(), hit_x, 14.0);
@@ -854,22 +867,64 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
             86 => {
                 assert_eq!(state.borrow().whatsapp.pending_click, Some(1));
                 state.borrow_mut().whatsapp.pending_click = None;
-                assert_eq!(state.borrow().whatsapp.queue.active.as_ref().unwrap().id, 2);
+                assert_eq!(state.borrow().whatsapp.queue.active.as_ref().unwrap().id, 3);
+                assert_eq!(state.borrow().whatsapp.queue.active2.as_ref().unwrap().id, 2);
                 ui.invoke_command("wa-preview-full".into());
+                {
+                    let mut a = state.borrow_mut();
+                    a.keylogger.push_sample(&[
+                        b'H' as u16, b'A' as u16, b'L' as u16, b'O' as u16, 0x20, b'S' as u16, b'O' as u16,
+                    ]);
+                    a.sync_island(&ui, true);
+                }
             }
             87 => {
-                assert_eq!(island_ui.get_alert_text().as_str(), "Pengirim 2");
+                assert_eq!(island_ui.get_alert_text().as_str(), "Pengirim 3");
+                assert_eq!(island_ui.get_alert2_text().as_str(), "Pengirim 2");
                 assert_eq!(island_ui.get_wa_unread(), 3);
                 snapshot_win(island_ui.window(), "whatsapp-island-full");
-                island_ui.invoke_alert_action("wa-close:2".into());
+                {
+                    let mut a = state.borrow_mut();
+                    assert!(a.open_wa_hover_slot(0));
+                    a.sync_island(&ui, true);
+                }
+                let h = 28.0 + island_ui.get_wa_hover_h();
+                island_ui.window().set_size(slint::LogicalSize::new(1280., h));
             }
             88 => {
-                assert_eq!(state.borrow().whatsapp.queue.active.as_ref().unwrap().id, 3);
-                island_ui.invoke_alert_action("wa-close:3".into());
-                state.borrow_mut().set_island_alert(1, "14:00 Kirim laporan revisi", None, 10);
+                assert!(island_ui.get_wa_hover_open());
+                assert_eq!(island_ui.get_wa_hover_sender().as_str(), "Pengirim 3");
+                assert!(island_ui.get_wa_hover_body().contains("Tolong cek revisi laporan"));
+                snapshot_win(island_ui.window(), "whatsapp-island-hover-card");
+                {
+                    let mut a = state.borrow_mut();
+                    assert!(a.open_wa_hover_slot(1));
+                    a.sync_island(&ui, true);
+                }
+                let h = 28.0 + island_ui.get_wa_hover_h();
+                island_ui.window().set_size(slint::LogicalSize::new(1280., h));
             }
             89 => {
+                assert!(island_ui.get_wa_hover_open());
+                assert_eq!(island_ui.get_wa_hover_slot(), 1);
+                assert_eq!(island_ui.get_wa_hover_sender().as_str(), "Pengirim 2");
+                snapshot_win(island_ui.window(), "whatsapp-island-hover-card-slot2");
+                let close2_x = island_ui.get_alert2_close_x();
+                click_window(island_ui.window(), close2_x, 14.0);
+                island_ui.window().set_size(slint::LogicalSize::new(1280., 28.));
+            }
+            90 => {
+                assert_eq!(state.borrow().whatsapp.queue.active.as_ref().unwrap().id, 3);
+                assert!(state.borrow().whatsapp.queue.active2.is_none());
+                assert!(!island_ui.get_wa_hover_open());
+                island_ui.invoke_alert_action("wa-close:3".into());
+                let mut app = state.borrow_mut();
+                app.set_island_alert(1, "14:00 Kirim laporan revisi", None, 10);
+                app.set_island_alert(3, "Sematan jendela dilepas", None, 10);
+            }
+            91 => {
                 assert_eq!(island_ui.get_alert_kind(), 1);
+                assert_eq!(island_ui.get_alert2_kind(), 3);
                 snapshot_win(island_ui.window(), "island-alert-inline-reminder");
                 state.borrow_mut().clear_island_alert();
                 state.borrow_mut().whatsapp.set_simulated_unread(0);
@@ -883,6 +938,17 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                     slint::quit_event_loop().unwrap();
                     return;
                 }
+                ui.invoke_navigate(youtube_music_ui::PAGE);
+                state.borrow_mut().sync_youtube_music(&ui).unwrap();
+                assert!((ui.get_ytm_top() - 78.0).abs() < 1.0);
+                assert!(ui.get_ytm_width() > 900.0 && ui.get_ytm_height() > 500.0);
+                assert!(ui.get_ytm_hide_title());
+                snapshot(&ui, "youtube-music-page-dark");
+                ui.set_ytm_menu_open(true);
+                assert!((ui.get_ytm_top() - 114.0).abs() < 1.0);
+                snapshot(&ui, "youtube-music-menu-dark");
+                ui.set_ytm_menu_open(false);
+                ui.invoke_navigate(0);
                 let a = state.borrow();
                 let saved = Settings::read(&a.dir).unwrap();
                 assert_eq!(saved.windows, a.prefs.windows);

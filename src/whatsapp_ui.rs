@@ -107,7 +107,13 @@ fn memory_mode_gpu(mode: &str) -> bool {
     mode == "full"
 }
 
-fn format_ram_label(mode: &str, ready: bool, sleeping: bool, trimmed: bool, mb: Option<u32>) -> String {
+fn format_ram_label(
+    mode: &str,
+    ready: bool,
+    sleeping: bool,
+    trimmed: bool,
+    mb: Option<u32>,
+) -> String {
     if sleeping {
         return "0 MB · Tidur".into();
     }
@@ -221,7 +227,9 @@ impl WhatsAppUi {
             return false;
         }
         if click {
-            self.pending_click = Some(id);
+            if let Some(prev) = self.pending_click.replace(id) {
+                self.host.borrow_mut().remove(prev, false, true);
+            }
         } else {
             self.host.borrow_mut().remove(id, false, true);
         }
@@ -373,7 +381,10 @@ impl WhatsAppUi {
         }
         self.was_selected = selected;
 
-        if !self.suppress && !prefs.whatsapp.resume_requested && (selected || has_existing_profile(dir)) {
+        if !self.suppress
+            && !prefs.whatsapp.resume_requested
+            && (selected || has_existing_profile(dir))
+        {
             prefs.whatsapp.resume_requested = true;
             prefs.write(dir)?;
         }
@@ -457,6 +468,7 @@ impl WhatsAppUi {
                 title: title.chars().take(256).collect(),
                 body: body.chars().take(1024).collect(),
                 received: now,
+                received_label: chrono::Local::now().format("%H:%M").to_string(),
             };
             if !self.queue.push(card) {
                 self.host.borrow_mut().remove(id, false, false);
