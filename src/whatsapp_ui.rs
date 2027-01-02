@@ -71,6 +71,14 @@ pub fn interactive_desktop() -> bool {
     }
 }
 
+fn has_existing_profile(dir: &Path) -> bool {
+    dir.join("WhatsApp")
+        .join("WebView2")
+        .join("EBWebView")
+        .join("Default")
+        .is_dir()
+}
+
 fn remove_managed_profile(dir: &Path, path: &Path) -> std::io::Result<()> {
     let base = dir.canonicalize()?;
     let expected = base.join("WhatsApp").join("WebView2");
@@ -142,6 +150,7 @@ pub struct WhatsAppUi {
     last_layout: Option<(i32, i32, i32, i32, bool, bool, bool)>,
     pub pending_click: Option<u64>,
     retry_at: Option<Instant>,
+    awaiting_exit_pid: Option<(u32, Instant)>,
     retries: u8,
     cleanup: Option<(PathBuf, Instant, u8)>,
     message: Option<String>,
@@ -168,6 +177,7 @@ impl WhatsAppUi {
             last_layout: None,
             pending_click: None,
             retry_at: None,
+            awaiting_exit_pid: None,
             retries: 0,
             cleanup: None,
             message: None,
@@ -220,10 +230,14 @@ impl WhatsAppUi {
 
     fn reset_host(&mut self, prefs: &Settings) {
         self.clear_cards();
+        let old_pid = self.host.borrow().browser_pid();
         *self.host.borrow_mut() = Host::new(
             memory_mode_gpu(&prefs.whatsapp.memory_mode),
             prefs.whatsapp.notifications_allowed,
         );
+        if old_pid != 0 {
+            self.awaiting_exit_pid = Some((old_pid, Instant::now() + Duration::from_secs(5)));
+        }
         self.attempted = false;
         self.sleeping = false;
         self.trimmed_at = None;
@@ -251,10 +265,14 @@ impl WhatsAppUi {
 
     pub fn forget(&mut self, prefs: &mut Settings, dir: &Path) -> Result<()> {
         self.clear_cards();
+        let old_pid = self.host.borrow().browser_pid();
         *self.host.borrow_mut() = Host::new(
             memory_mode_gpu(&prefs.whatsapp.memory_mode),
             prefs.whatsapp.notifications_allowed,
         );
+        if old_pid != 0 {
+            self.awaiting_exit_pid = Some((old_pid, Instant::now() + Duration::from_secs(5)));
+        }
         self.attempted = false;
         self.sleeping = false;
         self.suppress = true;
@@ -355,7 +373,7 @@ impl WhatsAppUi {
         }
         self.was_selected = selected;
 
-        if selected && !self.suppress && !prefs.whatsapp.resume_requested {
+        if !self.suppress && !prefs.whatsapp.resume_requested && (selected || has_existing_profile(dir)) {
             prefs.whatsapp.resume_requested = true;
             prefs.write(dir)?;
         }
@@ -394,6 +412,17 @@ impl WhatsAppUi {
         if self.retry_at.is_some_and(|t| now >= t) {
             self.reset_host(prefs);
             self.retry_at = None;
+        }
+
+        if let Some((pid, deadline)) = self.awaiting_exit_pid {
+            if now < deadline && Host::is_browser_running(pid) {
+                if selected {
+                    ui.set_wa_status("Menutup sesi sebelumnya dengan aman…".into());
+                    ui.set_wa_status_level(0);
+                }
+                return Ok(());
+            }
+            self.awaiting_exit_pid = None;
         }
 
         // Lazy startup: start immediately when user opens WhatsApp, or after 6s idle if previously linked.
@@ -441,6 +470,9 @@ impl WhatsAppUi {
         let removed = self.queue.prune(now, |id| host.contains(id));
         let pending = host.permission_pending();
         let ready = host.ready();
+        if ready && host.status_level == 1 {
+            self.retries = 0;
+        }
         let unread = if self.sleeping { 0 } else { host.unread };
         let site_permission = if !prefs.whatsapp.notifications_allowed {
             "Ditolak"
@@ -611,6 +643,32 @@ impl WhatsAppUi {
 
     pub fn shutdown(&mut self) {
         self.clear_cards();
+        self.host.borrow_mut().close_and_wait(3000);
         *self.host.borrow_mut() = Host::new(false, true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_existing_webview2_profile_for_auto_resume() {
+        let dir = std::env::temp_dir().join(format!(
+            "sorela-wa-profile-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        assert!(!has_existing_profile(&dir));
+        let default_dir = dir
+            .join("WhatsApp")
+            .join("WebView2")
+            .join("EBWebView")
+            .join("Default");
+        std::fs::create_dir_all(&default_dir).unwrap();
+        assert!(has_existing_profile(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

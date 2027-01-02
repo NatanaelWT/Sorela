@@ -389,11 +389,11 @@ fn build_swap_script(pid: u32, new_exe: &Path, sha_file: &Path, target_exe: &Pat
         "$ErrorActionPreference='SilentlyContinue'\r\n\
          $copied = $false\r\n\
          try {{\r\n\
-           for ($i = 0; $i -lt 40; $i++) {{\r\n\
+           for ($i = 0; $i -lt 60; $i++) {{\r\n\
              if (-not (Get-Process -Id {pid} -ErrorAction SilentlyContinue)) {{ break }}\r\n\
              Start-Sleep -Milliseconds 250\r\n\
            }}\r\n\
-           Start-Sleep -Milliseconds 300\r\n\
+           Start-Sleep -Milliseconds 500\r\n\
            for ($r = 0; $r -lt 15; $r++) {{\r\n\
              try {{\r\n\
                Copy-Item -LiteralPath '{new}' -Destination '{dst}' -Force -ErrorAction Stop\r\n\

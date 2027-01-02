@@ -221,6 +221,41 @@ mod proc_mem {
             process_information: *const c_void,
             process_information_size: u32,
         ) -> i32;
+        fn WaitForSingleObject(h_handle: *mut c_void, dw_milliseconds: u32) -> u32;
+    }
+
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const WAIT_OBJECT_0: u32 = 0;
+    const WAIT_TIMEOUT: u32 = 258;
+
+    pub fn is_process_running(pid: u32) -> bool {
+        if pid == 0 {
+            return false;
+        }
+        unsafe {
+            let h = OpenProcess(SYNCHRONIZE, 0, pid);
+            if h.is_null() {
+                return false;
+            }
+            let running = WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
+            CloseHandle(h);
+            running
+        }
+    }
+
+    pub fn wait_for_exit(pid: u32, timeout_ms: u32) -> bool {
+        if pid == 0 {
+            return true;
+        }
+        unsafe {
+            let h = OpenProcess(SYNCHRONIZE, 0, pid);
+            if h.is_null() {
+                return true;
+            }
+            let exited = WaitForSingleObject(h, timeout_ms) == WAIT_OBJECT_0;
+            CloseHandle(h);
+            exited
+        }
     }
 
     fn collect_tree_pids(root_pid: u32) -> Vec<u32> {
@@ -635,6 +670,14 @@ impl Host {
         self.started
     }
 
+    pub fn browser_pid(&self) -> u32 {
+        self.browser_pid
+    }
+
+    pub fn is_browser_running(pid: u32) -> bool {
+        proc_mem::is_process_running(pid)
+    }
+
     pub fn set_auto_allow_notifications(&self, allow: bool) {
         self.auto_allow_notifications.set(allow);
     }
@@ -711,10 +754,12 @@ impl Host {
                         },
                     ));
                     if unsafe { env.CreateCoreWebView2Controller(hwnd, &cb) }.is_err() {
+                        self.failed = true;
                         self.fail("Kontrol WebView2 gagal dibuat");
                     }
                 }
                 Event::Environment(Err(_)) | Event::Controller(Err(_)) => {
+                    self.failed = true;
                     self.fail("WebView2 gagal dimulai")
                 }
                 Event::Controller(Ok(controller)) => {
@@ -747,6 +792,7 @@ impl Host {
                             unsafe {
                                 let _ = controller.Close();
                             }
+                            self.failed = true;
                             self.fail("Konfigurasi WebView2 gagal");
                         }
                     }
@@ -1327,21 +1373,32 @@ impl Host {
             }
         }
     }
-}
 
-impl Drop for Host {
-    fn drop(&mut self) {
+    /// Gracefully closes WebView2 and waits for msedgewebview2.exe to flush IndexedDB/Cookies.
+    pub fn close_and_wait(&mut self, timeout_ms: u32) {
+        let pid = self.browser_pid;
+        self.browser_pid = 0;
         self.answer_permission(false);
         for (_, n) in self.notices.drain() {
             unsafe {
                 let _ = n.object.remove_CloseRequested(n.token);
             }
         }
+        self.web = None;
         if let Some(c) = self.controller.take() {
             unsafe {
                 let _ = c.Close();
             }
         }
+        if pid != 0 && timeout_ms > 0 {
+            let _ = proc_mem::wait_for_exit(pid, timeout_ms);
+        }
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.close_and_wait(0);
     }
 }
 

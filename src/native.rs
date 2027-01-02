@@ -22,6 +22,7 @@ use windows_sys::{
 
 const TRAY: u32 = WM_APP + 1;
 const REOPEN: u32 = WM_APP + 2;
+const QUIT_MSG: u32 = WM_APP + 3;
 pub const SHOW: u32 = 1;
 pub const EXIT: u32 = 2;
 pub const RESTORE: u32 = 8;
@@ -55,6 +56,16 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     unsafe {
         match msg {
             REOPEN => signal(SHOW),
+            QUIT_MSG => signal(EXIT),
+            WM_QUERYENDSESSION => {
+                signal(EXIT);
+                return 1;
+            }
+            WM_ENDSESSION => {
+                if wp != 0 {
+                    signal(EXIT);
+                }
+            }
             WM_HOTKEY if wp as i32 == AI_HOTKEY_ID => signal(AI_CHAT),
             WM_HOTKEY if (81..=86).contains(&wp) => crate::windows::hotkey(wp as i32),
             WM_TIMER if wp == crate::windows::DRAG_TIMER => crate::windows::on_timer(),
@@ -116,8 +127,17 @@ impl Native {
             if GetLastError() == ERROR_ALREADY_EXISTS {
                 let other = FindWindowW(CLASS, null());
                 if !other.is_null() {
-                    PostMessageW(other, REOPEN, 0, 0);
+                    let msg = if std::env::args_os().any(|a| a == "--quit") {
+                        QUIT_MSG
+                    } else {
+                        REOPEN
+                    };
+                    PostMessageW(other, msg, 0, 0);
                 }
+                CloseHandle(mutex);
+                return Ok(None);
+            }
+            if std::env::args_os().any(|a| a == "--quit") {
                 CloseHandle(mutex);
                 return Ok(None);
             }

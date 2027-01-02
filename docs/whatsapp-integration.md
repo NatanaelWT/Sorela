@@ -24,6 +24,7 @@
 ## Batas dan privasi
 
 - Satu profil lokal per pengguna Windows di `%LOCALAPPDATA%\Sorela\WhatsApp\WebView2`. Memerlukan WebView2 Runtime Evergreen.
+- Sesi login (Cookies, IndexedDB, LocalStorage) tetap tersimpan otomatis saat Sorela ditutup, PC di-restart (`WM_QUERYENDSESSION`/`WM_ENDSESSION`), aplikasi diperbarui, maupun saat berpindah mode memori (`Siaga Hemat` / `Tidur Otomatis` / `Performa`). Sorela menunggu proses `msedgewebview2.exe` selesai *flush* sebelum keluar atau menyalakan ulang host. Sesi hanya terhapus jika Anda menekan **`⋯` → Putuskan profil**, keluar dari perangkat tertaut di HP, atau perangkat tidak tersinkron dalam batas kedaluwarsa WhatsApp.
 - Sorela **tidak** membaca atau menyimpan riwayat percakapan di SQLite, dan **tidak** memberi akses chat kepada AI. Angka badge hanya diambil dari prefiks `(N)` pada `DocumentTitleChanged`; teks untuk `+ Tugas`/`+ Catatan`/`+ Pengingat` hanya membaca `window.getSelection()` saat pengguna mengklik tombol atau menekan `Ctrl+Shift+T`.
 - Input di halaman WhatsApp tetap dikecualikan dari fitur **Ketikan**.
 - `WebMessageReceived` hanya menerima sinyal konstan `"sorela-capture-task"` dari origin resmi `https://web.whatsapp.com`.
