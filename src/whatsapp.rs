@@ -11,7 +11,8 @@ use webview2_com::{
     AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
-    ExecuteScriptCompletedHandler, Microsoft::Web::WebView2::Win32::*,
+    DownloadStartingEventHandler, ExecuteScriptCompletedHandler,
+    Microsoft::Web::WebView2::Win32::*,
     NavigationCompletedEventHandler, NavigationStartingEventHandler,
     NewWindowRequestedEventHandler, NotificationCloseRequestedEventHandler,
     PermissionRequestedEventHandler, ProcessFailedEventHandler, SetPermissionStateCompletedHandler,
@@ -1009,6 +1010,18 @@ impl Host {
                                 events.borrow_mut().push_back(Event::CaptureShortcut);
                             }
                         }
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+            // Keep WhatsApp downloads working while suppressing WebView2's separate
+            // browser-style Downloads flyout inside the Sorela window.
+            let web24: ICoreWebView2_4 = web.cast()?;
+            web24.add_DownloadStarting(
+                &DownloadStartingEventHandler::create(Box::new(move |_, args| {
+                    if let Some(args) = args {
+                        args.SetHandled(true)?;
                     }
                     Ok(())
                 })),
