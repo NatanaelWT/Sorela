@@ -345,7 +345,7 @@ export component IslandWindow inherits Window {
         padding-left: 10px; padding-right: 10px; spacing: 6px;
         cross-axis-alignment: center;
 
-        // LEFT WING: clickable daily work timer + up to 3 quick-launch Ruang Kerja chips
+        // LEFT: clickable daily work timer (workspace shortcut chips removed from top bar)
         lw := HorizontalLayout {
             height: 28px; spacing: 8px; cross-axis-alignment: center; horizontal-stretch: 0;
             Rectangle {
@@ -382,40 +382,11 @@ export component IslandWindow inherits Window {
                     clicked => { root.focus-cmd("play"); }
                 }
             }
-            if root.edge-w >= 1260px && root.workspaces.length > 0 : Rectangle {
-                width: 1px; height: 12px; background: #1d2223;
-            }
-            if root.edge-w >= 1260px && root.workspaces.length > 0 : HorizontalLayout {
-                height: 22px; spacing: 4px; cross-axis-alignment: center;
-                for ws in root.workspaces : Rectangle {
-                    height: 20px; width: min(74px, ws-lbl.preferred-width + 18px);
-                    border-radius: 5px; clip: true;
-                    background: ws-t.has-hover ? #192021 : #0f1314;
-                    border-width: 1px; border-color: ws-t.has-hover ? #2e3a38 : #1a2020;
-                    animate background { duration: 130ms; easing: ease-out; }
-                    animate border-color { duration: 130ms; easing: ease-out; }
-                    Rectangle {
-                        x: 6px; y: (parent.height - 4px) / 2; width: 4px; height: 4px;
-                        border-radius: 2px; background: #4eb9a2; opacity: ws-t.has-hover ? 1.0 : 0.7;
-                    }
-                    ws-lbl := Text {
-                        x: 13px; y: 0px; width: parent.width - 18px; height: parent.height;
-                        text: ws.name; font-size: 9.5px; font-weight: 550;
-                        color: ws-t.has-hover ? #f4f7f6 : #b7bfbc;
-                        vertical-alignment: center; overflow: elide;
-                    }
-                    ws-t := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.launch-workspace(ws.id, ws.name); }
-                    }
-                }
-            }
         }
 
-        // Flexible spacer before center telemetry
-        Rectangle { horizontal-stretch: 1; min-width: 0px; height: 1px; }
+        if root.mode < 2 : Rectangle { width: 1px; height: 12px; background: #1d2223; horizontal-stretch: 0; }
 
-        // CENTER: 468px live telemetry strip (always visible in mode 0/1)
+        // RESOURCE: 468px live telemetry strip directly beside work timer
         tel := Rectangle {
             width: root.mode < 2 ? 468px : 0px;
             height: 26px; border-radius: 6px;
@@ -450,7 +421,7 @@ export component IslandWindow inherits Window {
         if root.mode < 2 && root.alert-active : alert-ticker := Rectangle {
             property <color> a-color: root.alert-kind == 3 || root.alert-kind == 4 ? #2dd4b4 :
                 (root.alert-kind == 2 ? #60a5fa : #f5a54a);
-            horizontal-stretch: 2;
+            horizontal-stretch: 1;
             min-width: 0px;
             height: 28px;
             clip: true;
