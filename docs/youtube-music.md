@@ -7,7 +7,7 @@ YouTube Music tersedia sebagai halaman terintegrasi untuk Windows. Sorela memuat
 - Navigasi YouTube Music resmi dengan tombol kembali, maju, segarkan, bisukan halaman, buka di browser, coba lagi, dan tutup pemutar.
 - Profil lokal terpisah di `%LOCALAPPDATA%\Sorela\YouTubeMusic\WebView2`. **Lupakan profil** menghapus data login setelah konfirmasi.
 - Status audio memakai antarmuka WebView2. Sorela tidak membaca DOM, judul halaman, kueri pencarian, antrean, atau isi akun.
-- Sorela Island memakai metadata SMTC hanya ketika Windows melaporkan proses sumber **Sorela** dan WebView halaman musik melaporkan audio aktif. Tombol Island menargetkan sesi Sorela dan memeriksa identitas sumber lagi sebelum mengirim perintah.
+- Sorela Island memakai metadata SMTC ketika Windows melaporkan proses sumber **Sorela** dan WebView halaman musik melaporkan audio aktif. Saat dijeda, metadata dari sesi Sorela yang masih terbuka tetap disamarkan bila preferensi privasi aktif. Tombol Island menargetkan sesi Sorela dan memeriksa identitas sumber lagi sebelum mengirim perintah.
 - Preferensi **Judul Island** disimpan pada `[youtube_music]` di `pengaturan.toml`. Bawaan menyamarkan judul dan artis.
 - WebView tidak dimulai otomatis bersama Sorela. Memilih halaman YouTube Music memulai satu instance. Setelah halaman tersembunyi selama lima menit dan tidak ada audio, Sorela meminta WebView2 memakai target memori rendah. Sorela mengembalikan target normal saat halaman terlihat. Target tersebut bukan batas RAM yang dijamin.
 - Musik tidak dijeda oleh Island atau notifikasi WhatsApp. Pemutaran latar bergantung pada perilaku situs dan WebView2.

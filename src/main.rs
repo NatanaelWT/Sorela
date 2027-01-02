@@ -404,6 +404,34 @@ impl Default for IslandAlertSlot {
     }
 }
 
+fn island_media_display(
+    media: &media::MediaState,
+    youtube_music_audio: bool,
+    hide_title: bool,
+) -> (String, String, String) {
+    let sorela_session = media.has_session && media.source.eq_ignore_ascii_case("Sorela");
+    let ytm_session = youtube_music_audio && sorela_session;
+    let redact = hide_title && (sorela_session || youtube_music_audio);
+    let title = if redact {
+        if ytm_session {
+            "YouTube Music"
+        } else if sorela_session {
+            "Media Sorela"
+        } else {
+            "Audio aktif"
+        }
+    } else {
+        media.title.as_str()
+    };
+    let artist = if redact { "" } else { media.artist.as_str() };
+    let source = if ytm_session {
+        "YouTube Music"
+    } else {
+        media.source.as_str()
+    };
+    (title.into(), artist.into(), source.into())
+}
+
 struct App {
     db: Store,
     dir: PathBuf,
@@ -1035,43 +1063,23 @@ impl App {
 
         let media_gen = self.media.generation();
         let media_snap = self.media.snapshot();
-        let ytm_island_audio =
-            self.youtube_music.is_audio_playing() && media_snap.source == "Sorela";
+        let ytm_page_audio = self.youtube_music.is_audio_playing();
         let ytm_hide_title = self.prefs.youtube_music.hide_title_in_island;
         if force_geom
             || media_gen != self.last_media_gen
-            || ytm_island_audio != self.last_ytm_island_audio
+            || ytm_page_audio != self.last_ytm_island_audio
             || ytm_hide_title != self.last_ytm_island_privacy
         {
             self.last_media_gen = media_gen;
-            self.last_ytm_island_audio = ytm_island_audio;
+            self.last_ytm_island_audio = ytm_page_audio;
             self.last_ytm_island_privacy = ytm_hide_title;
+            let (media_title, media_artist, media_source) =
+                island_media_display(&media_snap, ytm_page_audio, ytm_hide_title);
             isl.set_media_has_session(media_snap.has_session);
             isl.set_media_playing(media_snap.playing);
-            isl.set_media_title(
-                if ytm_island_audio && ytm_hide_title {
-                    "YouTube Music"
-                } else {
-                    media_snap.title.as_str()
-                }
-                .into(),
-            );
-            isl.set_media_artist(
-                if ytm_island_audio && ytm_hide_title {
-                    ""
-                } else {
-                    media_snap.artist.as_str()
-                }
-                .into(),
-            );
-            isl.set_media_source(
-                if ytm_island_audio {
-                    "YouTube Music"
-                } else {
-                    media_snap.source.as_str()
-                }
-                .into(),
-            );
+            isl.set_media_title(media_title.into());
+            isl.set_media_artist(media_artist.into());
+            isl.set_media_source(media_source.into());
             isl.set_media_has_timeline(media_snap.has_timeline);
             isl.set_media_progress(media_snap.progress);
             isl.set_media_elapsed(media_snap.elapsed.as_str().into());
@@ -9351,6 +9359,35 @@ mod ui_test;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn island_hides_sorela_media_metadata_even_when_paused() {
+        let media = media::MediaState {
+            has_session: true,
+            playing: false,
+            title: "Nama lagu rahasia".into(),
+            artist: "Nama artis rahasia".into(),
+            source: "Sorela".into(),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            island_media_display(&media, false, true),
+            ("Media Sorela".into(), "".into(), "Sorela".into())
+        );
+        assert_eq!(
+            island_media_display(&media, true, true),
+            ("YouTube Music".into(), "".into(), "YouTube Music".into())
+        );
+        assert_eq!(
+            island_media_display(&media, false, false),
+            (
+                "Nama lagu rahasia".into(),
+                "Nama artis rahasia".into(),
+                "Sorela".into()
+            )
+        );
+    }
 
     #[test]
     fn note_snippet_and_checklist_counts() {
