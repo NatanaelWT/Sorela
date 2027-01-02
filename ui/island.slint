@@ -1,3 +1,5 @@
+import { AiPanel, AiChatSession, AiChatMessage, AiSlashCmd } from "ai.slint";
+import { C } from "parts.slint";
 import { ScrollView } from "std-widgets.slint";
 // Sorela Island: Animated Top-Edge Notch on Monitor 1 with native Win11 DWM rounded corners & shadow.
 // Live CPU/RAM/Disk/WiFi-LAN/GPU telemetry with inline micro-bars + single clean Sekarang panel.
@@ -340,8 +342,8 @@ export component IslandWindow inherits Window {
     always-on-top: true;
     background: #070809;
     width: root.edge-w;
-    height: root.mode == 2 ? 292px : (root.wa-hover-open ? (28px + root.wa-hover-h) : 28px);
-    property <length> bar-h: 28px;
+    height: root.ai-quick-open ? root.ai-height : root.mode == 2 ? 292px : (root.wa-hover-open ? (28px + root.wa-hover-h) : 28px);
+    property <length> bar-h: root.ai-standalone ? 0px : 28px;
     property <length> pill-w: 468px;
     // Fixed per-resolution slot widths so chat length, WPM, unread count, and player state never shift neighbors.
     property <length> wa-slot-w: root.edge-w >= 1440px ? 48px : 46px;
@@ -428,9 +430,6 @@ export component IslandWindow inherits Window {
     in-out property <string> keylogger-recent: "Belum ada ketikan";
     in-out property <string> keylogger-last-time;
     in-out property <bool> ai-quick-open: false;
-    in-out property <bool> ai-busy: false;
-    in-out property <string> ai-quick-input;
-    in-out property <string> ai-quick-reply;
 
     callback hover-changed(bool);
     callback notif-hover(int, bool);
@@ -444,7 +443,79 @@ export component IslandWindow inherits Window {
     callback right-slot-click();
     callback keylogger-toggle();
     callback keylogger-clear();
-    callback ai-quick-send(string);
+    in-out property <int> ai-session-id: 0;
+    in-out property <int> ai-mode: 0;
+    in-out property <string> ai-session-query: "";
+    in-out property <string> ai-draft: "";
+    in-out property <bool> ai-busy: false;
+    in-out property <string> ai-status: "";
+    in-out property <string> ai-busy-elapsed: "";
+    in-out property <bool> ai-has-confirm: false;
+    in-out property <string> ai-confirm-text: "";
+    in-out property <bool> ai-slash-open: false;
+    in-out property <bool> ai-needs-key: false;
+    in-out property <string> ai-ctx-short-label: "0 / 128k · 0%";
+    in-out property <string> ai-ctx-used-label: "0 / 128k";
+    in-out property <int> ai-ctx-pct: 0;
+    in-out property <float> ai-ctx-frac-sys: 0.0;
+    in-out property <float> ai-ctx-frac-mem: 0.0;
+    in-out property <float> ai-ctx-frac-msg: 0.0;
+    in-out property <string> ai-ctx-sys-label: "0 tok";
+    in-out property <string> ai-ctx-mem-label: "0 tok";
+    in-out property <string> ai-ctx-msg-label: "0 tok";
+    in-out property <string> ai-ctx-total-io-label: "0 / 0";
+    in-out property <string> ai-ctx-cache-label: "0";
+    in-out property <string> ai-ctx-tool-label: "0x";
+    in-out property <string> ai-ctx-source-label: "est. ~";
+    in-out property <bool> ai-ctx-exact: false;
+    in-out property <int> ai-ctx-msg-count: 0;
+    in-out property <int> ai-active-tool-count: 14;
+    in-out property <bool> ai-has-summary: false;
+    in-out property <string> ai-session-summary: "";
+    in-out property <string> ai-summary-saved-label: "";
+    in-out property <[AiChatSession]> ai-sessions;
+    in-out property <[AiChatMessage]> ai-messages;
+    in-out property <[AiSlashCmd]> ai-slash-cmds;
+    callback ai-send(string);
+    callback ai-stop();
+    callback ai-set-mode(int);
+    callback ai-draft-changed(string);
+    callback ai-run-slash(string);
+    callback ai-new-session();
+    callback ai-select-session(int);
+    callback ai-delete-session(int);
+    callback ai-pin-session(int);
+    callback ai-rename-session(int, string);
+    callback ai-session-query-changed(string);
+    callback ai-copy-message(string);
+    callback ai-regenerate-last();
+    callback ai-toggle-trace(int);
+    callback ai-compact-session();
+    callback ai-reset-summary();
+    callback ai-approve-tool(bool);
+    in-out property <bool> ai-wide;
+    in-out property <bool> ai-inspector-open;
+    in-out property <bool> ai-history-open;
+    in-out property <bool> ai-notice;
+    in-out property <bool> ai-standalone;
+    in-out property <length> ai-scroll-position;
+    public function restore-ai-scroll(position: length, follow: bool) {
+        chat-view.restore-scroll(position, follow);
+    }
+    callback ai-refresh-context();
+    in-out property <bool> ai-dark;
+    in-out property <length> ai-width: 590px;
+    in-out property <length> ai-height: 548px;
+    in-out property <string> ai-title: "Asisten AI";
+    in-out property <bool> ai-allow-notes;
+    in-out property <bool> ai-allow-keylogs;
+    callback open-ai();
+    callback close-ai();
+    callback ai-settings();
+    callback ai-resize();
+    changed ai-dark => { C.dark = root.ai-dark; }
+    public function focus-ai() { chat-view.focus-composer(); }
+
     callback open-main(int);
 
     property <color> beacon-color: (root.alert-active || root.alert2-active) ? #f0b36a :
@@ -466,9 +537,20 @@ export component IslandWindow inherits Window {
     // Persistent full-width 28px status bar — fixed slots so nothing shifts neighbors
     HorizontalLayout {
         x: 0px; y: 0px; width: parent.width; height: 28px;
+        visible: !root.ai-standalone;
         padding-left: 8px; padding-right: 8px; spacing: 5px;
         cross-axis-alignment: center;
 
+        if !root.ai-quick-open : GhostIcon {
+            width: 24px; height: 23px; horizontal-stretch: 0;
+            glyph: @image-url("icons/spark.svg"); icon-size: 13px;
+            tint: root.ai-notice ? #61c9b2 : #8d9694;
+            clicked => { root.open-ai(); }
+        }
+        if root.ai-notice && !root.ai-quick-open && root.edge-w > 1120px : Text {
+            text: root.ai-has-confirm ? "Perlu persetujuan" : "Balasan AI";
+            color: #61c9b2; font-size: 10px;
+        }
         // LEFT: clickable daily work timer (workspace shortcut chips removed from top bar)
         lw := HorizontalLayout {
             height: 28px; spacing: 8px; cross-axis-alignment: center; horizontal-stretch: 0;
@@ -919,7 +1001,7 @@ export component IslandWindow inherits Window {
     }
 
     // Centered notch capsule ONLY for Mode 2 Expanded (alerts live inline inside the 28px bar!)
-    if root.mode == 2 : Rectangle {
+    if root.mode == 2 && !root.ai-quick-open : Rectangle {
         x: (parent.width - self.width) / 2; y: 0px;
         width: root.pill-w; height: parent.height;
         background: #070809;
@@ -975,7 +1057,7 @@ export component IslandWindow inherits Window {
                 GhostIcon {
                     glyph: @image-url("icons/spark.svg"); icon-size: 12px;
                     tint: root.ai-quick-open ? #61c9b2 : #9ea5a3;
-                    clicked => { root.ai-quick-open = !root.ai-quick-open; }
+                    clicked => { root.open-ai(); }
                 }
                 GhostIcon {
                     glyph: @image-url("icons/home.svg"); icon-size: 12px;
@@ -983,7 +1065,7 @@ export component IslandWindow inherits Window {
                 }
                 GhostIcon {
                     glyph: @image-url("icons/close.svg"); icon-size: 11px;
-                    clicked => { root.ai-quick-open = false; root.set-mode(0); }
+                    clicked => { root.set-mode(0); }
                 }
             }
 
@@ -1000,88 +1082,8 @@ export component IslandWindow inherits Window {
                 PerfCell { label: "GPU"; value: root.gpu-pct + "%"; ratio: root.gpu-pct / 100.0; pct: root.gpu-pct; accent: #f472b6; }
             }
 
-            // QUICK AI VIEW (inside Mode 2 panel when spark icon clicked)
-            if root.ai-quick-open : VerticalLayout {
-                vertical-stretch: 1; spacing: 8px;
-                HorizontalLayout {
-                    height: 30px; spacing: 6px; cross-axis-alignment: center;
-                    Rectangle {
-                        horizontal-stretch: 1; height: 30px; border-radius: 7px;
-                        background: #121617; border-width: 1px; border-color: qai-in.has-focus ? #61c9b2 : #202628;
-                        if root.ai-quick-input == "" : Text {
-                            x: 9px; width: parent.width - 18px; height: parent.height;
-                            text: "Tanya atau perintah Sorela AI…"; font-size: 11px; color: #8a9491;
-                            vertical-alignment: center;
-                        }
-                        qai-in := TextInput {
-                            x: 9px; y: 0px; width: parent.width - 18px; height: parent.height;
-                            text <=> root.ai-quick-input; font-size: 11px; color: #f2f5f4;
-                            single-line: true; vertical-alignment: center;
-                            init => { self.focus(); }
-                            accepted => {
-                                if (!root.ai-busy && root.ai-quick-input != "") {
-                                    root.ai-quick-send(root.ai-quick-input);
-                                }
-                            }
-                        }
-                    }
-                    SoftBtn {
-                        label: root.ai-busy ? "…" : "Kirim"; primary: true; height: 30px; fixed-w: 58px;
-                        clicked => {
-                            if (!root.ai-busy && root.ai-quick-input != "") {
-                                root.ai-quick-send(root.ai-quick-input);
-                            }
-                        }
-                    }
-                }
-                HorizontalLayout {
-                    height: 22px; spacing: 6px;
-                    for chip in ["Ringkas hari ini", "Mulai fokus", "Cek audio"] : SoftBtn {
-                        label: chip; subtle: true; height: 22px; text-size: 9.5px;
-                        clicked => { root.ai-quick-send(chip); }
-                    }
-                }
-                Rectangle {
-                    vertical-stretch: 1;
-                    min-height: 92px;
-                    max-height: 132px;
-                    border-radius: 8px; background: #101415;
-                    border-width: 1px; border-color: #1c2223; clip: true;
-                    VerticalLayout {
-                        x: 0px; y: 0px; width: parent.width; height: parent.height;
-                        padding-left: 9px; padding-right: 6px; padding-top: 7px; padding-bottom: 5px;
-                        spacing: 4px;
-                        Rectangle {
-                            vertical-stretch: 1; clip: true;
-                            ScrollView {
-                                x: 0px; y: 0px; width: parent.width; height: parent.height;
-                                VerticalLayout {
-                                    padding-right: 6px; padding-bottom: 6px; alignment: start;
-                                    Text {
-                                        text: root.ai-busy ? "Asisten AI sedang memproses perintah…" :
-                                            (root.ai-quick-reply == "" ? "Siap menjalankan perintah di Sorela." : root.ai-quick-reply);
-                                        font-size: 10.5px;
-                                        color: root.ai-busy ? #61c9b2 : #d4dad8;
-                                        wrap: word-wrap;
-                                    }
-                                }
-                            }
-                        }
-                        Rectangle { height: 1px; background: #1b2223; }
-                        HorizontalLayout {
-                            height: 20px;
-                            Rectangle { horizontal-stretch: 1; }
-                            SoftBtn {
-                                label: "Buka Obrolan Penuh →"; subtle: true; height: 20px; text-size: 9.5px;
-                                clicked => { root.ai-quick-open = false; root.open-main(13); }
-                            }
-                        }
-                    }
-                }
-            }
-
             // CASE A: Focus running AND Media session active
-            if !root.ai-quick-open && root.focus-running && root.show-media && root.media-has-session : VerticalLayout {
+            if root.focus-running && root.show-media && root.media-has-session : VerticalLayout {
                 vertical-stretch: 1; spacing: 9px; alignment: center;
                 HorizontalLayout {
                     height: 52px; spacing: 10px; cross-axis-alignment: center;
@@ -1157,7 +1159,7 @@ export component IslandWindow inherits Window {
             }
 
             // CASE B: Media active, Focus idle
-            if !root.ai-quick-open && !root.focus-running && root.show-media && root.media-has-session : VerticalLayout {
+            if !root.focus-running && root.show-media && root.media-has-session : VerticalLayout {
                 vertical-stretch: 1; spacing: 9px;
                 Rectangle {
                     height: 46px; width: parent.width; clip: true;
@@ -1237,7 +1239,7 @@ export component IslandWindow inherits Window {
             }
 
             // CASE C: No Media active (Focus timer + ambient + next task)
-            if !root.ai-quick-open && !(root.show-media && root.media-has-session) : VerticalLayout {
+            if !(root.show-media && root.media-has-session) : VerticalLayout {
                 vertical-stretch: 1; spacing: 10px; alignment: center;
                 HorizontalLayout {
                     height: 62px; cross-axis-alignment: center; spacing: 14px;
@@ -1370,5 +1372,75 @@ export component IslandWindow inherits Window {
                 }
             }
         }
+    }
+
+    chat-view := AiPanel {
+        x: (root.width - self.width) / 2;
+        y: root.bar-h;
+        width: root.ai-width;
+        height: root.ai-height - root.bar-h;
+        visible: root.ai-quick-open;
+        active: root.ai-quick-open;
+        scroll-position <=> root.ai-scroll-position;
+        session-title: root.ai-title;
+        inspector-open <=> root.ai-inspector-open;
+        history-open <=> root.ai-history-open;
+        cfg-allow-notes: root.ai-allow-notes;
+        cfg-allow-keylogs: root.ai-allow-keylogs;
+        wide: root.ai-wide;
+        open-settings => { root.ai-settings(); }
+        dismiss => { root.close-ai(); }
+        resize-panel => { root.ai-resize(); }
+        refresh-context => { root.ai-refresh-context(); }
+        active-session-id <=> root.ai-session-id;
+        agent-mode <=> root.ai-mode;
+        session-query <=> root.ai-session-query;
+        draft-prompt <=> root.ai-draft;
+        busy: root.ai-busy;
+        status-text: root.ai-status;
+        busy-elapsed: root.ai-busy-elapsed;
+        has-pending-confirm: root.ai-has-confirm;
+        pending-confirm-text: root.ai-confirm-text;
+        slash-open <=> root.ai-slash-open;
+        needs-key: root.ai-needs-key;
+        ctx-short-label: root.ai-ctx-short-label;
+        ctx-used-label: root.ai-ctx-used-label;
+        ctx-pct: root.ai-ctx-pct;
+        ctx-frac-sys: root.ai-ctx-frac-sys;
+        ctx-frac-mem: root.ai-ctx-frac-mem;
+        ctx-frac-msg: root.ai-ctx-frac-msg;
+        ctx-sys-label: root.ai-ctx-sys-label;
+        ctx-mem-label: root.ai-ctx-mem-label;
+        ctx-msg-label: root.ai-ctx-msg-label;
+        ctx-total-io-label: root.ai-ctx-total-io-label;
+        ctx-cache-label: root.ai-ctx-cache-label;
+        ctx-tool-label: root.ai-ctx-tool-label;
+        ctx-source-label: root.ai-ctx-source-label;
+        ctx-exact: root.ai-ctx-exact;
+        ctx-msg-count: root.ai-ctx-msg-count;
+        active-tool-count: root.ai-active-tool-count;
+        has-summary: root.ai-has-summary;
+        session-summary: root.ai-session-summary;
+        summary-saved-label: root.ai-summary-saved-label;
+        sessions: root.ai-sessions;
+        messages: root.ai-messages;
+        slash-cmds: root.ai-slash-cmds;
+        send-prompt(s) => { root.ai-send(s); }
+        stop-turn => { root.ai-stop(); }
+        set-mode(m) => { root.ai-set-mode(m); }
+        draft-changed(s) => { root.ai-draft-changed(s); }
+        run-slash(c) => { root.ai-run-slash(c); }
+        new-session => { root.ai-new-session(); }
+        select-session(id) => { root.ai-select-session(id); }
+        delete-session(id) => { root.ai-delete-session(id); }
+        pin-session(id) => { root.ai-pin-session(id); }
+        rename-session(id, t) => { root.ai-rename-session(id, t); }
+        session-query-changed(q) => { root.ai-session-query-changed(q); }
+        copy-message(s) => { root.ai-copy-message(s); }
+        regenerate-last => { root.ai-regenerate-last(); }
+        toggle-trace(id) => { root.ai-toggle-trace(id); }
+        compact-session => { root.ai-compact-session(); }
+        reset-summary => { root.ai-reset-summary(); }
+        approve-tool(ok) => { root.ai-approve-tool(ok); }
     }
 }

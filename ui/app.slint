@@ -3,7 +3,7 @@ import { WorkspacePanel, WsItem, WsMonitorItem, WsZone, RackApp } from "workspac
 import { AudioPanel, AudioOutput, AudioPresetItem, AppSessionItem } from "audio.slint";
 import { DiskPanel, DiskTreeRow, DiskTmLabel, DiskExtRow, DiskFileRow } from "disk.slint";
 import { KeylogPanel, KeylogAppRow, KeylogSessionItem, KeylogRawItem } from "keylog.slint";
-import { AiPanel, AiChatSession, AiChatMessage, AiSlashCmd } from "ai.slint";
+import { AiSettings, AiChatSession, AiChatMessage, AiSlashCmd } from "ai.slint";
 import { ToolsHubPanel } from "tools_hub.slint";
 import { AboutPanel } from "about.slint";
 import { WhatsAppPage } from "whatsapp.slint";
@@ -253,7 +253,7 @@ export component MainWindow inherits Window {
     icon: @image-url("brand.svg");
     preferred-width: 1110px; preferred-height: 742px; min-width: 940px; min-height: 644px;
     default-font-family: "Segoe UI Variable Text"; default-font-size: 13px;
-    property <bool> toast-blocked: root.popup != 0 || root.rich-note-open || root.att-preview-open || root.vault-modal-mode != 0 || (root.page == 11 && root.disk-modal-mode != 0) || (root.page == 13 && root.ai-inspector-open && root.width < 1280px);
+    property <bool> toast-blocked: root.popup != 0 || root.rich-note-open || root.att-preview-open || root.vault-modal-mode != 0 || (root.page == 11 && root.disk-modal-mode != 0) || root.ai-config-open;
     background: C.paper;
     in-out property <bool> sidebar-collapsed: false;
     in-out property <int> pc-cpu: 0;
@@ -597,15 +597,12 @@ export component MainWindow inherits Window {
     in-out property <int> ai-session-id: 0;
     in-out property <int> ai-mode: 0;
     in-out property <string> ai-session-query: "";
-    in-out property <int> ai-renaming-session-id: 0;
-    in-out property <string> ai-rename-draft: "";
     in-out property <string> ai-draft: "";
     in-out property <bool> ai-busy: false;
     in-out property <string> ai-status: "";
     in-out property <string> ai-busy-elapsed: "";
     in-out property <bool> ai-has-confirm: false;
     in-out property <string> ai-confirm-text: "";
-    in-out property <bool> ai-inspector-open: false;
     in-out property <bool> ai-slash-open: false;
     in-out property <bool> ai-needs-key: false;
     in-out property <string> ai-ctx-short-label: "0 / 128k · 0%";
@@ -647,10 +644,12 @@ export component MainWindow inherits Window {
     in-out property <bool> ai-cfg-busy: false;
     in-out property <string> ai-cfg-status: "";
     in-out property <bool> ai-cfg-error: false;
+    callback open-ai();
     callback ai-send(string);
     callback ai-stop();
     callback ai-set-mode(int);
     callback ai-draft-changed(string);
+    callback ai-refresh-context();
     callback ai-run-slash(string);
     callback ai-new-session();
     callback ai-select-session(int);
@@ -667,7 +666,7 @@ export component MainWindow inherits Window {
     callback ai-save-config();
     callback ai-test-config();
     callback ai-apply-preset(string);
-    callback ai-toggle-privacy(string);
+    callback ai-open-config();
     in-out property <int> audio-active-count;
     in-out property <bool> audio-all-muted;
     callback audio-toggle();
@@ -773,7 +772,7 @@ export component MainWindow inherits Window {
     callback lock-vault();
     callback toggle-draft-vault();
 
-    property <[string]> names: ["Ringkasan", "Tugas", "Fokus", "Catatan", "Pengingat", "Ruang Kerja", "", "", "Pengaturan", "Ruang Kerja", "Audio", "Ruang Disk", "Ketikan", "Asisten AI", "Alat", "Tentang & Donasi", "WhatsApp"];
+    property <[string]> names: ["Ringkasan", "Tugas", "Fokus", "Catatan", "Pengingat", "Ruang Kerja", "", "", "Pengaturan", "Ruang Kerja", "Audio", "Ruang Disk", "Ketikan", "", "Alat", "Tentang & Donasi", "WhatsApp"];
     property <[image]> icons: [
         @image-url("icons/home.svg"), @image-url("icons/tasks.svg"), @image-url("icons/focus.svg"),
         @image-url("icons/note.svg"), @image-url("icons/bell.svg"), @image-url("icons/windows.svg"),
@@ -807,6 +806,8 @@ export component MainWindow inherits Window {
     property <bool> tool-page: page == 5 || page == 10 || page == 11 || page == 12 || page == 14;
     property <bool> agenda-edit: edit-kind == 1 || edit-kind == 3 || edit-kind == 4;
     public function navigate(n: int) {
+        if (n == 13) { root.open-ai(); return; }
+        if (n != 8) { root.ai-config-open = false; }
         let target = n == 2 ? 0 : (n == 3 || n == 4) ? 1 : n == 9 ? 5 : n;
         root.whatsapp-page-active(target == 16);
         if (target != 16) { root.wa-forget-confirm = false; root.wa-permission-edit = false; root.wa-menu-open = false; }
@@ -918,27 +919,6 @@ export component MainWindow inherits Window {
                         clicked => { root.keylog-toggle(); }
                     }
                 }
-                if root.page == 13 : HorizontalLayout {
-                    spacing: 6px; cross-axis-alignment: center;
-                    Rectangle {
-                        height: 26px; border-radius: 5px;
-                        background: ai-hdr-t.has-hover ? C.hover : C.soft;
-                        border-width: 1px; border-color: ai-hdr-t.has-hover ? C.teal : C.line;
-                        width: min(190px, ai-hdr.preferred-width + 16px);
-                        clip: true;
-                        ai-hdr-t := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.ai-config-open = true; }
-                        }
-                        ai-hdr := Mono {
-                            x: 8px; y: 0px; width: parent.width - 16px; height: parent.height;
-                            text: root.ai-model;
-                            font-size: 10.5px; color: C.ink; vertical-alignment: center; overflow: elide;
-                        }
-                    }
-                    Btn { height: 26px; label: "Atur API"; clicked => { root.ai-config-open = true; } }
-                    Btn { height: 26px; primary: true; glyph: @image-url("icons/plus.svg"); label: "Obrolan Baru"; clicked => { root.ai-new-session(); } }
-                }
                 if root.agenda-page : Btn {
                     primary: true; height: 26px; glyph: @image-url("icons/plus.svg");
                     label: "Tambah";
@@ -985,11 +965,6 @@ export component MainWindow inherits Window {
                         page: 1; label: "Agenda"; selected: root.agenda-page ? 1 : root.page; glyph: root.icons[1];
                         count: root.task-count; compact: root.height < 690px; collapsed: root.sidebar-collapsed;
                         clicked(_) => { root.navigate(1); }
-                    }
-                    Nav {
-                        page: 13; label: "Asisten AI"; selected: root.page; glyph: root.icons[13];
-                        compact: root.height < 690px; collapsed: root.sidebar-collapsed;
-                        clicked(n) => { root.navigate(n); }
                     }
                     Nav {
                         page: 16; label: "WhatsApp"; selected: root.page; glyph: root.icons[16];
@@ -1165,7 +1140,7 @@ export component MainWindow inherits Window {
                             height: 54px; border-radius: 7px;
                             background: qai-t.has-hover ? C.pale : C.surface;
                             border-width: 1px; border-color: qai-t.has-hover ? C.teal : C.line;
-                            qai-t := TouchArea { mouse-cursor: pointer; clicked => { root.navigate(13); } }
+                            qai-t := TouchArea { mouse-cursor: pointer; clicked => { root.open-ai(); } }
                             HorizontalLayout {
                                 x: 12px; y: 0px; width: parent.width - 24px; height: parent.height;
                                 spacing: 9px; cross-axis-alignment: center;
@@ -1176,7 +1151,7 @@ export component MainWindow inherits Window {
                                 }
                                 VerticalLayout {
                                     horizontal-stretch: 1; alignment: center; spacing: 1px;
-                                    T { text: "Asisten AI · " + root.ai-model; font-size: 11px; font-weight: 650; color: C.ink; overflow: elide; }
+                                    T { text: "Tanya AI · Alt + Q"; font-size: 11px; font-weight: 650; color: C.ink; overflow: elide; }
                                     T { text: "Kelola tugas, audio & PC via chat"; font-size: 10px; color: C.muted; overflow: elide; }
                                 }
                                 Image { width: 12px; height: 12px; source: @image-url("icons/chevron-right.svg"); colorize: C.muted; }
@@ -1596,82 +1571,7 @@ export component MainWindow inherits Window {
                 pick-app(a) => { root.keylog-pick-app(a); }
             }
 
-            if root.page == 13 : AiPanel {
-                vertical-stretch: 1;
-                active-session-id <=> root.ai-session-id;
-                agent-mode <=> root.ai-mode;
-                session-query <=> root.ai-session-query;
-                renaming-session-id <=> root.ai-renaming-session-id;
-                rename-draft <=> root.ai-rename-draft;
-                draft-prompt <=> root.ai-draft;
-                busy: root.ai-busy;
-                status-text: root.ai-status;
-                busy-elapsed: root.ai-busy-elapsed;
-                has-pending-confirm: root.ai-has-confirm;
-                pending-confirm-text: root.ai-confirm-text;
-                inspector-open <=> root.ai-inspector-open;
-                slash-open <=> root.ai-slash-open;
-                needs-key: root.ai-needs-key;
-                ctx-short-label: root.ai-ctx-short-label;
-                ctx-used-label: root.ai-ctx-used-label;
-                ctx-pct: root.ai-ctx-pct;
-                ctx-frac-sys: root.ai-ctx-frac-sys;
-                ctx-frac-mem: root.ai-ctx-frac-mem;
-                ctx-frac-msg: root.ai-ctx-frac-msg;
-                ctx-sys-label: root.ai-ctx-sys-label;
-                ctx-mem-label: root.ai-ctx-mem-label;
-                ctx-msg-label: root.ai-ctx-msg-label;
-                ctx-total-io-label: root.ai-ctx-total-io-label;
-                ctx-cache-label: root.ai-ctx-cache-label;
-                ctx-tool-label: root.ai-ctx-tool-label;
-                ctx-source-label: root.ai-ctx-source-label;
-                ctx-exact: root.ai-ctx-exact;
-                ctx-msg-count: root.ai-ctx-msg-count;
-                active-tool-count: root.ai-active-tool-count;
-                has-summary: root.ai-has-summary;
-                session-summary: root.ai-session-summary;
-                summary-saved-label: root.ai-summary-saved-label;
-                sessions: root.ai-sessions;
-                messages: root.ai-messages;
-                slash-cmds: root.ai-slash-cmds;
-                config-open <=> root.ai-config-open;
-                cfg-provider <=> root.ai-provider;
-                cfg-endpoint <=> root.ai-endpoint;
-                cfg-model <=> root.ai-model;
-                cfg-api-key <=> root.ai-api-key;
-                cfg-system-prompt <=> root.ai-system-prompt;
-                cfg-context-window <=> root.ai-cfg-context-window;
-                cfg-context-auto-label: root.ai-cfg-context-auto-label;
-                cfg-temperature <=> root.ai-cfg-temperature;
-                cfg-max-steps <=> root.ai-cfg-max-steps;
-                cfg-allow-notes <=> root.ai-allow-notes;
-                cfg-allow-keylogs <=> root.ai-allow-keylogs;
-                cfg-confirm-destructive <=> root.ai-confirm-destructive;
-                cfg-busy: root.ai-cfg-busy;
-                cfg-test-status: root.ai-cfg-status;
-                cfg-test-error: root.ai-cfg-error;
-                send-prompt(s) => { root.ai-send(s); }
-                stop-turn => { root.ai-stop(); }
-                set-mode(m) => { root.ai-set-mode(m); }
-                draft-changed(s) => { root.ai-draft-changed(s); }
-                run-slash(c) => { root.ai-run-slash(c); }
-                new-session => { root.ai-new-session(); }
-                select-session(id) => { root.ai-select-session(id); }
-                delete-session(id) => { root.ai-delete-session(id); }
-                pin-session(id) => { root.ai-pin-session(id); }
-                rename-session(id, t) => { root.ai-rename-session(id, t); }
-                session-query-changed(q) => { root.ai-session-query-changed(q); }
-                copy-message(s) => { root.ai-copy-message(s); }
-                regenerate-last => { root.ai-regenerate-last(); }
-                toggle-trace(id) => { root.ai-toggle-trace(id); }
-                compact-session => { root.ai-compact-session(); }
-                reset-summary => { root.ai-reset-summary(); }
-                approve-tool(ok) => { root.ai-approve-tool(ok); }
-                save-config => { root.ai-save-config(); }
-                test-config => { root.ai-test-config(); }
-                apply-preset(p) => { root.ai-apply-preset(p); }
-                toggle-privacy(k) => { root.ai-toggle-privacy(k); }
-            }
+
 
             if root.page == 14 : ToolsHubPanel {
                 vertical-stretch: 1;
@@ -1714,6 +1614,21 @@ export component MainWindow inherits Window {
                         // Left column: System & Appearance
                         VerticalLayout {
                             horizontal-stretch: 1; spacing: 14px;
+                            SectionLabel { text: "ASISTEN AI"; }
+                            Panel {
+                                height: 78px;
+                                HorizontalLayout {
+                                    padding: 14px; spacing: 10px; cross-axis-alignment: center;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1; spacing: 4px;
+                                        T { text: "Koneksi, model dan privasi"; font-weight: 650; }
+                                        T { text: root.ai-provider-label + " · " + root.ai-model; color: C.muted; font-size: 11px; }
+                                    }
+                                    Btn { label: "Tanya AI"; quiet: true; clicked => { root.open-ai(); } }
+                                    Btn { label: "Atur AI"; clicked => { root.ai-open-config(); } }
+                                }
+                            }
+
                             VerticalLayout {
                                 spacing: 6px;
                                 SectionLabel { text: "WHATSAPP"; }
@@ -2455,4 +2370,27 @@ export component MainWindow inherits Window {
         cancel => { root.cancel-vault-modal(); }
     }
 
+
+    if root.page == 8 && root.ai-config-open : AiSettings {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        config-open <=> root.ai-config-open;
+        cfg-provider <=> root.ai-provider;
+        cfg-endpoint <=> root.ai-endpoint;
+        cfg-model <=> root.ai-model;
+        cfg-api-key <=> root.ai-api-key;
+        cfg-system-prompt <=> root.ai-system-prompt;
+        cfg-context-window <=> root.ai-cfg-context-window;
+        cfg-context-auto-label: root.ai-cfg-context-auto-label;
+        cfg-temperature <=> root.ai-cfg-temperature;
+        cfg-max-steps <=> root.ai-cfg-max-steps;
+        cfg-allow-notes <=> root.ai-allow-notes;
+        cfg-allow-keylogs <=> root.ai-allow-keylogs;
+        cfg-confirm-destructive <=> root.ai-confirm-destructive;
+        cfg-busy: root.ai-cfg-busy;
+        cfg-test-status: root.ai-cfg-status;
+        cfg-test-error: root.ai-cfg-error;
+        save-config => { root.ai-save-config(); }
+        test-config => { root.ai-test-config(); }
+        apply-preset(p) => { root.ai-apply-preset(p); }
+    }
 }

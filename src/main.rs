@@ -500,10 +500,12 @@ struct App {
     ai_expanded_msgs: std::collections::HashSet<i32>,
     ai_mode: i32,
     ai_session_query: String,
+    ai_session_drafts: std::collections::HashMap<i32, slint::SharedString>,
     ai_active_session: i32,
+    ai_notice_session: i32,
+    ai_session_scroll: std::collections::HashMap<i32, f32>,
     ai_pending_confirm: Option<PendingAiConfirm>,
     ai_test_rx: Option<std::sync::mpsc::Receiver<ai::AiEvent>>,
-    ai_from_island: bool,
     vault_key: Option<[u8; 32]>,
     vault_pending_save: bool,
     vault_pending_toggle: bool,
@@ -986,7 +988,103 @@ impl App {
         }
         Ok(())
     }
+
+    fn sync_island_chat(&self, ui: &MainWindow, island: &IslandWindow) {
+        macro_rules! sync {
+            ($get:ident, $set:ident) => {{
+                let value = ui.$get();
+                if island.$get() != value { island.$set(value); }
+            }};
+        }
+        let old_session = island.get_ai_session_id();
+        sync!(get_ai_session_id, set_ai_session_id);
+        sync!(get_ai_mode, set_ai_mode);
+        sync!(get_ai_session_query, set_ai_session_query);
+        sync!(get_ai_draft, set_ai_draft);
+        sync!(get_ai_busy, set_ai_busy);
+        sync!(get_ai_status, set_ai_status);
+        sync!(get_ai_busy_elapsed, set_ai_busy_elapsed);
+        sync!(get_ai_has_confirm, set_ai_has_confirm);
+        sync!(get_ai_confirm_text, set_ai_confirm_text);
+        sync!(get_ai_slash_open, set_ai_slash_open);
+        sync!(get_ai_needs_key, set_ai_needs_key);
+        sync!(get_ai_ctx_short_label, set_ai_ctx_short_label);
+        sync!(get_ai_ctx_used_label, set_ai_ctx_used_label);
+        sync!(get_ai_ctx_pct, set_ai_ctx_pct);
+        sync!(get_ai_ctx_frac_sys, set_ai_ctx_frac_sys);
+        sync!(get_ai_ctx_frac_mem, set_ai_ctx_frac_mem);
+        sync!(get_ai_ctx_frac_msg, set_ai_ctx_frac_msg);
+        sync!(get_ai_ctx_sys_label, set_ai_ctx_sys_label);
+        sync!(get_ai_ctx_mem_label, set_ai_ctx_mem_label);
+        sync!(get_ai_ctx_msg_label, set_ai_ctx_msg_label);
+        sync!(get_ai_ctx_total_io_label, set_ai_ctx_total_io_label);
+        sync!(get_ai_ctx_cache_label, set_ai_ctx_cache_label);
+        sync!(get_ai_ctx_tool_label, set_ai_ctx_tool_label);
+        sync!(get_ai_ctx_source_label, set_ai_ctx_source_label);
+        sync!(get_ai_ctx_exact, set_ai_ctx_exact);
+        sync!(get_ai_ctx_msg_count, set_ai_ctx_msg_count);
+        sync!(get_ai_active_tool_count, set_ai_active_tool_count);
+        sync!(get_ai_has_summary, set_ai_has_summary);
+        sync!(get_ai_session_summary, set_ai_session_summary);
+        sync!(get_ai_summary_saved_label, set_ai_summary_saved_label);
+        sync!(get_ai_sessions, set_ai_sessions);
+        sync!(get_ai_messages, set_ai_messages);
+        sync!(get_ai_slash_cmds, set_ai_slash_cmds);
+
+        let session = island.get_ai_session_id();
+        if old_session != session {
+            let position = self.ai_session_scroll.get(&session).copied();
+            island.invoke_restore_ai_scroll(position.unwrap_or_default(), position.is_none());
+        }
+        island.set_ai_allow_notes(self.prefs.ai.allow_notes);
+        island.set_ai_allow_keylogs(self.prefs.ai.allow_keylogs);
+        island.set_ai_dark(ui.get_dark_theme());
+    }
+
+    fn open_island_chat(&mut self, ui: &MainWindow) -> Result<()> {
+        let Some(isl) = self.island_ui.upgrade() else { return Ok(()); };
+        if !isl.get_ai_quick_open() {
+            self.island_open_fg = island::foreground_hwnd();
+            self.pause_wa_alert_slots();
+            self.close_wa_hover_state();
+            self.island_leave_at = None;
+            self.island_ai_had_focus = false;
+            self.island_ai_opened_at = Some(Instant::now());
+            if !self.prefs.island_enabled && !isl.window().is_visible() {
+                isl.show()?;
+            }
+            isl.set_ai_quick_open(true);
+            isl.set_mode(2);
+        }
+        if self.ai_notice_session > 0 && !ui.get_ai_busy() && self.db.ai_session(self.ai_notice_session)?.is_some() {
+            self.ai_active_session = self.ai_notice_session;
+        }
+        self.ai_notice_session = 0;
+        isl.set_ai_notice(false);
+        self.sync_ai_settings(ui);
+        self.sync_ai_view(ui)?;
+        self.sync_island(ui, true);
+        island::focus_island_window();
+        isl.invoke_focus_ai();
+        Ok(())
+    }
+
+    fn close_island_chat(&mut self, ui: &MainWindow, restore_focus: bool) {
+        let Some(isl) = self.island_ui.upgrade() else { return; };
+        let previous = std::mem::take(&mut self.island_open_fg);
+        self.island_ai_had_focus = false;
+        self.island_ai_opened_at = None;
+        isl.set_ai_quick_open(false);
+        isl.set_mode(0);
+        self.sync_island(ui, true);
+        if restore_focus {
+            island::restore_foreground(previous);
+        }
+    }
+
     fn sync_island(&mut self, ui: &MainWindow, force_geom: bool) {
+        let Some(isl) = self.island_ui.upgrade() else { return; };
+        let chat_open = isl.get_ai_quick_open();
         let island_on = self.prefs.island_enabled;
         self.media
             .set_enabled(island_on && self.prefs.island_show_media);
@@ -994,6 +1092,8 @@ impl App {
             .set_active(island_on || ui.window().is_visible());
         if !island_on {
             island::remove_appbar();
+        }
+        if !island_on && !chat_open {
             if self.island_last_geom.4 || force_geom {
                 self.close_wa_hover_state();
                 self.island_last_geom = (0, 0, -1, -1, false, false);
@@ -1004,9 +1104,7 @@ impl App {
             }
             return;
         }
-        let Some(isl) = self.island_ui.upgrade() else {
-            return;
-        };
+        if chat_open { self.sync_island_chat(ui, &isl); }
         let now = Instant::now();
         for slot in 0..self.island_alerts.len() {
             if self.island_alerts[slot].until.is_some_and(|t| now >= t) {
@@ -1022,6 +1120,7 @@ impl App {
                 }
             }
         }
+        #[cfg(not(feature = "ui-test"))]
         let alert_active = isl.get_alert_active() || isl.get_alert2_active();
         let focus_running = self.focus.running();
 
@@ -1158,7 +1257,7 @@ impl App {
         let bar_mode = 1; // Always full 28px bar (thin mode removed).
         let bar_h = island::bar_height_for_mode(bar_mode);
         isl.set_bar_mode(bar_mode);
-        island::sync_appbar(island_mon, true, bar_h);
+        island::sync_appbar(island_mon, island_on, bar_h);
         let edge_w = island::monitor_logical_width(island_mon);
         isl.set_edge_w(edge_w);
         let kl_gen = self.keylogger.generation();
@@ -1167,9 +1266,9 @@ impl App {
             self.poll_keylogger(&isl);
         }
         let visible =
-            !(self.prefs.island_hide_fullscreen && island::is_monitor_fullscreen(island_mon));
-        let mode_now = isl.get_mode();
-        let mut allow_focus = mode_now == 2 && isl.get_ai_quick_open();
+            chat_open || !(self.prefs.island_hide_fullscreen && island::is_monitor_fullscreen(island_mon));
+        #[allow(unused_mut)] // Only native Windows focus events can change this within the tick.
+        let mut allow_focus = chat_open;
         if !allow_focus {
             self.island_ai_had_focus = false;
             self.island_ai_opened_at = None;
@@ -1178,10 +1277,20 @@ impl App {
             self.island_ai_opened_at = Some(now);
         }
         self.island_allow_focus = allow_focus;
+        let chat_width = (if isl.get_ai_wide() { 820.0_f32 } else { 590.0_f32 }).min(edge_w);
+        let chat_height = (if isl.get_ai_wide() { 690.0_f32 } else { 548.0_f32 })
+            .min(island::monitor_logical_height(island_mon));
+        isl.set_ai_width(chat_width);
+        isl.set_ai_height(chat_height);
+        isl.set_ai_standalone(chat_open && !island_on);
         #[cfg(not(feature = "ui-test"))]
-        if visible && !alert_active {
+        if visible && (chat_open || !alert_active) {
             let cur_mode = isl.get_mode();
-            let inside = island::is_cursor_inside_island(island_mon, cur_mode, alert_active, bar_h);
+            let inside = if allow_focus {
+                island::is_cursor_in_logical_rect(island_mon, (edge_w - chat_width) / 2.0, 0.0, chat_width, chat_height)
+            } else {
+                island::is_cursor_inside_island(island_mon, cur_mode, alert_active, bar_h)
+            };
             let fg_now = island::foreground_hwnd();
             if allow_focus && island::is_island_foreground() {
                 self.island_ai_had_focus = true;
@@ -1196,7 +1305,7 @@ impl App {
                     .island_ai_opened_at
                     .is_some_and(|t| now.duration_since(t) < Duration::from_millis(250));
             let clicked_outside =
-                cur_mode == 2 && !inside && !just_opened && island::is_mouse_button_down();
+                (allow_focus || cur_mode == 2) && !inside && !just_opened && island::is_mouse_button_down();
             // Keep Quick AI chat open even when the mouse cursor isn't hovering over the Island.
             let keep_open = inside || allow_focus;
             if keep_open {
@@ -1210,7 +1319,7 @@ impl App {
             };
             if island::should_collapse_island(
                 cur_mode,
-                alert_active,
+                alert_active && !allow_focus,
                 keep_open,
                 clicked_outside,
                 fg_changed,
@@ -1238,7 +1347,14 @@ impl App {
         } else {
             None
         };
-        let (lw, lh, pill_x) = if mode == 2 {
+        if !island_on && !isl.get_ai_quick_open() {
+            let _ = island::sync_island_window(0, 468.0, 28.0, 28.0, 0, false, false, false, None);
+            self.island_last_geom = (0, 0, -1, -1, false, false);
+            return;
+        }
+        let (lw, lh, pill_x) = if isl.get_ai_quick_open() {
+            (chat_width, chat_height, None)
+        } else if mode == 2 {
             (island::EXPANDED_W, island::EXPANDED_H, None)
         } else if let Some(slot) = hover_slot {
             let pop_w = island::notif_hover_width(edge_w);
@@ -1250,7 +1366,8 @@ impl App {
         } else {
             (468.0, bar_h, None)
         };
-        let notch_alert = false; // Alerts render inline inside the 28px bar beside GPU.
+        let bar_h = if isl.get_ai_standalone() { 0.0 } else { bar_h };
+        let notch_alert = false; // Alerts render inline in the Island bar.
         let key = (
             lw as i32,
             lh as i32,
@@ -2595,10 +2712,7 @@ impl App {
             self.flush_keylogs(ui)?;
             self.sync_keylog_view(ui)?;
         }
-        if page == 13 {
-            self.sync_ai_settings(ui);
-            self.sync_ai_view(ui)?;
-        }
+        if page == 8 { self.sync_ai_settings(ui); }
         self.sync_island_lists();
         Ok(())
     }
@@ -4140,10 +4254,43 @@ impl App {
             ui.set_ai_confirm_destructive(self.prefs.ai.confirm_destructive);
         }
     }
+    fn ai_history(messages: &[store::AiMessageRow], cutoff: i32, limit: u32) -> (Vec<ai::HistoryTurn>, i64) {
+        let ctx_budget = ((limit as f64) * 0.65) as i64;
+        let mut selected: Vec<ai::HistoryTurn> = Vec::new();
+        let mut used_budget = 0i64;
+        for m in messages.iter().rev() {
+            if m.id <= cutoff {
+                break;
+            }
+            // Keep tool execution history embedded so the model never doubts prior completed actions!
+            let content = if m.role == "assistant" && !m.actions.trim().is_empty() {
+                format!(
+                    "{}\n[Riwayat tool dijalankan: {}]",
+                    m.content,
+                    m.actions.replace('\n', " | ")
+                )
+            } else {
+                m.content.clone()
+            };
+            let t = ai::estimate_tokens(&content) + 8;
+            if !selected.is_empty() && (used_budget + t > ctx_budget || selected.len() >= 40) {
+                break;
+            }
+            used_budget += t;
+            selected.push(ai::HistoryTurn {
+                role: m.role.clone(),
+                content,
+            });
+        }
+        selected.reverse();
+        (selected, used_budget)
+    }
+
     fn sync_ai_view(&mut self, ui: &MainWindow) -> Result<()> {
         let mut sessions = self.db.ai_sessions()?;
         if sessions.is_empty() {
             let sid = self.db.create_ai_session("Obrolan Baru")?;
+            self.db.set_ai_session_mode(sid, ai::MODE_ASK)?;
             self.ai_active_session = sid;
             sessions = self.db.ai_sessions()?;
         } else if !sessions.iter().any(|s| s.id == self.ai_active_session) {
@@ -4156,6 +4303,22 @@ impl App {
             .cloned()
             .unwrap_or_default();
         self.ai_mode = active_ses.mode.clamp(0, 2);
+        let previous = ui.get_ai_session_id();
+        if previous != sid {
+            if previous > 0 {
+                self.ai_session_drafts.insert(previous, ui.get_ai_draft());
+                if let Some(isl) = self.island_ui.upgrade()
+                    && isl.get_ai_session_id() == previous {
+                    self.ai_session_scroll.insert(previous, isl.get_ai_scroll_position());
+                }
+            }
+            let draft = self.ai_session_drafts.get(&sid).cloned().unwrap_or_default();
+            ui.set_ai_draft(draft.clone());
+            self.sync_ai_slash(ui, &draft);
+        }
+        if let Some(isl) = self.island_ui.upgrade() {
+            isl.set_ai_title(active_ses.title.as_str().into());
+        }
         ui.set_ai_session_id(sid);
         ui.set_ai_mode(self.ai_mode);
         ui.set_ai_active_tool_count(ai::sorela_tools_for_mode(self.ai_mode).len() as i32);
@@ -4202,18 +4365,9 @@ impl App {
             .map(|m| m.id)
             .unwrap_or(0);
 
-        let mut compacted_count = 0usize;
-        let mut active_msg_tokens = 0i64;
-        for m in &msgs {
-            if m.id <= active_ses.compacted_before_id {
-                compacted_count += 1;
-            } else {
-                active_msg_tokens += ai::estimate_tokens(&m.content);
-                if !m.actions.is_empty() {
-                    active_msg_tokens += ai::estimate_tokens(&m.actions) + 8;
-                }
-            }
-        }
+        let compacted_count = msgs.iter().filter(|m| m.id <= active_ses.compacted_before_id).count();
+        let limit = self.prefs.ai.effective_context_window();
+        let (_, active_msg_tokens) = Self::ai_history(&msgs, active_ses.compacted_before_id, limit);
 
         let msg_ui: Vec<AiChatMessage> = msgs
             .iter()
@@ -4244,15 +4398,7 @@ impl App {
                         .iter()
                         .map(|t| {
                             let mark = if t.ok { "✓" } else { "✗" };
-                            let args_part = if t.args.is_empty() || t.args == "{}" {
-                                String::new()
-                            } else {
-                                format!(" {}", t.args)
-                            };
-                            format!(
-                                "{mark} {}{}  ({} ms)\n   ↳ {}",
-                                t.name, args_part, t.ms, t.result
-                            )
+                            format!("{mark} {}  ({} ms)\n   ↳ {}", t.name, t.ms, t.result)
                         })
                         .collect::<Vec<_>>()
                         .join("\n");
@@ -4306,29 +4452,20 @@ impl App {
         let sys_tok =
             ai::estimate_tokens(&sys_plain) + ai::estimate_tool_schema_tokens(self.ai_mode);
         let mem_tok = ai::estimate_tokens(&active_ses.summary);
+        let draft = ui.get_ai_draft();
+        let draft_tokens = if draft.trim().is_empty() { 0 } else { ai::estimate_tokens(draft.trim()) + 8 };
+        let active_msg_tokens = active_msg_tokens + draft_tokens;
         let est_total = sys_tok + mem_tok + active_msg_tokens;
-        let limit = self.prefs.ai.effective_context_window() as i64;
-        let use_exact = active_ses.usage_exact && active_ses.last_prompt_tokens > 0;
-        let used = if use_exact {
-            active_ses.last_prompt_tokens.max(sys_tok + mem_tok)
-        } else {
-            est_total
-        };
+        let limit = i64::from(limit);
+        let used = est_total;
         let pct = ((used as f64 / limit.max(1) as f64) * 100.0)
-            .round()
-            .clamp(0.0, 100.0) as i32;
-        let scale = if est_total > 0 && use_exact {
-            used as f64 / est_total as f64
-        } else {
-            1.0
-        };
-        let frac_sys = ((sys_tok as f64 * scale) / limit.max(1) as f64).clamp(0.0, 1.0) as f32;
-        let frac_mem = ((mem_tok as f64 * scale) / limit.max(1) as f64).clamp(0.0, 1.0) as f32;
-        let frac_msg =
-            ((active_msg_tokens as f64 * scale) / limit.max(1) as f64).clamp(0.0, 1.0) as f32;
-        let prefix = if use_exact { "" } else { "~" };
+            .round().clamp(0.0, 100.0) as i32;
+        let fraction = |tokens| ((tokens as f64) / limit.max(used).max(1) as f64).clamp(0.0, 1.0) as f32;
+        let frac_sys = fraction(sys_tok);
+        let frac_mem = fraction(mem_tok);
+        let frac_msg = fraction(active_msg_tokens);
         let used_lbl = format!(
-            "{prefix}{} / {}",
+            "~{} / {}",
             ai::format_tokens(used),
             ai::format_tokens(limit)
         );
@@ -4351,8 +4488,12 @@ impl App {
         );
         ui.set_ai_ctx_cache_label(ai::format_tokens(active_ses.tokens_cached).into());
         ui.set_ai_ctx_tool_label(format!("{}x", active_ses.tool_calls).into());
-        ui.set_ai_ctx_exact(use_exact);
-        ui.set_ai_ctx_source_label(if use_exact { "API" } else { "est. ~" }.into());
+        ui.set_ai_ctx_exact(active_ses.usage_exact);
+        ui.set_ai_ctx_source_label(if active_ses.usage_exact && active_ses.last_prompt_tokens > 0 {
+            format!("Estimasi · API terakhir {}", ai::format_tokens(active_ses.last_prompt_tokens))
+        } else {
+            "Estimasi".into()
+        }.into());
         ui.set_ai_ctx_msg_count(msgs.len() as i32);
         ui.set_ai_has_summary(!active_ses.summary.trim().is_empty());
         ui.set_ai_session_summary(active_ses.summary.into());
@@ -4558,9 +4699,12 @@ impl App {
         &mut self,
         ui: &MainWindow,
         raw_prompt: &str,
-        from_island: bool,
     ) -> Result<()> {
         if self.ai_worker.is_some() || self.ai_compact_rx.is_some() {
+            return Ok(());
+        }
+        if ui.get_ai_needs_key() {
+            ui.set_ai_status("Buka Pengaturan AI untuk menyelesaikan konfigurasi.".into());
             return Ok(());
         }
         let prompt = raw_prompt.trim();
@@ -4569,16 +4713,13 @@ impl App {
         }
         ui.set_ai_slash_open(false);
         if prompt == "/compact" {
-            if !from_island {
-                ui.set_ai_draft("".into());
-            }
+            ui.set_ai_draft("".into());
             return self.start_ai_compact(ui);
         }
         if prompt == "/baru" {
-            if !from_island {
-                ui.set_ai_draft("".into());
-            }
+            ui.set_ai_draft("".into());
             let sid = self.db.create_ai_session("Obrolan Baru")?;
+            self.db.set_ai_session_mode(sid, ai::MODE_ASK)?;
             self.ai_active_session = sid;
             return self.sync_ai_view(ui);
         }
@@ -4605,45 +4746,12 @@ impl App {
             "",
             self.ai_mode,
         )?;
-        if from_island {
-            if let Some(isl) = self.island_ui.upgrade() {
-                isl.set_ai_quick_input("".into());
-                isl.set_ai_busy(true);
-            }
-        } else {
-            ui.set_ai_draft("".into());
-        }
+        ui.set_ai_draft("".into());
         self.sync_ai_view(ui)?;
 
         let all_msgs = self.db.ai_messages(sid)?;
-        let ctx_budget = ((self.prefs.ai.effective_context_window() as f64) * 0.65) as i64;
-        let mut selected: Vec<ai::HistoryTurn> = Vec::new();
-        let mut used_budget = 0i64;
-        for m in all_msgs.iter().rev() {
-            if m.id <= ses.compacted_before_id {
-                break;
-            }
-            // Keep tool execution history embedded so the model never doubts prior completed actions!
-            let content = if m.role == "assistant" && !m.actions.trim().is_empty() {
-                format!(
-                    "{}\n[Riwayat tool dijalankan: {}]",
-                    m.content,
-                    m.actions.replace('\n', " | ")
-                )
-            } else {
-                m.content.clone()
-            };
-            let t = ai::estimate_tokens(&content) + 8;
-            if !selected.is_empty() && (used_budget + t > ctx_budget || selected.len() >= 40) {
-                break;
-            }
-            used_budget += t;
-            selected.push(ai::HistoryTurn {
-                role: m.role.clone(),
-                content,
-            });
-        }
-        selected.reverse();
+        let (selected, _) = Self::ai_history(&all_msgs, ses.compacted_before_id, self.prefs.ai.effective_context_window());
+
 
         let ctx = self.build_ai_context();
         let sys_prompt =
@@ -4654,7 +4762,6 @@ impl App {
         self.ai_turn_session = sid;
         self.ai_turn_mode = self.ai_mode;
         self.ai_pending_confirm = None;
-        self.ai_from_island = from_island;
         ui.set_ai_has_confirm(false);
         ui.set_ai_confirm_text("".into());
         ui.set_ai_busy(true);
@@ -4775,11 +4882,13 @@ impl App {
                         self.ai_pending_confirm = Some(PendingAiConfirm { name, args });
                         ui.set_ai_has_confirm(true);
                         ui.set_ai_confirm_text(warn.into());
-                        if self.ai_from_island {
-                            ui.invoke_navigate(13);
-                            let _ = ui.show();
-                            ui.window().set_minimized(false);
-                            native::front();
+                        if let Some(isl) = self.island_ui.upgrade() {
+                            isl.set_ai_inspector_open(false);
+                            isl.set_ai_history_open(false);
+                            if !isl.get_ai_quick_open() {
+                                self.ai_notice_session = self.ai_turn_session;
+                                isl.set_ai_notice(true);
+                            }
                         }
                         break;
                     }
@@ -4919,13 +5028,11 @@ impl App {
         ui.set_ai_has_confirm(false);
         ui.set_ai_confirm_text("".into());
         self.sync_ai_view(ui)?;
-        if self.ai_from_island
-            && let Some(isl) = self.island_ui.upgrade()
-        {
-            isl.set_ai_busy(false);
-            isl.set_ai_quick_reply(reply.into());
+        if sid > 0 && let Some(isl) = self.island_ui.upgrade()
+            && !isl.get_ai_quick_open() {
+            self.ai_notice_session = sid;
+            isl.set_ai_notice(true);
         }
-        self.ai_from_island = false;
         self.sync_island(ui, false);
         Ok(())
     }
@@ -4936,6 +5043,7 @@ impl App {
         ui.set_ai_has_confirm(false);
         ui.set_ai_confirm_text("".into());
         let t0 = Instant::now();
+        let approved = approved && self.ai_worker.is_some() && self.ai_turn_session == self.ai_active_session;
         let (output_json, summary_pill) = if approved {
             self.execute_ai_tool(ui, &pending.name, &pending.args)
         } else {
@@ -4978,7 +5086,7 @@ impl App {
             let prompt = prev.content.clone();
             self.db.delete_ai_message(last.id)?;
             self.db.delete_ai_message(prev.id)?;
-            return self.start_ai_turn(ui, &prompt, false);
+            return self.start_ai_turn(ui, &prompt);
         }
         Ok(())
     }
@@ -5869,31 +5977,10 @@ impl App {
             native::front();
         }
         if flags & native::AI_CHAT != 0 {
-            if let Some(isl) = self.island_ui.upgrade() {
-                if isl.get_mode() == 2 && isl.get_ai_quick_open() {
-                    isl.set_ai_quick_open(false);
-                    isl.set_mode(0);
-                    self.island_open_fg = 0;
-                    self.island_ai_had_focus = false;
-                    self.island_ai_opened_at = None;
-                    self.sync_island(ui, true);
-                } else if self.prefs.island_enabled {
-                    // Pause sticky WhatsApp notifications instead of discarding them when opening Quick AI.
-                    self.pause_wa_alert_slots();
-                    for slot in 0..self.island_alerts.len() {
-                        if self.island_alerts[slot].kind != 0 {
-                            self.clear_island_alert_slot(slot);
-                        }
-                    }
-                    isl.set_ai_quick_open(true);
-                    isl.set_mode(2);
-                    self.island_leave_at = None;
-                    self.island_ai_had_focus = false;
-                    self.island_ai_opened_at = Some(Instant::now());
-                    self.island_open_fg = island::foreground_hwnd();
-                    self.sync_island(ui, true);
-                    island::focus_island_window();
-                }
+            if self.island_ui.upgrade().is_some_and(|isl| isl.get_ai_quick_open()) {
+                self.close_island_chat(ui, true);
+            } else {
+                self.open_island_chat(ui)?;
             }
         }
         let now = Instant::now();
@@ -6323,10 +6410,12 @@ fn start() -> Result<()> {
         ai_expanded_msgs: std::collections::HashSet::new(),
         ai_mode: ai::MODE_AGENT,
         ai_session_query: String::new(),
+        ai_session_drafts: Default::default(),
         ai_active_session: 0,
+        ai_notice_session: 0,
+        ai_session_scroll: Default::default(),
         ai_pending_confirm: None,
         ai_test_rx: None,
-        ai_from_island: false,
         vault_key: None,
         vault_pending_save: false,
         vault_pending_toggle: false,
@@ -7657,7 +7746,7 @@ fn start() -> Result<()> {
         app.sync_keylog_view(ui)
     });
     bind!(on_ai_send, |prompt| |app, ui| {
-        app.start_ai_turn(ui, &prompt, false)
+        app.start_ai_turn(ui, &prompt)
     });
     bind!(on_ai_stop, || |app, ui| {
         let was_active = app.ai_worker.is_some();
@@ -7706,9 +7795,6 @@ fn start() -> Result<()> {
         ui.set_ai_busy_elapsed("".into());
         ui.set_ai_status("".into());
         ui.set_ai_has_confirm(false);
-        if let Some(isl) = app.island_ui.upgrade() {
-            isl.set_ai_busy(false);
-        }
         Ok(())
     });
     bind!(on_ai_set_mode, |mode| |app, ui| {
@@ -7727,11 +7813,14 @@ fn start() -> Result<()> {
         }
         app.sync_ai_view(ui)
     });
+    bind!(on_ai_refresh_context, || |app, ui| app.sync_ai_view(ui));
     bind!(on_ai_draft_changed, |text| |app, ui| {
+        ui.set_ai_draft(text.clone());
         app.sync_ai_slash(ui, &text);
         Ok(())
     });
     bind!(on_ai_run_slash, |cmd| |app, ui| {
+        if ui.get_ai_busy() { return Ok(()); }
         ui.set_ai_slash_open(false);
         match cmd.as_str() {
             "/compact" => {
@@ -7741,6 +7830,7 @@ fn start() -> Result<()> {
             "/baru" => {
                 ui.set_ai_draft("".into());
                 let sid = app.db.create_ai_session("Obrolan Baru")?;
+                app.db.set_ai_session_mode(sid, ai::MODE_ASK)?;
                 app.ai_active_session = sid;
                 app.sync_ai_view(ui)
             }
@@ -7749,7 +7839,6 @@ fn start() -> Result<()> {
                 app.start_ai_turn(
                     ui,
                     "Ringkas tugas, pengingat, dan waktu kerja saya hari ini.",
-                    false,
                 )
             }
             "/fokus" => {
@@ -7757,7 +7846,6 @@ fn start() -> Result<()> {
                 app.start_ai_turn(
                     ui,
                     "Mulai waktu kerja fokus dan nyalakan suara latar hujan volume 40%.",
-                    false,
                 )
             }
             "/audio" => {
@@ -7765,7 +7853,6 @@ fn start() -> Result<()> {
                 app.start_ai_turn(
                     ui,
                     "Cek status Router Audio, output aktif, dan aplikasi yang sedang bersuara.",
-                    false,
                 )
             }
             "/disk" => {
@@ -7773,7 +7860,6 @@ fn start() -> Result<()> {
                 app.start_ai_turn(
                     ui,
                     "Periksa performa PC saat ini dan ringkasan Ruang Disk terakhir.",
-                    false,
                 )
             }
             "/ketikan" => {
@@ -7781,7 +7867,6 @@ fn start() -> Result<()> {
                 app.start_ai_turn(
                     ui,
                     "Tampilkan statistik ketikan hari ini dari SQLite.",
-                    false,
                 )
             }
             "/tugas" => {
@@ -7792,20 +7877,31 @@ fn start() -> Result<()> {
         }
     });
     bind!(on_ai_new_session, || |app, ui| {
+        if ui.get_ai_busy() { return Ok(()); }
         let sid = app.db.create_ai_session("Obrolan Baru")?;
+        app.db.set_ai_session_mode(sid, ai::MODE_ASK)?;
         app.ai_active_session = sid;
         app.sync_ai_view(ui)
     });
     bind!(on_ai_select_session, |sid| |app, ui| {
+        if ui.get_ai_busy() || app.db.ai_session(sid)?.is_none() { return Ok(()); }
         app.ai_active_session = sid;
         app.sync_ai_view(ui)
     });
     bind!(on_ai_delete_session, |sid| |app, ui| {
+        if ui.get_ai_busy() { return Ok(()); }
         app.db.delete_ai_session(sid)?;
+        if app.ai_notice_session == sid {
+            app.ai_notice_session = 0;
+            if let Some(isl) = app.island_ui.upgrade() { isl.set_ai_notice(false); }
+        }
         if app.ai_active_session == sid {
             app.ai_active_session = 0;
         }
-        app.sync_ai_view(ui)
+        app.sync_ai_view(ui)?;
+        app.ai_session_drafts.remove(&sid);
+        app.ai_session_scroll.remove(&sid);
+        Ok(())
     });
     bind!(on_ai_pin_session, |sid| |app, ui| {
         if let Some(ses) = app.db.ai_session(sid)? {
@@ -7818,6 +7914,7 @@ fn start() -> Result<()> {
         app.sync_ai_view(ui)
     });
     bind!(on_ai_session_query_changed, |q| |app, ui| {
+        ui.set_ai_session_query(q.clone());
         app.ai_session_query = q.to_string();
         app.sync_ai_view(ui)
     });
@@ -7851,6 +7948,12 @@ fn start() -> Result<()> {
     });
     bind!(on_ai_approve_tool, |ok| |app, ui| {
         app.resolve_pending_ai_tool(ui, ok)
+    });
+    bind!(on_ai_open_config, || |app, ui| {
+        ui.set_ai_config_open(false);
+        app.sync_ai_settings(ui);
+        ui.set_ai_config_open(true);
+        Ok(())
     });
     bind!(on_ai_apply_preset, |preset| |app, ui| {
         let (prov, ep, model) = match preset.as_str() {
@@ -7977,19 +8080,6 @@ fn start() -> Result<()> {
         ui.set_ai_cfg_error(false);
         ui.set_ai_cfg_status("Menguji koneksi ke endpoint…".into());
         app.ai_test_rx = Some(ai::spawn_test_connection(opts));
-        Ok(())
-    });
-    bind!(on_ai_toggle_privacy, |which| |app, ui| {
-        let mut prefs = app.prefs.clone();
-        match which.as_str() {
-            "notes" => prefs.ai.allow_notes = !prefs.ai.allow_notes,
-            "keylogs" => prefs.ai.allow_keylogs = !prefs.ai.allow_keylogs,
-            "confirm" => prefs.ai.confirm_destructive = !prefs.ai.confirm_destructive,
-            _ => {}
-        }
-        prefs.write(&app.dir)?;
-        app.prefs = prefs;
-        app.sync_ai_settings(ui);
         Ok(())
     });
     bind!(on_keylog_copy_text, |txt| |app, ui| {
@@ -8969,15 +9059,86 @@ fn start() -> Result<()> {
             })
         });
     }
+
+    bind!(on_open_ai, || |app, ui| app.open_island_chat(ui));
     {
-        let state = state.clone();
         let weak = ui.as_weak();
-        island_ui.on_ai_quick_send(move |prompt| {
-            with_app(&state, &weak, |app, ui| {
-                app.start_ai_turn(ui, &prompt, true)
-            })
+        let state = state.clone();
+        island_ui.on_open_ai(move || with_app(&state, &weak, |app, ui| app.open_island_chat(ui)));
+    }
+    {
+        let weak = ui.as_weak();
+        let state = state.clone();
+        island_ui.on_close_ai(move || with_app(&state, &weak, |app, ui| {
+            app.close_island_chat(ui, true);
+            Ok(())
+        }));
+    }
+    {
+        let weak = ui.as_weak();
+        let state = state.clone();
+        island_ui.on_ai_settings(move || with_app(&state, &weak, |app, ui| {
+            app.close_island_chat(ui, false);
+            app.sync_ai_settings(ui);
+            ui.invoke_navigate(8);
+            ui.set_ai_config_open(true);
+            ui.show()?;
+            ui.window().set_minimized(false);
+            native::front();
+            Ok(())
+        }));
+    }
+    {
+        let weak = ui.as_weak();
+        let state = state.clone();
+        let isl = island_ui.as_weak();
+        island_ui.on_ai_resize(move || with_app(&state, &weak, |app, ui| {
+            if let Some(isl) = isl.upgrade() {
+                isl.set_ai_wide(!isl.get_ai_wide());
+                app.sync_island(ui, true);
+            }
+            Ok(())
+        }));
+    }
+    // Both windows share one set of chat actions and the same conversation state.
+    macro_rules! forward_chat {
+        ($on:ident, $invoke:ident $(, $arg:ident)*) => {{
+            let weak = ui.as_weak();
+            island_ui.$on(move |$($arg),*| {
+                if let Some(ui) = weak.upgrade() { ui.$invoke($($arg),*); }
+            });
+        }};
+    }
+    {
+        let weak = ui.as_weak();
+        island_ui.on_ai_send(move |value| {
+            if let Some(ui) = weak.upgrade() {
+                let prompt = value.trim();
+                if App::ai_slash_catalog().iter().any(|(name, _, _)| *name == prompt) {
+                    ui.invoke_ai_run_slash(prompt.into());
+                } else {
+                    ui.invoke_ai_send(value);
+                }
+            }
         });
     }
+    forward_chat!(on_ai_stop, invoke_ai_stop);
+    forward_chat!(on_ai_set_mode, invoke_ai_set_mode, value);
+    forward_chat!(on_ai_draft_changed, invoke_ai_draft_changed, value);
+    forward_chat!(on_ai_refresh_context, invoke_ai_refresh_context);
+    forward_chat!(on_ai_run_slash, invoke_ai_run_slash, value);
+    forward_chat!(on_ai_new_session, invoke_ai_new_session);
+    forward_chat!(on_ai_select_session, invoke_ai_select_session, value);
+    forward_chat!(on_ai_delete_session, invoke_ai_delete_session, value);
+    forward_chat!(on_ai_pin_session, invoke_ai_pin_session, value);
+    forward_chat!(on_ai_rename_session, invoke_ai_rename_session, id, title);
+    forward_chat!(on_ai_session_query_changed, invoke_ai_session_query_changed, value);
+    forward_chat!(on_ai_copy_message, invoke_ai_copy_message, value);
+    forward_chat!(on_ai_regenerate_last, invoke_ai_regenerate_last);
+    forward_chat!(on_ai_toggle_trace, invoke_ai_toggle_trace, value);
+    forward_chat!(on_ai_compact_session, invoke_ai_compact_session);
+    forward_chat!(on_ai_reset_summary, invoke_ai_reset_summary);
+    forward_chat!(on_ai_approve_tool, invoke_ai_approve_tool, value);
     {
         let state = state.clone();
         let weak = ui.as_weak();

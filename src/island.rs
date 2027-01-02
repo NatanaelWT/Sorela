@@ -256,6 +256,10 @@ pub fn is_cursor_in_center_edge(work: Area, px: i32, py: i32, dpi_scale: f32) ->
 }
 
 #[cfg(feature = "ui-test")]
+pub fn monitor_logical_height(_monitor_index: i32) -> f32 { 720.0 }
+#[cfg(feature = "ui-test")]
+pub fn restore_foreground(_hwnd: usize) {}
+#[cfg(feature = "ui-test")]
 pub fn monitor_logical_width(_monitor_index: i32) -> f32 {
     1280.0
 }
@@ -744,6 +748,21 @@ mod win {
         }
     }
 
+    pub fn monitor_logical_height(monitor_index: i32) -> f32 {
+        let Some((_, work, full)) = monitor_info(monitor_index) else { return 540.0; };
+        let hwnd = island_hwnd();
+        let dpi = unsafe { if hwnd.is_null() { GetDpiForSystem() } else { GetDpiForWindow(hwnd) } };
+        let scale = dpi.max(96) as f32 / 96.0;
+        ((work.y + work.h - full.y) as f32 / scale - 8.0).max(28.0)
+    }
+
+    pub fn restore_foreground(hwnd: usize) {
+        let hwnd = hwnd as HWND;
+        if !hwnd.is_null() && hwnd != island_hwnd() {
+            unsafe { SetForegroundWindow(hwnd); }
+        }
+    }
+
     pub fn monitor_logical_width(monitor_index: i32) -> f32 {
         let Some((_, _, full)) = monitor_info(monitor_index) else {
             return 1280.0;
@@ -1152,7 +1171,7 @@ mod win {
 pub use win::{
     focus_island_window, foreground_hwnd, initial_island_pos, is_cursor_in_logical_rect,
     is_cursor_inside_island, is_island_foreground, is_monitor_fullscreen, is_mouse_button_down,
-    monitor_logical_width, remove_appbar, reset_appbar_cache, sync_appbar, sync_island_window,
+    monitor_logical_height, monitor_logical_width, remove_appbar, restore_foreground, reset_appbar_cache, sync_appbar, sync_island_window,
     verify_island_window,
 };
 

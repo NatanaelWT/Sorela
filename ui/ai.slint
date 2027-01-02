@@ -167,33 +167,33 @@ export component AiPanel inherits Rectangle {
     in-out property <[AiSlashCmd]> slash-cmds;
 
     // Config & Privacy properties
-    in-out property <bool> config-open: false;
-    in-out property <int> cfg-provider: 0; // 0=OpenAI/Custom, 1=Gemini, 2=Claude
-    in-out property <string> cfg-endpoint: "";
-    in-out property <string> cfg-model: "";
-    in-out property <string> cfg-api-key: "";
-    in-out property <string> cfg-system-prompt: "";
-    in-out property <string> cfg-context-window: "0";
-    in-out property <string> cfg-context-auto-label: "Auto: 128k";
-    in-out property <string> cfg-temperature: "0.4";
-    in-out property <string> cfg-max-steps: "10";
-    in-out property <bool> cfg-allow-notes: true;
-    in-out property <bool> cfg-allow-keylogs: false;
-    in-out property <bool> cfg-confirm-destructive: true;
-    in-out property <bool> cfg-busy: false;
-    in-out property <string> cfg-test-status: "";
-    in-out property <bool> cfg-test-error: false;
-    property <bool> show-secret: false;
-    property <bool> show-advanced-cfg: false;
+    in property <bool> cfg-allow-notes;
+    in property <bool> cfg-allow-keylogs;
+    in property <bool> wide;
+    in property <bool> active;
+    in-out property <bool> history-open;
+    in-out property <length> scroll-position;
+    property <bool> follow-latest: true;
+    public function restore-scroll(position: length, follow: bool) {
+        root.follow-latest = follow;
+        thread.content-y = follow ? min(0px, thread.visible-height - thread.content-height) : position;
+    }
+    property <int> confirm-delete-id;
+    in property <string> session-title;
+    callback open-settings();
+    callback dismiss();
+    callback resize-panel();
+    callback refresh-context();
+    public function focus-composer() { comp-in.focus(); }
+    changed active => { if (root.active) { root.focus-composer(); } }
+    changed history-open => { root.confirm-delete-id = 0; if (!root.history-open) { root.focus-composer(); } }
+    changed inspector-open => {
+        if (root.inspector-open) { root.refresh-context(); }
+        else { root.focus-composer(); }
+    }
+
     property <bool> show-tech-details: false;
 
-    // Deterministic responsive 3-pane layout; right drawer overlays below 1060px so chat never clips or overlaps.
-    property <length> pane-gap: 12px;
-    property <length> rail-w: root.width < 920px ? 184px : (root.width < 1100px ? 208px : 238px);
-    property <bool> insp-overlay: root.width < 1060px;
-    property <length> insp-w: root.inspector-open ? min(root.insp-overlay ? 296px : 268px, max(228px, root.width - 48px)) : 0px;
-    property <length> center-x: root.rail-w + root.pane-gap;
-    property <length> center-w: max(280px, root.width - root.center-x - (root.inspector-open && !root.insp-overlay ? root.insp-w + root.pane-gap : 0px));
     property <color> ctx-color: root.ctx-pct >= 85 ? C.coral : (root.ctx-pct >= 60 ? C.amber : C.teal);
 
     callback send-prompt(string);
@@ -213,14 +213,50 @@ export component AiPanel inherits Rectangle {
     callback compact-session();
     callback reset-summary();
     callback approve-tool(bool);
-    callback save-config();
-    callback test-config();
-    callback apply-preset(string);
-    callback toggle-privacy(string);
+    function escape-panel() {
+        if (root.confirm-delete-id > 0) { root.confirm-delete-id = 0; }
+        else if (root.slash-open) { root.draft-prompt = ""; root.draft-changed(""); }
+        else if (root.inspector-open) { root.inspector-open = false; }
+        else if (root.history-open) { root.history-open = false; }
+        else { root.dismiss(); }
+    }
+    FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) { root.escape-panel(); return accept; }
+            return reject;
+        }
+    }
+    Panel {
+        x: 0px; y: 0px; width: parent.width; height: 44px;
+        HorizontalLayout {
+            padding-left: 8px; padding-right: 8px; spacing: 4px; cross-axis-alignment: center;
+            Btn {
+                label: root.history-open || root.inspector-open ? "Kembali" : "Riwayat";
+                quiet: true; height: 28px;
+                clicked => {
+                    if (root.inspector-open) { root.inspector-open = false; }
+                    else { root.history-open = !root.history-open; }
+                }
+            }
+            T {
+                horizontal-stretch: 1; font-weight: 650; overflow: elide;
+                text: root.history-open ? "Riwayat obrolan" : (root.inspector-open ? "Konteks" : root.session-title);
+            }
+            Btn {
+                label: "Baru"; height: 28px; enabled: !root.busy;
+                clicked => { root.new-session(); root.history-open = false; root.inspector-open = false; }
+            }
+            Btn {
+                label: root.wide ? "Kecilkan" : "Perlebar"; quiet: true; height: 28px;
+                clicked => { root.resize-panel(); }
+            }
+            IconAction { glyph: @image-url("icons/close.svg"); clicked => { root.dismiss(); } }
+        }
+    }
 
     // ─── LEFT RAIL: Searchable, pinnable, renamable session history ───
-    Panel {
-        x: 0px; y: 0px; width: root.rail-w; height: parent.height; clip: true;
+    if root.history-open : Panel {
+        x: 0px; y: 44px; width: parent.width; height: parent.height - 44px; clip: true;
         VerticalLayout {
             padding: 10px; spacing: 8px;
 
@@ -322,7 +358,7 @@ export component AiPanel inherits Rectangle {
                     border-color: root.active-session-id == ses.id ? C.teal : transparent;
                     st-t := TouchArea {
                         mouse-cursor: pointer;
-                        clicked => { root.select-session(ses.id); }
+                        clicked => { root.select-session(ses.id); if (!root.busy) { root.history-open = false; } }
                     }
                     if root.active-session-id == ses.id : Rectangle {
                         x: 0px; y: 12px; width: 3px; height: parent.height - 24px;
@@ -362,7 +398,7 @@ export component AiPanel inherits Rectangle {
                                     width: 18px; height: 18px;
                                     glyph: @image-url("icons/close.svg");
                                     danger: true;
-                                    clicked => { root.delete-session(ses.id); }
+                                    clicked => { root.confirm-delete-id = ses.id; }
                                 }
                             }
                         }
@@ -384,7 +420,8 @@ export component AiPanel inherits Rectangle {
 
     // ─── CENTER WORKSPACE: Full deterministic width, editorial thread & unified composer ───
     Panel {
-        x: root.center-x; y: 0px; width: root.center-w; height: parent.height; clip: true;
+        visible: !root.history-open && !root.inspector-open;
+        x: 0px; y: 44px; width: parent.width; height: parent.height - 44px; clip: true;
 
         VerticalLayout {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
@@ -398,10 +435,10 @@ export component AiPanel inherits Rectangle {
                     x: 12px; y: 0px; width: parent.width - 18px; height: parent.height;
                     spacing: 10px; cross-axis-alignment: center;
                     T {
-                        text: "API Key belum diisi. Isi API Key atau gunakan endpoint Ollama lokal di Atur API.";
+                        text: "Selesaikan konfigurasi AI untuk mulai mengobrol.";
                         font-size: 11px; color: C.amber-fg; horizontal-stretch: 1; overflow: elide;
                     }
-                    Btn { height: 24px; accent: true; label: "Atur API"; clicked => { root.config-open = true; } }
+                    Btn { height: 24px; accent: true; label: "Buka Pengaturan AI"; clicked => { root.open-settings(); } }
                 }
             }
 
@@ -432,7 +469,7 @@ export component AiPanel inherits Rectangle {
                     width: min(620px, parent.width - 24px);
                     height: parent.height;
                     alignment: center;
-                    spacing: 18px;
+                    spacing: 10px;
 
                     // Badge + Heading + Mode indicator
                     VerticalLayout {
@@ -484,9 +521,9 @@ export component AiPanel inherits Rectangle {
                             StarterCard {
                                 horizontal-stretch: 1;
                                 glyph: @image-url("icons/focus.svg");
-                                title: "Siapkan mode kerja";
-                                detail: "Mulai timer & suara latar hujan";
-                                clicked => { root.send-prompt("Mulai waktu kerja fokus dan nyalakan suara latar hujan volume 40%."); }
+                                title: "Susun sesi fokus";
+                                detail: "Rencanakan kegiatan berikutnya";
+                                clicked => { root.send-prompt("Susun rencana sesi fokus selama 25 menit."); }
                             }
                         }
                         HorizontalLayout {
@@ -511,8 +548,20 @@ export component AiPanel inherits Rectangle {
             }
 
             // ── CONVERSATION THREAD (Editorial Codex/Antigravity layout) ──
-            if root.messages.length > 0 : ListView {
-                vertical-stretch: 1;
+            thread := ListView {
+                content-y <=> root.scroll-position;
+                scrolled => {
+                    root.follow-latest = self.content-y <= min(0px, self.visible-height - self.content-height) + 16px;
+                }
+                changed content-height => {
+                    if (root.follow-latest) {
+                        self.content-y = min(0px, self.visible-height - self.content-height);
+                    }
+                }
+                visible: root.messages.length > 0;
+                vertical-stretch: root.messages.length > 0 ? 1 : 0;
+                min-height: 0px;
+                preferred-height: 0px;
                 for m in root.messages : msg-row := VerticalLayout {
                     property <length> col-w: min(860px, self.width - 8px);
                     padding-top: 5px; padding-bottom: 5px; spacing: 0px;
@@ -580,7 +629,7 @@ export component AiPanel inherits Rectangle {
                                         Image { width: 10px; height: 10px; source: @image-url("icons/spark.svg"); colorize: C.teal; }
                                     }
                                     T {
-                                        text: m.model-label == "" ? "Asisten Sorela" : m.model-label;
+                                        text: "Sorela";
                                         font-size: 11px; font-weight: 650; color: C.ink;
                                     }
                                     Mono {
@@ -677,19 +726,23 @@ export component AiPanel inherits Rectangle {
             }
 
             // Inline Risky Tool Confirmation Card
+            if root.messages.length > 2 && !root.follow-latest : Btn {
+                height: 23px; label: "Ke pesan terbaru"; quiet: true;
+                clicked => { root.restore-scroll(0px, true); }
+            }
             if root.has-pending-confirm : Rectangle {
-                height: 54px; border-radius: 9px;
+                height: max(74px, consent-copy.preferred-height + 16px); border-radius: 9px;
                 background: C.danger-bg; border-width: 1px; border-color: C.coral;
                 HorizontalLayout {
                     x: 12px; y: 0px; width: parent.width - 24px; height: parent.height;
                     spacing: 10px; cross-axis-alignment: center;
-                    VerticalLayout {
+                    consent-copy := VerticalLayout {
                         horizontal-stretch: 1; alignment: center; spacing: 1px;
-                        T { text: "Perlu Persetujuan Anda"; font-size: 11px; font-weight: 700; color: C.coral; }
-                        T { text: root.pending-confirm-text; font-size: 12px; color: C.ink; overflow: elide; }
+                        T { text: "Perlu persetujuan"; font-size: 11px; font-weight: 700; color: C.coral; }
+                        T { text: root.pending-confirm-text; font-size: 12px; color: C.ink; wrap: word-wrap; }
                     }
                     Btn { height: 28px; quiet: true; label: "Tolak"; clicked => { root.approve-tool(false); } }
-                    Btn { height: 28px; danger: true; label: "Setujui"; clicked => { root.approve-tool(true); } }
+                    Btn { height: 28px; danger: true; label: "Setujui sekali"; clicked => { root.approve-tool(true); } }
                 }
             }
 
@@ -741,7 +794,7 @@ export component AiPanel inherits Rectangle {
 
             // ── UNIFIED CODEX / ANTIGRAVITY COMPOSER CARD ──
             Rectangle {
-                height: 82px;
+                height: 99px;
                 border-radius: 11px;
                 background: C.subtle;
                 border-width: 1px;
@@ -753,7 +806,7 @@ export component AiPanel inherits Rectangle {
                     spacing: 6px;
 
                     Rectangle {
-                        height: 30px; clip: true;
+                        height: 47px; clip: true;
                         if root.draft-prompt == "" : T {
                             x: 0px; y: 0px; width: parent.width; height: parent.height;
                             text: "Tulis pesan, perintah, atau ketik / untuk shortcut…";
@@ -763,13 +816,17 @@ export component AiPanel inherits Rectangle {
                             x: 0px; y: 0px; width: parent.width; height: parent.height;
                             text <=> root.draft-prompt;
                             font-size: 12.5px; color: C.ink;
-                            vertical-alignment: center; single-line: true;
+                            wrap: word-wrap; single-line: false;
                             edited => { root.draft-changed(self.text); }
-                            accepted => {
-                                if (!root.busy && root.draft-prompt != "") {
-                                    root.send-prompt(root.draft-prompt);
+                            key-pressed(event) => {
+                                if (event.text == Key.Return && !event.modifiers.shift) {
+                                    if (!root.busy && !root.needs-key) { root.send-prompt(root.draft-prompt); }
+                                    return accept;
                                 }
+                                if (event.text == Key.Escape) { root.escape-panel(); return accept; }
+                                return reject;
                             }
+
                         }
                     }
 
@@ -835,7 +892,7 @@ export component AiPanel inherits Rectangle {
                             }
                             ctx-row := HorizontalLayout {
                                 x: 10px; y: 0px; height: parent.height; spacing: 7px; cross-axis-alignment: center;
-                                if root.center-w >= 540px : Rectangle {
+                                if root.width >= 540px : Rectangle {
                                     width: 36px; height: 4px; border-radius: 2px; background: C.track; clip: true;
                                     Rectangle {
                                         x: 0px; y: 0px; height: parent.height; border-radius: 2px;
@@ -855,7 +912,7 @@ export component AiPanel inherits Rectangle {
                             height: 28px;
                             primary: !root.busy;
                             danger: root.busy;
-                            enabled: root.busy || root.draft-prompt != "";
+                            enabled: root.busy || (!root.needs-key && root.draft-prompt != "");
                             glyph: root.busy ? @image-url("icons/close.svg") : @image-url("icons/spark.svg");
                             label: root.busy ? "Stop" : "Kirim";
                             clicked => {
@@ -873,24 +930,14 @@ export component AiPanel inherits Rectangle {
     }
 
     // Overlay backdrop when narrow viewport turns inspector into a floating drawer
-    if root.inspector-open && root.insp-overlay : Rectangle {
-        x: 0px; y: 0px; width: parent.width; height: parent.height;
-        background: C.dark ? #000000a8 : #0f172a66;
-        TouchArea { clicked => { root.inspector-open = false; } }
-    }
-    // ─── RIGHT DRAWER: Simplified Detail & Privacy (technical stats collapsed by default) ───
     if root.inspector-open : Panel {
-        x: parent.width - root.insp-w; y: 0px; width: root.insp-w; height: parent.height; clip: true;
-        border-color: root.insp-overlay ? (C.dark ? #36414a : #cbd5e1) : C.line;
-        drop-shadow-blur: root.insp-overlay ? 18px : 0px;
-        drop-shadow-color: #00000070;
-        drop-shadow-offset-x: -4px;
+        x: 0px; y: 44px; width: parent.width; height: parent.height - 44px; clip: true;
         VerticalLayout {
             padding: 12px; spacing: 8px;
             HorizontalLayout {
                 height: 22px; cross-axis-alignment: center;
                 T {
-                    text: "DETAIL & PRIVASI";
+                    text: "KONTEKS OBROLAN";
                     font-size: 9.5px; font-weight: 700; letter-spacing: 0.9px;
                     color: C.muted; horizontal-stretch: 1;
                 }
@@ -972,41 +1019,16 @@ export component AiPanel inherits Rectangle {
                         }
                     }
 
-                    // 3. Privacy & Safety Switches
-                    VerticalLayout {
-                        alignment: start;
-                        spacing: 5px;
-                        T { height: 14px; text: "PRIVASI"; font-size: 9.5px; font-weight: 700; letter-spacing: 0.8px; color: C.muted; }
-                        HorizontalLayout {
-                            height: 24px; cross-axis-alignment: center;
-                            T { text: "Konfirmasi hapus"; font-size: 11px; color: C.ink; horizontal-stretch: 1; }
-                            Btn {
-                                height: 22px; active: root.cfg-confirm-destructive; quiet: false;
-                                label: root.cfg-confirm-destructive ? "Aktif" : "Mati";
-                                clicked => { root.toggle-privacy("confirm"); }
-                            }
-                        }
-                        HorizontalLayout {
-                            height: 24px; cross-axis-alignment: center;
-                            T { text: "Akses Catatan"; font-size: 11px; color: C.ink; horizontal-stretch: 1; }
-                            Btn {
-                                height: 22px; active: root.cfg-allow-notes; quiet: false;
-                                label: root.cfg-allow-notes ? "Izinkan" : "Tutup";
-                                clicked => { root.toggle-privacy("notes"); }
-                            }
-                        }
-                        HorizontalLayout {
-                            height: 24px; cross-axis-alignment: center;
-                            T { text: "Akses Ketikan"; font-size: 11px; color: C.ink; horizontal-stretch: 1; }
-                            Btn {
-                                height: 22px; active: root.cfg-allow-keylogs; quiet: false;
-                                label: root.cfg-allow-keylogs ? "Izinkan" : "Tutup";
-                                clicked => { root.toggle-privacy("keylogs"); }
-                            }
-                        }
+                    T {
+                        text: "Data dalam konteks";
+                        font-weight: 650;
                     }
-
-                    Rectangle { height: 1px; background: C.line; opacity: 0.7; }
+                    T {
+                        text: (root.cfg-allow-notes ? "Agenda, judul catatan, " : "") + "waktu kerja, ruang kerja, audio dan status PC. " +
+                            (root.cfg-allow-keylogs ? "Alat Ketikan tersedia sesuai mode." : "Akses Ketikan mati.");
+                        color: C.muted; font-size: 12px; wrap: word-wrap;
+                    }
+                    Rectangle { height: 1px; background: C.line; }
 
                     // 4. Collapsible Technical Details (hidden by default for clean UX)
                     Rectangle {
@@ -1058,8 +1080,59 @@ export component AiPanel inherits Rectangle {
         }
     }
 
+    if root.history-open && root.confirm-delete-id > 0 : Rectangle {
+        width: parent.width; height: parent.height;
+        background: #00000080;
+        TouchArea { clicked => { root.confirm-delete-id = 0; } }
+        Panel {
+            width: min(400px, parent.width - 16px); height: 110px;
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            TouchArea {}
+            VerticalLayout {
+                padding: 13px; spacing: 8px;
+                T { text: "Hapus obrolan ini beserta pesannya?"; wrap: word-wrap; }
+                HorizontalLayout {
+                    alignment: end; spacing: 8px;
+                    Btn { label: "Batal"; clicked => { root.confirm-delete-id = 0; } }
+                    Btn {
+                        label: "Hapus"; danger: true; enabled: !root.busy;
+                        clicked => {
+                            root.delete-session(root.confirm-delete-id);
+                            root.confirm-delete-id = 0;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+}
+
+export component AiSettings inherits Rectangle {
+    in-out property <bool> config-open: false;
+    in-out property <int> cfg-provider: 0; // 0=OpenAI/Custom, 1=Gemini, 2=Claude
+    in-out property <string> cfg-endpoint: "";
+    in-out property <string> cfg-model: "";
+    in-out property <string> cfg-api-key: "";
+    in-out property <string> cfg-system-prompt: "";
+    in-out property <string> cfg-context-window: "0";
+    in-out property <string> cfg-context-auto-label: "Auto: 128k";
+    in-out property <string> cfg-temperature: "0.4";
+    in-out property <string> cfg-max-steps: "10";
+    in-out property <bool> cfg-allow-notes: true;
+    in-out property <bool> cfg-allow-keylogs: false;
+    in-out property <bool> cfg-confirm-destructive: true;
+    in-out property <bool> cfg-busy: false;
+    in-out property <string> cfg-test-status: "";
+    in-out property <bool> cfg-test-error: false;
+    property <bool> show-secret: false;
+    property <bool> show-advanced-cfg: false;
+    callback save-config();
+    callback test-config();
+    callback apply-preset(string);
+
     // ─── SIMPLIFIED API CONFIGURATION MODAL (Advanced options hidden behind toggle) ───
-    if root.config-open : Rectangle {
+    Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         background: #0000007a;
         TouchArea { clicked => { root.config-open = false; } }

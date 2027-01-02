@@ -41,6 +41,87 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
     let ui = ui.clone_strong();
     let island_ui = island_ui.clone_strong();
     let state = state.clone();
+    state.borrow_mut().prefs.ai.endpoint = "http://localhost:11434/v1/chat/completions".into();
+    if std::env::args_os().any(|arg| arg == "--ai-island-check") {
+        let step = std::cell::Cell::new(0);
+        let phase = std::cell::Cell::new(0);
+        timer.start(TimerMode::Repeated, Duration::from_millis(350), move || {
+            let tick = step.get();
+            step.set(tick + 1);
+            match tick {
+                0 => {
+                    let mut app = state.borrow_mut();
+                    app.prefs.island_enabled = false;
+                    drop(app);
+                    ui.invoke_navigate(0);
+                    ui.invoke_open_ai();
+                    assert_eq!(ui.get_page(), 0);
+                    assert!(island_ui.get_ai_quick_open());
+                    assert_eq!(island_ui.get_ai_mode(), ai::MODE_ASK);
+                    snapshot_win(island_ui.window(), "island-ai-empty");
+                    let left = (island_ui.get_edge_w() - island_ui.get_ai_width()) / 2.0;
+                    click_window(island_ui.window(), left + 44.0, 20.0);
+                    assert!(island_ui.get_ai_history_open());
+                    snapshot_win(island_ui.window(), "island-ai-history");
+                    click_window(island_ui.window(), left + 44.0, 20.0);
+                    assert!(!island_ui.get_ai_history_open());
+                    island_ui.invoke_ai_draft_changed("Draf sesi pertama".into());
+                }
+                1 => {
+                    island_ui.invoke_ai_new_session();
+                    let mut app = state.borrow_mut();
+                    app.sync_island(&ui, true);
+                    assert!(island_ui.get_ai_draft().is_empty());
+                    app.close_island_chat(&ui, false);
+                    assert!(!island_ui.get_ai_quick_open());
+                    drop(app);
+                    ui.invoke_open_ai();
+                    let original = island_ui.get_ai_sessions().iter()
+                        .find(|s| s.id != island_ui.get_ai_session_id()).unwrap().id;
+                    island_ui.invoke_ai_select_session(original);
+                    state.borrow_mut().sync_island(&ui, true);
+                    assert_eq!(island_ui.get_ai_draft().as_str(), "Draf sesi pertama");
+                    island_ui.invoke_ai_send("Ringkas kondisi aplikasi.".into());
+                }
+                2..=20 if phase.get() == 0 => {
+                    if ui.get_ai_busy() { return; }
+                    assert!(island_ui.get_ai_messages().iter().any(|m| !m.is_user));
+                    snapshot_win(island_ui.window(), "island-ai-chat");
+                    island_ui.set_ai_inspector_open(true);
+                    snapshot_win(island_ui.window(), "island-ai-context");
+                    island_ui.invoke_ai_settings();
+                    assert_eq!(ui.get_page(), 8);
+                    assert!(ui.get_ai_config_open());
+                    assert!(!island_ui.get_ai_quick_open());
+                    snapshot(&ui, "island-ai-settings");
+                    ui.set_ai_config_open(false);
+                    ui.invoke_open_ai();
+                    assert!(island_ui.get_ai_messages().iter().any(|m| !m.is_user));
+                    island_ui.invoke_ai_set_mode(ai::MODE_AGENT);
+                    island_ui.invoke_ai_send("Hapus tugas uji.".into());
+                    phase.set(1);
+                }
+                2..=20 if phase.get() == 1 => {
+                    if !ui.get_ai_has_confirm() { return; }
+                    assert_eq!(ui.get_page(), 8);
+                    assert!(island_ui.get_ai_quick_open());
+                    assert!(island_ui.get_ai_has_confirm());
+                    snapshot_win(island_ui.window(), "island-ai-confirm");
+                    island_ui.invoke_ai_approve_tool(false);
+                    phase.set(2);
+                }
+                2..=20 => {
+                    if ui.get_ai_busy() { return; }
+                    assert!(!ui.get_ai_has_confirm());
+                    let out = PathBuf::from(std::env::var_os("RK_SHOTS").unwrap()).join("ai-result.txt");
+                    std::fs::write(out, "AI Island UI OK").unwrap();
+                    slint::quit_event_loop().unwrap();
+                }
+                _ => panic!("AI Island check timed out"),
+            }
+        });
+        return timer;
+    }
     let whatsapp_only = std::env::args_os().any(|arg| arg == "--whatsapp-ui-check");
     let step = std::cell::Cell::new(if whatsapp_only { 79 } else { 0 });
     timer.start(TimerMode::Repeated, Duration::from_millis(410), move || {
@@ -519,7 +600,8 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                 ui.set_toast("".into());
             }
             44 => {
-                snapshot(&ui, "ai-empty-wide");
+                snapshot_win(island_ui.window(), "ai-island-empty");
+                ui.invoke_navigate(8);
                 ui.set_ai_config_open(true);
             }
             45 => {
@@ -530,19 +612,20 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
             46 => {
                 let _ = state.borrow_mut().poll_ai(&ui);
                 let _ = state.borrow_mut().poll_ai(&ui);
-                ui.set_ai_inspector_open(true);
+                island_ui.set_ai_inspector_open(true);
             }
             47 => {
                 let _ = state.borrow_mut().poll_ai(&ui);
                 if let Some(m) = ui.get_ai_messages().iter().last() {
                     ui.invoke_ai_toggle_trace(m.id);
                 }
-                snapshot(&ui, "ai-chat-inspector");
+                snapshot_win(island_ui.window(), "ai-chat-inspector");
                 ui.set_ai_draft("/".into());
                 ui.invoke_ai_draft_changed("/".into());
             }
             48 => {
-                snapshot(&ui, "ai-slash");
+                island_ui.set_ai_inspector_open(false);
+                snapshot_win(island_ui.window(), "ai-slash");
                 ui.invoke_ai_run_slash("/compact".into());
                 let _ = state.borrow_mut().poll_ai(&ui);
                 ui.invoke_navigate(0);
@@ -583,17 +666,14 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                     );
                 }
                 ui.invoke_navigate(13);
-                ui.set_ai_inspector_open(true);
+                island_ui.set_ai_inspector_open(true);
                 island_ui.set_alert_active(false);
                 island_ui.set_mode(2);
                 island_ui.set_ai_quick_open(true);
-                island_ui.set_ai_quick_reply(
-                    "Fokus: 1j 18m dari target 8j, masih berjalan.\nTugas aktif: Tes Buta Warna, Tes DISC, Tes IST.\nPC: CPU 34%, RAM 72%, GPU 11%, disk 0%; WiFi 0 Mbps.\nAudio latar mati, tema gelap.\nBaris tambahan 5 untuk uji scroll.\nBaris tambahan 6 untuk uji batas bawah.".into(),
-                );
                 state.borrow_mut().sync_island(&ui, true);
             }
             53 => {
-                snapshot(&ui, "v21-ai-dark");
+                snapshot_win(island_ui.window(), "v21-ai-dark");
                 snapshot_win(island_ui.window(), "v211-island-ai-scroll");
                 island_ui.set_ai_quick_open(false);
                 island_ui.set_mode(1);
@@ -629,12 +709,12 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
             }
             58 => {
                 snapshot(&ui, "resp-940-home");
-                ui.set_ai_inspector_open(true);
+                island_ui.set_ai_inspector_open(true);
                 ui.invoke_navigate(13);
             }
             59 => {
-                snapshot(&ui, "resp-940-ai-overlay");
-                ui.set_ai_inspector_open(false);
+                snapshot_win(island_ui.window(), "resp-940-ai-overlay");
+                island_ui.set_ai_inspector_open(false);
                 ui.set_ws_tab(0);
                 ui.invoke_navigate(5);
             }
@@ -677,11 +757,11 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
             }
             68 => {
                 snapshot(&ui, "resp-1280-settings-light");
-                ui.set_ai_inspector_open(true);
+                island_ui.set_ai_inspector_open(true);
                 ui.invoke_navigate(13);
             }
             69 => {
-                snapshot(&ui, "resp-1280-ai-light");
+                snapshot_win(island_ui.window(), "resp-1280-ai-light");
                 ui.invoke_set_theme_mode(1);
                 ui.window().set_size(slint::LogicalSize::new(940., 644.));
                 ui.invoke_open_agenda(3);
@@ -755,7 +835,7 @@ pub fn exercise(ui: &MainWindow, island_ui: &IslandWindow, state: &Rc<RefCell<Ap
                 ui.invoke_navigate(13);
             }
             75 => {
-                snapshot(&ui, "v34-ai-privacy-dark-940");
+                snapshot_win(island_ui.window(), "v34-ai-privacy-dark-940");
                 ui.window().set_size(slint::LogicalSize::new(940., 644.));
                 ui.invoke_set_theme_mode(1);
                 ui.invoke_navigate(12);
